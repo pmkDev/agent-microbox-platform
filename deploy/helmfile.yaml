@@ -20,7 +20,8 @@ environments:
         kubeApiServer:
           endpoints: []
         # The key proxy's upstream (./setup --upstream): mock, or Ollama on the host at the
-        # node address. ./setup passes it as a state values file.
+        # gateway address of k3s's pod-network bridge. ./setup passes it as a state values
+        # file.
         upstream:
           name: mock
           ollama:

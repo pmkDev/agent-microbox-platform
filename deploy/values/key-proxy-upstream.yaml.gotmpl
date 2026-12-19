@@ -1,9 +1,10 @@
 # The key proxy's upstream, chosen by ./setup --upstream. The mock model is the chart's
-# default. Ollama runs on the host, outside the cluster: the key proxy reaches it at the
-# node address (no DNS name, so no lookup), its NetworkPolicy allows exactly that
-# address and port, and it holds and injects no credential, because Ollama needs none.
+# default. Ollama runs on the host, outside the cluster, listening only on the host's
+# address on k3s's pod-network bridge (cni0): the key proxy reaches it there (no DNS name,
+# so no lookup), its NetworkPolicy allows exactly that address and port, and it holds and
+# injects no credential, because Ollama needs none.
 {{- if eq .Values.upstream.name "ollama" }}
-{{- $address := required "upstream.ollama.address: the node address Ollama listens on" .Values.upstream.ollama.address }}
+{{- $address := required "upstream.ollama.address: the pod-network gateway Ollama listens on" .Values.upstream.ollama.address }}
 upstream:
   name: ollama
   url: "http://{{ $address }}:{{ .Values.upstream.ollama.port }}"

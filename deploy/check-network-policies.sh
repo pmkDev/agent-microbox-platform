@@ -11,7 +11,7 @@
 #                            Ollama or out)
 #
 # The key proxy's upstream is read from its deployed configuration. With Ollama (./setup
-# --upstream ollama) the key proxy must reach Ollama's node address and port and no longer
+# --upstream ollama) the key proxy must reach Ollama's address and port and no longer
 # the mock, and no other pod may reach Ollama.
 #
 # A probe pod never becomes Ready, so it never joins the Service of the labels it wears. It
@@ -32,7 +32,7 @@ redis=amp-pii-redis.amp.svc:6379
 postgres=amp-rag-postgres.amp.svc:5432
 # Outside the cluster: a public resolver's HTTPS port.
 outside=1.1.1.1:443
-# The key proxy's upstream as deployed: the mock, or Ollama at <node address>:<port>.
+# The key proxy's upstream as deployed: the mock, or Ollama at <pod-network gateway>:<port>.
 upstream_url=$("${kubectl[@]}" get configmap amp-key-proxy --namespace amp --output jsonpath='{.data.config\.toml}' |
   sed -n 's/^url = "\(.*\)"$/\1/p')
 ollama=()

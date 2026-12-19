@@ -22,7 +22,7 @@ Every step checks its target state first. It ends with `[already done]` when the
 | 4b | Model upstream | `--upstream mock\|ollama`, else the last run's, else asked when `nvidia-smi` finds an NVIDIA GPU, else `mock`. `ollama` without a GPU stops. |
 | 5 | Pinned tools | helm, helmfile and the helm-diff plugin at the versions and SHA-256 in [`deploy/pins.env`](../deploy/pins.env), into the state directory. |
 | 6 | k3s | k3s at the pinned version, with its install script checked against its pinned SHA-256; no Traefik and no ServiceLB, because AMP exposes nothing. A k3s that was already there is used and left in place by teardown. Then a private copy of the kubeconfig, and the node Ready. |
-| 6b | Ollama | Only with `--upstream ollama`: Ollama installed (only if missing) and at least 0.14.0, configured, answering at the node address, with the pinned model pulled. With `mock`, setup's Ollama configuration is removed if an earlier run made it. See [The Ollama option](#the-ollama-option). |
+| 6b | Ollama | Only with `--upstream ollama`: Ollama installed (only if missing) and at least 0.14.0, configured to listen only on k3s's pod-network bridge, answering there and not at the node address, with the pinned model pulled. With `mock`, setup's Ollama configuration is removed if an earlier run made it. See [The Ollama option](#the-ollama-option). |
 | 7 | Images | Each AMP image, tagged `src-<digest of the sources it is built from>`, built with docker if needed and imported into k3s. No registry, nothing pushed. |
 | 8 | Namespaces | `amp` and `amp-runs` from [`deploy/namespaces.yaml`](../deploy/namespaces.yaml), enforcing the restricted Pod Security Standard. |
 | 9 | Placeholder secrets | `amp/amp-model-credential` (the key proxy's credential) with `dummy-secret-0000` and `amp/amp-rag-postgres` (the RAG agent's Postgres password) with `dummy-postgres-0000`, never overwritten. |
@@ -74,7 +74,7 @@ AMP's own images are referenced as `localhost/amp/<name>:<tag>` with `imagePullP
 | RAG agent | nobody (a port-forward) | the PII service, its Postgres |
 | its Postgres | the RAG agent | nothing |
 | its Redis | the PII service | nothing |
-| key proxy | the PII service | its upstream: the mock model, or with `--upstream ollama` Ollama's node address and port 11434 only (values `upstream.egress`) |
+| key proxy | the PII service | its upstream: the mock model, or with `--upstream ollama` Ollama on the host's pod-network gateway (e.g. `10.42.0.1`), port 11434 only (values `upstream.egress`) |
 | mock model | the key proxy | nothing |
 | sandbox service, exporter | nobody (the CLI comes through a port-forward) | nothing |
 
@@ -92,21 +92,22 @@ What setup does for it (step 6b), each part idempotent:
 
 1. **Ollama.** One that is installed is used, if it is at least 0.14.0, the first with the Anthropic Messages API, and runs as the systemd unit `ollama`, as Ollama's installer sets it up. A missing one is installed from the release pinned in [`deploy/pins.env`](../deploy/pins.env) (`OLLAMA_VERSION`, with its SHA-256; until `OLLAMA_SHA256` is filled in, setup asks you to install Ollama yourself), and teardown uninstalls it.
 2. **Its configuration**, as the drop-in `/etc/systemd/system/ollama.service.d/amp.conf`, which teardown removes:
-   - `OLLAMA_HOST=0.0.0.0:11434`. Ollama runs on the host, outside k3s, and listens on loopback by default, which pods cannot reach. Pods reach the host at the node address; Ollama listens on all interfaces rather than that address alone, because on WSL2 the address changes with every restart, and so your own `ollama` commands and anything on localhost keep working. Ollama has no authentication: see [limits](limits.md#ollama-limits).
+   - `OLLAMA_HOST=<gateway>:11434`, where the gateway is the host's address on k3s's pod-network bridge `cni0` (usually `10.42.0.1`). Ollama runs on the host, outside k3s, and listens on loopback by default, which pods cannot reach. On the bridge pods reach it without leaving the pod network, and the LAN-facing interfaces do not carry the address. Setup reads it from `cni0` (`ip -4 addr show cni0`) and checks it lies in the node's pod CIDR. `cni0` exists only once k3s runs a pod, so this step comes after the node is Ready and waits up to 3 minutes for the bridge; a k3s without flannel has none, and then setup stops: there is no fallback to a wider address. On WSL2 k3s runs inside the WSL VM, so `cni0` is local there too. Ollama then no longer answers on loopback: use `export OLLAMA_HOST=<gateway>:11434` for your own `ollama` commands. Setup checks that Ollama does not answer at the node address. Ollama has no authentication: see [limits](limits.md#ollama-limits).
+   - `After=k3s.service`, `Restart=always`, `RestartSec=5`, `StartLimitIntervalSec=0`: at boot the bridge address appears only with k3s's pod network, so Ollama fails to bind until then and retries without giving up.
    - `OLLAMA_CONTEXT_LENGTH=65536`. Ollama's default for a 16 GB card is 4096 tokens, and it cuts longer prompts off without an error; Claude Code's system prompt and tools alone are about 20k tokens, and Ollama recommends at least 64k for it. 64k is what fits on 16 GB next to the model.
    - `OLLAMA_NUM_PARALLEL=1`: every parallel request gets a context cache of its own, and there is room for one.
-3. **Reachable at the node address**, the k3s node's InternalIP, where the key proxy calls it.
+3. **Reachable on the bridge and only there**: it answers at `http://<gateway>:11434`, where the key proxy calls it, and not at the node's InternalIP.
 4. **The model**, `gpt-oss:20b` (`OLLAMA_MODEL`), pulled if missing (about 14 GB); teardown removes it only if setup pulled it. Its manifest digest is pinned in `OLLAMA_MODEL_DIGEST`; while that is empty, setup prints the digest it found so it can be pinned.
-5. **The platform** with `upstream.name: ollama` (a state values file): the key proxy calls `http://<node address>:11434` with no credential (no Secret is mounted) and `count_tokens = false`, its NetworkPolicy allows exactly `<node address>/32` port 11434, and the RAG agent asks for `gpt-oss:20b`. The mock model still runs, unreachable.
+5. **The platform** with `upstream.name: ollama` (a state values file): the key proxy calls `http://<gateway>:11434` with no credential (no Secret is mounted) and `count_tokens = false`, its NetworkPolicy allows exactly `<gateway>/32` port 11434, and the RAG agent asks for `gpt-oss:20b`. The mock model still runs, unreachable.
 6. **The smoke test** becomes one model call through the deployed chain, as a run's forwarder makes it: a forwarder token from `kubectl create token` (TokenReview), the PII service through a port-forward, the key proxy, Ollama. The answer is in `ollama-smoke.json` in the state directory.
 
-Rerun `./setup` after the node address changed (on WSL2, after `wsl --shutdown`): the key proxy's URL and NetworkPolicy name the old one until then.
+The gateway is the first address of the node's pod CIDR, which k3s keeps across restarts, so a changing node address (WSL2 after `wsl --shutdown`) does not affect it. This narrows the spec, which says the key proxy reaches Ollama "at the node address": the node address is the LAN-facing one, and an unauthenticated model server must not listen there.
 
 ### Why gpt-oss:20b
 
 On the reference machine's 16 GB GPU, the model has to fit with a 64k context, and Claude Code depends on tool calling that holds up over many turns.
 
-- **gpt-oss:20b** (OpenAI, Apache 2.0): a mixture of experts with 3.6B of 21B parameters active, trained with its expert weights in MXFP4, so Ollama's 13 GB is the model as released, not a lossy quantization. Half its layers attend to a window of 128 tokens, so a 64k cache needs about 1.5 GB: model and cache stay on the GPU. Tool calling and reasoning are trained in (OpenAI reports 60.7% on SWE-bench Verified at high reasoning effort), and it has a 128k context.
+- **gpt-oss:20b** (OpenAI, Apache 2.0): a mixture of experts with 3.6B of 21B parameters active, trained with its expert weights in MXFP4, so Ollama's 13 GB is the model as released, not a lossy quantization. Half its layers attend to a window of 128 tokens, so a 64k cache needs about 1.5 GB: model and cache stay on the GPU. Tool calling and reasoning are trained in, and it has a 128k context.
 - `qwen3-coder:30b` and `glm-4.7-flash` are strong agentic coders, but at 4 bits about 19 GB: part of them runs on the CPU on a 16 GB card.
 - `devstral-small-2` (24B) fits at 4 bits (about 15 GB), but leaves no room for a 64k cache.
 

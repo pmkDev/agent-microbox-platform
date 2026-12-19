@@ -39,7 +39,7 @@ listen = "0.0.0.0:8080"
 
 [upstream]
 name = "ollama"
-url = "http://172.22.112.5:11434"     # the node address; no DNS name, so no lookup
+url = "http://10.42.0.1:11434"        # the host on k3s's pod-network bridge; no DNS lookup
 count_tokens = false
 ```
 

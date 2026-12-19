@@ -4,9 +4,11 @@
 # Ollama on the host when an NVIDIA GPU is here (spec, Setup and teardown: the Ollama step).
 # Sourced after deploy/lib.sh.
 #
-# Ollama runs on the host, outside k3s. The key proxy reaches it at the node address, and
-# its NetworkPolicy allows exactly that address and port (deploy/values/
-# key-proxy-upstream.yaml.gotmpl). Everything setup changes on the host is undone by
+# Ollama runs on the host, outside k3s, and listens only on the gateway address of k3s's
+# pod-network bridge (cni0, e.g. 10.42.0.1): pods reach it, the LAN-facing interfaces do
+# not carry it. The key proxy calls exactly that address and port, and its NetworkPolicy
+# allows exactly them (deploy/values/key-proxy-upstream.yaml.gotmpl). On WSL2 k3s runs in
+# the WSL VM, so cni0 is local there just the same. Everything setup changes on the host is undone by
 # teardown: the systemd drop-in, and Ollama itself and the model only if setup installed
 # or pulled them.
 
@@ -38,8 +40,9 @@ AMP_OLLAMA_UNIT=/etc/systemd/system/ollama.service
 # Where an Ollama setup installs goes, as Ollama's own installer does it.
 AMP_OLLAMA_PREFIX=/usr/local
 AMP_OLLAMA_HOME=/usr/share/ollama
-# Loopback, for setup's own calls on the host (pull, list).
-AMP_OLLAMA_LOCAL="http://127.0.0.1:$OLLAMA_PORT"
+# k3s's pod-network bridge (flannel's). It exists once k3s runs its first pod.
+AMP_POD_BRIDGE=cni0
+AMP_POD_BRIDGE_WAIT_SECONDS=180
 
 AMP_UPSTREAM="${AMP_UPSTREAM:-}"
 
@@ -71,7 +74,7 @@ amp_upstream_choose() {
       amp_info "With the GPU, Ollama on this machine can be the model upstream instead of the" \
         "mock model: coding agents and the RAG agent then run against $OLLAMA_MODEL, with no key." \
         "Setup installs Ollama if it is missing, pulls the model (about 14 GB), and makes" \
-        "Ollama listen on all interfaces, port $OLLAMA_PORT, without authentication (docs/limits.md)."
+        "Ollama listen only on k3s's pod-network bridge (not on loopback any more; docs/limits.md)."
       read -r -p "    Model upstream, mock or ollama [mock]: " answer
       AMP_UPSTREAM=${answer:-mock}
     fi
@@ -101,9 +104,58 @@ amp_upstream_choose() {
   fi
 }
 
-# The k3s node's InternalIP: the address pods reach the host at.
+# The k3s node's InternalIP, the LAN-facing address Ollama must not answer on.
 amp_node_address() {
   amp_kubectl get nodes --output jsonpath='{.items[0].status.addresses[?(@.type=="InternalIP")].address}' || true
+}
+
+# An IPv4 address as a number.
+amp_ipv4_number() {
+  local a b c d
+  IFS=. read -r a b c d <<<"$1"
+  echo $(((a << 24) + (b << 16) + (c << 8) + d))
+}
+
+# True when IPv4 address $1 lies in CIDR $2.
+amp_ipv4_in() {
+  local net=${2%/*} bits=${2#*/} mask
+  mask=$(((0xffffffff << (32 - bits)) & 0xffffffff))
+  [ $(($(amp_ipv4_number "$1") & mask)) = $(($(amp_ipv4_number "$net") & mask)) ]
+}
+
+# The host's address on k3s's pod-network bridge (cni0), which the node's pod CIDR must
+# contain: the address pods reach the host at without leaving the pod network. cni0 is
+# created with the first pod, so this waits for it (k3s's own pods come right after the
+# node is Ready). No fallback to another address: without cni0 there is no Ollama upstream.
+amp_pod_gateway() {
+  command -v ip >/dev/null 2>&1 ||
+    amp_die "the 'ip' command (iproute2) is missing; setup reads the pod-network bridge with it" \
+      "On Debian or Ubuntu: sudo apt-get install -y iproute2"
+  local cidr gateway=""
+  cidr=$(amp_kubectl get nodes --output jsonpath='{.items[0].spec.podCIDR}' || true)
+  case $cidr in
+    [0-9]*.*/*) ;;
+    *) amp_die "the k3s node has no IPv4 pod CIDR ('$cidr')" "Look: k3s kubectl get nodes -o yaml" ;;
+  esac
+  for _ in $(seq "$AMP_POD_BRIDGE_WAIT_SECONDS"); do
+    gateway=$(ip -4 -o addr show dev "$AMP_POD_BRIDGE" 2>/dev/null | awk '{ split($4, a, "/"); print a[1]; exit }')
+    [ -n "$gateway" ] && break
+    sleep 1
+  done
+  [ -n "$gateway" ] ||
+    amp_die "k3s's pod-network bridge $AMP_POD_BRIDGE has no IPv4 address after ${AMP_POD_BRIDGE_WAIT_SECONDS}s" \
+      "Ollama listens only there, and nowhere else. It exists once a pod runs:" \
+      "k3s kubectl get pods -n kube-system. A k3s without flannel (another CNI) has no $AMP_POD_BRIDGE;" \
+      "the Ollama upstream needs k3s's default flannel network."
+  amp_ipv4_in "$gateway" "$cidr" ||
+    amp_die "$AMP_POD_BRIDGE's address $gateway is not in the node's pod CIDR $cidr" \
+      "Look: ip addr show $AMP_POD_BRIDGE; k3s kubectl get nodes -o yaml"
+  echo "$gateway"
+}
+
+# The address setup's drop-in binds Ollama to, or nothing.
+amp_ollama_dropin_address() {
+  sed -n 's/^Environment="OLLAMA_HOST=\(.*\):[0-9]*"$/\1/p' "$AMP_OLLAMA_DROPIN" 2>/dev/null | head -n 1 || true
 }
 
 # The Ollama version the client reports, e.g. 0.14.0, or nothing.
@@ -165,13 +217,23 @@ EOF
   amp_sudo systemctl enable ollama >/dev/null 2>&1
 }
 
-# The drop-in's content: what setup changes in Ollama's configuration.
+# The drop-in's content: what setup changes in Ollama's configuration. $1 is the gateway
+# address of k3s's pod-network bridge.
 amp_ollama_dropin() {
   cat <<EOF
 # Written by agent-microbox-platform's ./setup (the Ollama upstream); ./teardown removes it.
-# All interfaces, so the key proxy reaches Ollama at the node address (docs/limits.md).
+# Ollama listens only on k3s's pod-network bridge ($AMP_POD_BRIDGE), where pods reach it and
+# the LAN does not (docs/limits.md). That address exists only while k3s has set up its pod
+# network, so at boot Ollama fails to bind until then: it starts after k3s and retries
+# without a limit until the bridge is there.
+[Unit]
+After=k3s.service
+StartLimitIntervalSec=0
+
 [Service]
-Environment="OLLAMA_HOST=0.0.0.0:$OLLAMA_PORT"
+Restart=always
+RestartSec=5
+Environment="OLLAMA_HOST=$1:$OLLAMA_PORT"
 Environment="OLLAMA_CONTEXT_LENGTH=$OLLAMA_CONTEXT_LENGTH"
 Environment="OLLAMA_NUM_PARALLEL=$OLLAMA_NUM_PARALLEL"
 EOF
@@ -182,9 +244,10 @@ amp_ollama_answers() {
   curl --fail --silent --max-time 5 --output /dev/null "$1/api/version"
 }
 
-# The manifest digest of the pulled model, from Ollama's model list; nothing if absent.
+# The manifest digest of the pulled model, from the model list of the Ollama at base URL
+# $1; nothing if absent.
 amp_ollama_model_digest() {
-  curl --fail --silent --max-time 10 "$AMP_OLLAMA_LOCAL/api/tags" |
+  curl --fail --silent --max-time 10 "$1/api/tags" |
     grep -oE "\"name\":\"$OLLAMA_MODEL\"[^}]*\"digest\":\"[0-9a-f]+\"" |
     grep -oE '[0-9a-f]{64}' | head -n 1 || true
 }
@@ -218,17 +281,21 @@ amp_upstream_configure() {
       "Setup configures Ollama through a drop-in for its unit, as Ollama's installer sets it up." \
       "Run it as the service 'ollama' (https://ollama.com/download/linux), then run ./setup again."
 
-  # Its configuration: the drop-in.
-  local wanted restart=0
+  # Its configuration: the drop-in, binding it to the pod-network bridge's gateway.
+  local gateway wanted restart=0
+  gateway=$(amp_pod_gateway)
+  local url="http://$gateway:$OLLAMA_PORT"
   wanted=$(mktemp)
-  amp_ollama_dropin >"$wanted"
+  amp_ollama_dropin "$gateway" >"$wanted"
   if amp_sudo cmp -s "$wanted" "$AMP_OLLAMA_DROPIN"; then
-    amp_already "Ollama listens on all interfaces, context $OLLAMA_CONTEXT_LENGTH tokens ($AMP_OLLAMA_DROPIN)"
+    amp_already "Ollama listens only on $gateway:$OLLAMA_PORT ($AMP_POD_BRIDGE), context $OLLAMA_CONTEXT_LENGTH tokens ($AMP_OLLAMA_DROPIN)"
   else
     amp_sudo install -D -m 0644 "$wanted" "$AMP_OLLAMA_DROPIN"
     amp_sudo systemctl daemon-reload
     restart=1
-    amp_did "Ollama listens on all interfaces, context $OLLAMA_CONTEXT_LENGTH tokens ($AMP_OLLAMA_DROPIN); teardown removes it"
+    amp_did "Ollama listens only on $gateway:$OLLAMA_PORT ($AMP_POD_BRIDGE), context $OLLAMA_CONTEXT_LENGTH tokens ($AMP_OLLAMA_DROPIN); teardown removes it"
+    amp_info "Ollama no longer answers on loopback; for your own ollama commands:" \
+      "  export OLLAMA_HOST=$gateway:$OLLAMA_PORT"
   fi
   rm -f "$wanted"
   if [ "$restart" = 1 ] || ! amp_sudo systemctl is-active --quiet ollama; then
@@ -242,21 +309,28 @@ amp_upstream_configure() {
       "agents may lose the start of long prompts" ;;
   esac
 
-  # Reachable where the key proxy will call it.
-  local address
-  address=$(amp_node_address)
-  [ -n "$address" ] || amp_die "the k3s node reports no InternalIP" "Look: k3s kubectl get nodes -o wide"
-  local url="http://$address:$OLLAMA_PORT"
+  # Reachable where the key proxy will call it, and not where the LAN could.
   for _ in $(seq 30); do amp_ollama_answers "$url" && break; sleep 1; done
   amp_ollama_answers "$url" ||
-    amp_die "Ollama does not answer at the node address $url" \
-      "Another drop-in may set OLLAMA_HOST to loopback: systemctl cat ollama" \
+    amp_die "Ollama does not answer at $url, the pod-network bridge" \
+      "Another drop-in may set OLLAMA_HOST: systemctl cat ollama" \
       "Look: sudo journalctl -u ollama"
-  amp_ok "Ollama answers at $url, the node address"
+  amp_ok "Ollama answers at $url, the pod-network bridge"
+  local address
+  address=$(amp_node_address)
+  if [ -n "$address" ] && amp_ollama_answers "http://$address:$OLLAMA_PORT"; then
+    amp_die "Ollama also answers at the node address $address:$OLLAMA_PORT, which the LAN can reach" \
+      "Something else listens there, or another drop-in binds Ollama wider: systemctl cat ollama;" \
+      "sudo ss -ltnp 'sport = :$OLLAMA_PORT'"
+  fi
+  if amp_ollama_answers "http://127.0.0.1:$OLLAMA_PORT"; then
+    amp_warn "something answers on 127.0.0.1:$OLLAMA_PORT besides setup's Ollama (sudo ss -ltnp 'sport = :$OLLAMA_PORT')"
+  fi
+  amp_ok "Ollama does not answer at the node address ${address:-?} or on loopback"
 
   # The model.
   local digest
-  digest=$(amp_ollama_model_digest)
+  digest=$(amp_ollama_model_digest "$url")
   if [ -n "$digest" ]; then
     if [ -e "$AMP_OLLAMA_MODEL_MARKER" ]; then
       amp_already "model $OLLAMA_MODEL pulled by setup; teardown removes it"
@@ -265,10 +339,10 @@ amp_upstream_configure() {
     fi
   else
     amp_info "pulling $OLLAMA_MODEL (about 14 GB)"
-    OLLAMA_HOST="127.0.0.1:$OLLAMA_PORT" ollama pull "$OLLAMA_MODEL" ||
+    OLLAMA_HOST="$gateway:$OLLAMA_PORT" ollama pull "$OLLAMA_MODEL" ||
       amp_die "ollama pull $OLLAMA_MODEL failed" "Look: sudo journalctl -u ollama"
     touch "$AMP_OLLAMA_MODEL_MARKER"
-    digest=$(amp_ollama_model_digest)
+    digest=$(amp_ollama_model_digest "$url")
     amp_did "model $OLLAMA_MODEL pulled; teardown removes it"
   fi
   if [ -z "$OLLAMA_MODEL_DIGEST" ]; then
@@ -284,7 +358,7 @@ amp_upstream_configure() {
 upstream:
   name: ollama
   ollama:
-    address: "$address"
+    address: "$gateway"
     port: $OLLAMA_PORT
     model: "$OLLAMA_MODEL"
 EOF
@@ -354,12 +428,16 @@ amp_ollama_smoke() {
 # Teardown: the drop-in, and Ollama and the model where setup installed or pulled them.
 amp_ollama_teardown() {
   if [ -e "$AMP_OLLAMA_MODEL_MARKER" ]; then
-    if command -v ollama >/dev/null 2>&1 && amp_ollama_answers "$AMP_OLLAMA_LOCAL" &&
-      [ -n "$(amp_ollama_model_digest)" ]; then
-      OLLAMA_HOST="127.0.0.1:$OLLAMA_PORT" ollama rm "$OLLAMA_MODEL" >/dev/null
+    # Before the cluster goes: Ollama listens on the pod-network bridge, which goes with k3s.
+    local bound
+    bound=$(amp_ollama_dropin_address)
+    if command -v ollama >/dev/null 2>&1 && [ -n "$bound" ] &&
+      amp_ollama_answers "http://$bound:$OLLAMA_PORT" &&
+      [ -n "$(amp_ollama_model_digest "http://$bound:$OLLAMA_PORT")" ]; then
+      OLLAMA_HOST="$bound:$OLLAMA_PORT" ollama rm "$OLLAMA_MODEL" >/dev/null
       amp_did "model $OLLAMA_MODEL removed (setup pulled it)"
     else
-      amp_warn "setup pulled $OLLAMA_MODEL, but Ollama does not answer on loopback to remove it"
+      amp_warn "setup pulled $OLLAMA_MODEL, but Ollama does not answer to remove it: 'ollama rm $OLLAMA_MODEL'"
     fi
     rm -f "$AMP_OLLAMA_MODEL_MARKER"
   fi

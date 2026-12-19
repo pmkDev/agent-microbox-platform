@@ -230,7 +230,8 @@ amp_kubectl wait --for=condition=Ready node --all --timeout=180s >/dev/null ||
 amp_look "KUBECONFIG=$AMP_KUBECONFIG k3s kubectl get nodes"
 
 # --- 6b. The upstream on the host -------------------------------------------------------
-# Ollama runs on the host, outside k3s; the key proxy reaches it at the node address.
+# Ollama runs on the host, outside k3s, listening only on k3s's pod-network bridge, which
+# exists once k3s runs its first pod: so this comes after the node is Ready.
 amp_step "Model upstream: $AMP_UPSTREAM"
 amp_upstream_configure
 
