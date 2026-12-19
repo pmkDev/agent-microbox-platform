@@ -1,3 +1,14 @@
 # Decision records
 
-One file per decision, `NNNN-short-title.md`, with status, date, context, decision and consequences.
+One file per decision, `NNNN-short-title.md`, with status, date, context, decision and consequences. Each links the spec section it comes from. Decisions that touch the box build on [agent-microbox's ADRs](https://github.com/pmkDev/agent-microbox/tree/main/docs/adr), which AMP never overrides.
+
+| ADR | Decision |
+|---|---|
+| [0001](0001-separate-repository-pinned-microbox.md) | Separate repository, agent-microbox as a pinned release |
+| [0002](0002-model-path-forwarder-pii-service-key-proxy.md) | The model path: forwarder, PII service, key proxy |
+| [0003](0003-two-sandbox-backends.md) | Two sandbox backends; lite mode isolates less |
+| [0004](0004-kvm-pod-non-agent-uid.md) | A pod with /dev/kvm, microbox under a non-agent UID |
+| [0005](0005-rust-for-credential-path-components.md) | Rust for credential-path components |
+| [0006](0006-no-real-credential-on-developer-machine.md) | No real credential on the developer machine |
+| [0007](0007-drift-split-by-data-location.md) | Drift split by data location, with a run-count baseline |
+| [0008](0008-invented-corpus-as-public-default.md) | The invented corpus as the public default |
