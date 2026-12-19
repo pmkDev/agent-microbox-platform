@@ -1,0 +1,58 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "description": "Renovate for AMP (spec, Supply chain). Every update waits 3 days; only dev tooling automerges, and only with green CI; the credential path and the microbox and msb pins never automerge.",
+  "extends": ["config:recommended", "helpers:pinGitHubActionDigests"],
+  "labels": ["dependencies"],
+  "minimumReleaseAge": "3 days",
+  "internalChecksFilter": "strict",
+  "automerge": false,
+  "vulnerabilityAlerts": {
+    "minimumReleaseAge": "3 days"
+  },
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "Plain-text pins (k3s, microbox, msb, spaCy models, Ollama model tag, CI tool versions). The line above a pin is `# renovate: datasource=<datasource> depName=<name>`, optionally followed by ` versioning=<versioning>`; the pin is `NAME=value`, `NAME: value` or `ARG NAME=value`, value optionally in double quotes.",
+      "managerFilePatterns": [
+        "/(^|/)setup$/",
+        "/(^|/)teardown$/",
+        "/\\.sh$/",
+        "/\\.ya?ml$/",
+        "/(^|/)Dockerfile[^/]*$/",
+        "/(^|/)[^/]*\\.env$/"
+      ],
+      "matchStrings": [
+        "#\\s*renovate:\\s*datasource=(?<datasource>\\S+)\\s+depName=(?<depName>\\S+)(?:\\s+versioning=(?<versioning>\\S+))?\\s*\\n[^\\n]*?[:=]\\s*\"?(?<currentValue>[^\"\\s]+)\"?"
+      ],
+      "versioningTemplate": "{{#if versioning}}{{{versioning}}}{{else}}semver-coerced{{/if}}"
+    }
+  ],
+  "packageRules": [
+    {
+      "description": "Pin container images by digest.",
+      "matchDatasources": ["docker"],
+      "pinDigests": true
+    },
+    {
+      "description": "Dev tooling (linters, type checker, test libraries) automerges once CI is green. Installers and security gates (uv, pip-audit, cargo-deny) are not dev tooling here and need review.",
+      "matchPackageNames": ["ruff", "pyright", "pytest", "/^pytest-/"],
+      "matchUpdateTypes": ["minor", "patch", "pin", "digest"],
+      "automerge": true
+    },
+    {
+      "description": "Credential path: never automerge Rust dependencies, nor anything in the key proxy or forwarder crates.",
+      "matchManagers": ["cargo"],
+      "automerge": false
+    },
+    {
+      "description": "Credential path: never automerge anything in the key proxy or forwarder crates.",
+      "matchFileNames": ["crates/key-proxy*/**", "crates/forwarder*/**"],
+      "automerge": false
+    },
+    {
+      "description": "The microbox and msb pins never automerge. msb must equal the runtime version the pinned microbox release requires (agent-microbox INV-03), so raise both together.",
+      "matchPackageNames": ["pmkDev/agent-microbox", "superradcompany/microsandbox"],
+      "automerge": false
+    }
+  ]
+}

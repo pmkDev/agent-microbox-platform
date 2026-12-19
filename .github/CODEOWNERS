@@ -1,0 +1,9 @@
+# Code owners: changes to workflows, ADRs and the credential path need review by the owner.
+*                   @pmkDev
+/.github/           @pmkDev
+/docs/adr/          @pmkDev
+/crates/key-proxy*/ @pmkDev
+/crates/forwarder*/ @pmkDev
+/crates/amp-secret/ @pmkDev
+/deny.toml          @pmkDev
+/renovate.json      @pmkDev
