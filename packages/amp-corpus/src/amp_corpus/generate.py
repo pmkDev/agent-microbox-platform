@@ -18,10 +18,10 @@ planted values are fictional by construction where a reserved range exists:
 - German IBANs carry a valid ISO 7064 check (a detector discards an invalid one, so an
   invalid IBAN would test nothing) but a bank code starting with 0, which no German bank
   code has (the first digit is the clearing area, 1 to 8).
-- German phone numbers have real area codes and mobile prefixes with random subscriber
-  numbers. The Bundesnetzagentur's reserved media numbers could not be fetched when the
-  corpus was written; a random number may coincide with a real one, so the corpus is
-  never used to call or message anyone.
+- German phone numbers are Bundesnetzagentur drama numbers, reserved for media
+  productions: the Berlin block 030 23125 000-999, the mobile block 0171 39200 00-99, and
+  numbers whose subscriber part starts with 0 right after the area code, which no German
+  subscriber number does.
 """
 
 import argparse
@@ -594,28 +594,36 @@ def _digits(rng: random.Random, count: int) -> str:
 
 
 def _german_phone(rng: random.Random) -> _Planted:
-    if rng.random() < 0.3:
-        prefix = rng.choice(("151", "152", "157", "176"))
-        number = _digits(rng, 8)
+    """A Bundesnetzagentur drama number: reserved for media, never a subscriber's.
+
+    The Berlin block 030 23125 000-999, the mobile block 0171 39200 00-99, or any area code
+    followed by a subscriber number starting with 0, which no German subscriber number does.
+    """
+    kind = rng.random()
+    if kind < 0.25:
+        number = "39200" + _digits(rng, 2)
         formats = (
-            f"0{prefix} {number}",
-            f"+49 {prefix} {number[:4]} {number[4:]}",
-            f"0{prefix}-{number[:3]} {number[3:]}",
-            f"0{prefix} / {number}",
+            f"0171 {number}",
+            f"+49 171 {number[:5]} {number[5:]}",
+            f"0171-{number[:3]} {number[3:]}",
+            f"0171 / {number}",
         )
+        return _Planted("PHONE_NUMBER", rng.choice(formats))
+    if kind < 0.5:
+        area, number = "30", "23125" + _digits(rng, 3)
     else:
-        area = rng.choice(("30", "40", "89", "69", "221", "711", "341", "351"))
-        number = _digits(rng, 8 if len(area) == 2 else 7)
-        formats = (
-            f"+49 {area} {number}",
-            f"0{area} {number}",
-            f"0{area}/{number}",
-            f"0{area} / {number[:3]} {number[3:5]} {number[5:]}",
-            f"(0{area}) {number[:4]} {number[4:]}",
-            f"+49 (0){area} {number[:-3]}-{number[-3:]}",
-            f"0{area}-{number}",
-            f"+49{area}{number}",
-        )
+        area = rng.choice(("40", "89", "69", "221", "711", "341", "351", "511"))
+        number = "0" + _digits(rng, 7 if len(area) == 2 else 6)
+    formats = (
+        f"+49 {area} {number}",
+        f"0{area} {number}",
+        f"0{area}/{number}",
+        f"0{area} / {number[:3]} {number[3:5]} {number[5:]}",
+        f"(0{area}) {number[:4]} {number[4:]}",
+        f"+49 (0){area} {number[:-3]}-{number[-3:]}",
+        f"0{area}-{number}",
+        f"+49{area}{number}",
+    )
     return _Planted("PHONE_NUMBER", rng.choice(formats))
 
 

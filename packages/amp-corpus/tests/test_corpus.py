@@ -99,6 +99,19 @@ def test_uk_phone_numbers_are_from_ofcoms_drama_ranges(postings: list[Posting]) 
         assert drama.fullmatch(national), phone
 
 
+def test_german_phone_numbers_are_bundesnetzagentur_drama_numbers(
+    postings: list[Posting],
+) -> None:
+    # 030 23125 000-999, 0171 39200 00-99, or a 0 right after the area code.
+    drama = re.compile(r"3023125\d{3}|17139200\d{2}|(40|89|69|221|711|341|351|511)0\d{6,7}")
+    phones = labels(postings, "PHONE_NUMBER", "de")
+    assert phones
+    for phone in phones:
+        digits = re.sub(r"\D", "", phone.replace("(0)", ""))
+        national = digits.removeprefix("49") if phone.startswith("+") else digits[1:]
+        assert drama.fullmatch(national), phone
+
+
 def test_names_are_planted_in_varied_forms_and_positions(postings: list[Posting]) -> None:
     german = labels(postings, "PERSON", "de")
     assert any(re.search("[äöüßı]", name, re.IGNORECASE) for name in german)

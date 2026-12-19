@@ -1,6 +1,6 @@
 {
   "dataset": "pii",
-  "corpus_sha256": "c0f6213f1cdbf9e2ae2deacce1be839b61ad4a2dc82a2501b510e2a6d9d33365",
+  "corpus_sha256": "ac0265e400b4c43e7792d0dced435a78361653fd0e8ca385a4c69f0be9cceb69",
   "tolerance": 0.01,
   "models": [
     "en_core_web_lg-3.8.0",
@@ -9,36 +9,36 @@
   "metrics": {
     "PERSON": {
       "de": {
-        "recall": 0.8834,
-        "precision": 0.7461
+        "recall": 0.8881,
+        "precision": 0.68
       },
       "en": {
-        "recall": 0.96,
-        "precision": 0.6531
+        "recall": 0.957,
+        "precision": 0.6117
       },
       "all": {
-        "recall": 0.9256,
-        "precision": 0.6899
+        "recall": 0.9281,
+        "precision": 0.6373
       }
     },
     "EMAIL_ADDRESS": {
       "de": {
-        "recall": 0.9054,
+        "recall": 0.9091,
         "precision": 1.0
       },
       "en": {
-        "recall": 0.9189,
+        "recall": 0.913,
         "precision": 1.0
       },
       "all": {
-        "recall": 0.9122,
+        "recall": 0.9111,
         "precision": 1.0
       }
     },
     "PHONE_NUMBER": {
       "de": {
         "recall": 1.0,
-        "precision": 0.9012
+        "precision": 0.9067
       },
       "en": {
         "recall": 1.0,
@@ -46,7 +46,7 @@
       },
       "all": {
         "recall": 1.0,
-        "precision": 0.938
+        "precision": 0.944
       }
     },
     "IBAN_CODE": {
