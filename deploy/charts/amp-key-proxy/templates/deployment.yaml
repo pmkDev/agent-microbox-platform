@@ -29,16 +29,20 @@ spec:
           resources: {{- toYaml .Values.resources | nindent 12 }}
           volumeMounts:
             - {name: config, mountPath: /etc/key-proxy, readOnly: true}
+            {{- if .Values.credential.enabled }}
             # A directory mount, not subPath: the kubelet's ..data swap reaches the proxy,
             # which re-reads the credential when it changes.
             - {name: credential, mountPath: /run/secrets/model-credential, readOnly: true}
+            {{- end }}
       volumes:
         - name: config
           configMap:
             name: {{ .Release.Name }}
+        {{- if .Values.credential.enabled }}
         - name: credential
           secret:
             secretName: {{ .Values.credential.secretName }}
             defaultMode: 0440
             items:
               - {key: {{ .Values.credential.secretKey }}, path: {{ .Values.credential.secretKey }}}
+        {{- end }}

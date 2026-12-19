@@ -3,14 +3,18 @@
 #
 # k3s is uninstalled when setup installed it (which also removes every release, image and
 # volume in it). A k3s that was there before setup stays; then only AMP's releases,
-# namespaces and images are removed from it. Then the images setup built with docker, and
-# the state directory (pinned tools, kubeconfig, markers). Evidence in docs/evidence/ is
-# part of the repository and stays. Idempotent: a second run reports [already done].
+# namespaces and images are removed from it. Then the images setup built with docker,
+# setup's changes to Ollama (its drop-in; Ollama and the model only if setup installed or
+# pulled them), and the state directory (pinned tools, kubeconfig, markers). Evidence in
+# docs/evidence/ is part of the repository and stays. Idempotent: a second run reports
+# [already done].
 set -euo pipefail
 
 AMP_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=deploy/lib.sh
 . "$AMP_ROOT/deploy/lib.sh"
+# shellcheck source=deploy/ollama.sh
+. "$AMP_ROOT/deploy/ollama.sh"
 
 case ${1:-} in
   "") ;;
@@ -112,6 +116,11 @@ else
   amp_already "no image built by setup is left"
 fi
 
+# --- 2b. Ollama on the host -------------------------------------------------------------
+# Before the state directory: its markers say what setup installed or pulled.
+amp_step "Ollama (the optional model upstream)"
+amp_ollama_teardown
+
 # --- 3. State directory -----------------------------------------------------------------
 amp_step "State directory $AMP_STATE_DIR (pinned tools, kubeconfig, markers)"
 if [ -e "$AMP_STATE_DIR" ]; then
@@ -124,6 +133,9 @@ fi
 # --- 4. Nothing left --------------------------------------------------------------------
 amp_step "Nothing left"
 [ -e "$AMP_STATE_DIR" ] && left+=("$AMP_STATE_DIR")
+while IFS= read -r path; do
+  [ -n "$path" ] && left+=("$path")
+done < <(amp_ollama_left)
 if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
   while IFS= read -r ref; do
     [ -n "$ref" ] && left+=("docker image $ref")

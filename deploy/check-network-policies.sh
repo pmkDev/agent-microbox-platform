@@ -5,10 +5,14 @@
 #
 #   run pod (amp-runs)    -> PII service only
 #   PII service           -> key proxy, its Redis, the API server; not the mock, not out
-#   key proxy             -> its upstream (the mock) only
+#   key proxy             -> its upstream (the mock, or Ollama on the host) only
 #   RAG agent             -> the PII service and its Postgres; not the key proxy, not out
-#   anything else         -> nothing (not the PII service, the key proxy, Redis, Postgres
-#                            or out)
+#   anything else         -> nothing (not the PII service, the key proxy, Redis, Postgres,
+#                            Ollama or out)
+#
+# The key proxy's upstream is read from its deployed configuration. With Ollama (./setup
+# --upstream ollama) the key proxy must reach Ollama's node address and port and no longer
+# the mock, and no other pod may reach Ollama.
 #
 # A probe pod never becomes Ready, so it never joins the Service of the labels it wears. It
 # waits before it probes: k3s's policy controller filters a new pod's traffic only once
@@ -28,6 +32,23 @@ redis=amp-pii-redis.amp.svc:6379
 postgres=amp-rag-postgres.amp.svc:5432
 # Outside the cluster: a public resolver's HTTPS port.
 outside=1.1.1.1:443
+# The key proxy's upstream as deployed: the mock, or Ollama at <node address>:<port>.
+upstream_url=$("${kubectl[@]}" get configmap amp-key-proxy --namespace amp --output jsonpath='{.data.config\.toml}' |
+  sed -n 's/^url = "\(.*\)"$/\1/p')
+ollama=()
+upstream=$mock
+case $upstream_url in
+  http://amp-mock-model.*) ;;
+  http://*:11434)
+    upstream=${upstream_url#http://}
+    ollama=("$upstream=closed")
+    ;;
+  *) echo "unknown key proxy upstream: $upstream_url" >&2; exit 1 ;;
+esac
+# Not the upstream: the mock, when the upstream is Ollama.
+others=()
+[ "$upstream" != "$mock" ] && others=("$mock=closed")
+echo "key proxy upstream: $upstream_url"
 failures=0
 
 # probe <name> <namespace> <labels as k=v,k=v> <host:port=open|closed>...
@@ -112,18 +133,20 @@ EOF
 }
 
 probe probe-run-pod amp-runs app.kubernetes.io/component=run \
-  "$pii=open" "$key_proxy=closed" "$mock=closed" "$redis=closed" "$postgres=closed" "$outside=closed"
+  "$pii=open" "$key_proxy=closed" "$mock=closed" "$redis=closed" "$postgres=closed" "$outside=closed" \
+  ${ollama[@]+"${ollama[@]}"}
 probe probe-runs-unlabelled amp-runs app.kubernetes.io/component=other \
   "$pii=closed" "$key_proxy=closed"
 probe probe-as-pii-service amp app.kubernetes.io/name=amp-pii-service,app.kubernetes.io/instance=amp-pii-service \
-  "$key_proxy=open" "$redis=open" "$api=open" "$mock=closed" "$outside=closed"
+  "$key_proxy=open" "$redis=open" "$api=open" "$mock=closed" "$outside=closed" ${ollama[@]+"${ollama[@]}"}
 probe probe-as-key-proxy amp app.kubernetes.io/name=amp-key-proxy,app.kubernetes.io/instance=amp-key-proxy \
-  "$mock=open" "$pii=closed" "$redis=closed" "$api=closed" "$outside=closed"
+  "$upstream=open" ${others[@]+"${others[@]}"} "$pii=closed" "$redis=closed" "$api=closed" "$outside=closed"
 probe probe-as-rag-agent amp app.kubernetes.io/name=amp-rag-agent,app.kubernetes.io/instance=amp-rag-agent \
-  "$pii=open" "$postgres=open" "$key_proxy=closed" "$mock=closed" "$redis=closed" "$outside=closed"
+  "$pii=open" "$postgres=open" "$key_proxy=closed" "$mock=closed" "$redis=closed" "$outside=closed" \
+  ${ollama[@]+"${ollama[@]}"}
 probe probe-stranger amp app.kubernetes.io/name=stranger \
   "$pii=closed" "$key_proxy=closed" "$mock=closed" "$redis=closed" "$postgres=closed" "$api=closed" \
-  "$outside=closed"
+  "$outside=closed" ${ollama[@]+"${ollama[@]}"}
 
 if [ "$failures" -gt 0 ]; then
   echo "FAILED: $failures probe(s) saw another network than the spec's" >&2

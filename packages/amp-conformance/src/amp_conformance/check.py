@@ -37,10 +37,11 @@ def send(
     endpoint: str,
     body: dict[str, Any],
     verify: ssl.SSLContext | bool = True,
+    timeout: float = TIMEOUT_SECONDS,
 ) -> Exchange:
     """POST ``body`` to ``endpoint`` and decode the answer; a stream must be well-formed."""
     with httpx.Client(
-        base_url=base_url, headers=dict(headers), timeout=TIMEOUT_SECONDS, verify=verify
+        base_url=base_url, headers=dict(headers), timeout=timeout, verify=verify
     ) as http:
         response = http.post(endpoint, json=body)
     content_type = response.headers.get("content-type", "")
@@ -112,12 +113,13 @@ def run_case(
     headers: Mapping[str, str],
     case: Case,
     verify: ssl.SSLContext | bool = True,
+    timeout: float = TIMEOUT_SECONDS,
 ) -> list[Exchange]:
     """Every turn of ``case`` against one base URL."""
     turns: list[Exchange] = []
     body = case.body
     while True:
-        exchange = send(base_url, headers, case.endpoint, body, verify)
+        exchange = send(base_url, headers, case.endpoint, body, verify, timeout)
         turns.append(exchange)
         if case.follow_up is None or len(turns) > 1 or exchange.status != 200:
             return turns
@@ -147,14 +149,14 @@ def check_expectations(case: Case, last: Exchange) -> None:
 
 def check_case(chain: HopChain, case: Case, normalize: Normalize = normalize_exchange) -> None:
     """Fail unless ``case`` gives the same normalized result through ``chain`` and directly."""
-    direct = run_case(chain.upstream_url, chain.upstream_headers, case)
+    direct = run_case(chain.upstream_url, chain.upstream_headers, case, timeout=chain.timeout)
     check_expectations(case, direct[-1])
     verify = (
         ssl.create_default_context(cafile=str(chain.entry_ca))
         if chain.entry_ca is not None
         else True
     )
-    through = run_case(chain.entry_url, chain.entry_headers, case, verify)
+    through = run_case(chain.entry_url, chain.entry_headers, case, verify, chain.timeout)
     check_expectations(case, through[-1])
     expected = [normalize(turn) for turn in direct]
     actual = [normalize(turn) for turn in through]

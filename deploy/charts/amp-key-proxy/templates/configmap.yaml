@@ -11,7 +11,9 @@ data:
     name = {{ .Values.upstream.name | quote }}
     url = {{ .Values.upstream.url | quote }}
     count_tokens = {{ .Values.upstream.countTokens }}
+    {{- if .Values.credential.enabled }}
 
     [credential]
     file = "/run/secrets/model-credential/{{ .Values.credential.secretKey }}"
     header = {{ .Values.credential.header | quote }}
+    {{- end }}

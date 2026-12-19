@@ -1,0 +1,7 @@
+# The model the RAG agent asks for: the chart's default (Claude's name, which the mock
+# answers to), or the model tag Ollama serves when it is the key proxy's upstream.
+{{- if eq .Values.upstream.name "ollama" }}
+model: {{ required "upstream.ollama.model: the Ollama model tag" .Values.upstream.ollama.model | quote }}
+{{- else }}
+{}
+{{- end }}

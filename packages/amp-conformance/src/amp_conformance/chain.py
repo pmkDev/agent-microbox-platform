@@ -26,6 +26,7 @@ class HopChain:
     its own headers, because hops may expect different credentials than the upstream.
     ``entry_ca`` is a PEM CA file to verify an https entry against instead of the system's
     CAs, for a hop that serves TLS with a test certificate (the forwarder).
+    ``timeout`` bounds each request, in seconds; a real model needs more than the mock.
     """
 
     entry_url: str
@@ -34,6 +35,7 @@ class HopChain:
     upstream_headers: Mapping[str, str] = field(default_factory=default_headers)
     name: str = ""
     entry_ca: Path | None = None
+    timeout: float = 30.0
 
 
 @contextmanager
