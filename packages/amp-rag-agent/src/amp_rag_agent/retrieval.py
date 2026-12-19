@@ -214,10 +214,19 @@ class Retriever:
         self._bm25 = Bm25((p.id, p.text) for p in self._postings.values())
 
     @classmethod
-    def over(cls, postings: Sequence[Posting]) -> "Retriever":
-        """A retriever over ``postings`` with the default embedder and an in-memory store."""
-        embedder = HashingEmbedder()
-        store = InMemoryVectorStore(embedder.dimensions)
+    def over(
+        cls,
+        postings: Sequence[Posting],
+        *,
+        embedder: Embedder | None = None,
+        store: VectorStore | None = None,
+    ) -> "Retriever":
+        """A retriever over ``postings``, ingested into ``store``.
+
+        By default with :class:`HashingEmbedder` and an :class:`InMemoryVectorStore`.
+        """
+        embedder = embedder or HashingEmbedder()
+        store = store if store is not None else InMemoryVectorStore(embedder.dimensions)
         ingest(postings, embedder, store)
         return cls(postings, embedder, store)
 

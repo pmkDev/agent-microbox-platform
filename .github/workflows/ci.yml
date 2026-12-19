@@ -48,6 +48,20 @@ jobs:
   python:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    # Postgres with pgvector for the pgvector store's tests (amp-rag-agent, amp-eval). Off
+    # CI, the tests start this same image with Docker; they read the pin from this line.
+    services:
+      pgvector:
+        image: pgvector/pgvector:1.0.0-pg17@sha256:5b07d56d9dff59b4dcfa6bb385f1870c9c4a2f30389bab4444e8d361e0739061
+        env:
+          POSTGRES_USER: amp
+          POSTGRES_PASSWORD: dummy-secret-0000
+          POSTGRES_DB: amp
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U amp -d amp"
+          --health-interval 2s --health-timeout 5s --health-retries 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -74,7 +88,12 @@ jobs:
       - name: spaCy models
         run: uv run --locked amp-pii-models install
 
+      # The pgvector tests use the service container, and must run here: without a
+      # Postgres they fail instead of skipping.
       - name: T1 tests
+        env:
+          AMP_TEST_PGVECTOR_DSN: postgresql://amp:dummy-secret-0000@localhost:5432/amp
+          AMP_REQUIRE_PGVECTOR: "1"
         run: uv run --locked pytest
 
       # The PII detector over the invented corpus: recall and precision per entity type

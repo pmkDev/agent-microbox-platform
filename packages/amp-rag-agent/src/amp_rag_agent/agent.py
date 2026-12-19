@@ -12,6 +12,7 @@ For each question:
    question, answer and quotes in pseudonymized form with counts per entity type.
 """
 
+import asyncio
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Literal
@@ -109,7 +110,8 @@ class RagAgent:
         """Answer ``question`` in chat ``session``. Raises ``ModelPathError``."""
         trace = self._tracer.start("rag-question", session=session_digest(session))
         retrieval = trace.child("retrieval", "retriever")
-        hits = self._retriever.retrieve(question, self._k)
+        # In a thread: on pgvector, retrieval waits for Postgres.
+        hits = await asyncio.to_thread(self._retriever.retrieve, question, self._k)
         given: dict[str, Posting] = {}
         for hit in hits:
             posting = self._retriever.posting(hit.posting_id)

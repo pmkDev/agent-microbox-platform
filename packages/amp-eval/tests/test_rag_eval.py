@@ -8,22 +8,29 @@ worked out by hand; the committed dataset runs in CI (``amp eval rag``), which i
 import hashlib
 import io
 import json
+import uuid
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
 import pytest
-from amp_corpus import corpus_file
+from amp_corpus import corpus_file, load_postings
 from amp_eval.cli import main
 from amp_eval.rag import (
     RagBaseline,
+    RagResult,
     default_dataset,
     default_rag_baseline,
+    evaluate,
     load_dataset,
     mock_fixtures,
 )
 from amp_mock_model import default_fixtures
 from amp_pii_service.detection import Detector, PresidioDetector
 from amp_pii_service.models import default_models_dir, install
+from amp_rag_agent.pgvector import PgVectorStore
+from amp_rag_agent.retrieval import HashingEmbedder
+from amp_rag_agent.testing import pgvector_dsn
 
 
 @pytest.fixture(scope="session")
@@ -31,6 +38,13 @@ def detector() -> Detector:
     models_dir = default_models_dir()
     install(models_dir)
     return PresidioDetector(models_dir)
+
+
+@pytest.fixture(scope="session")
+def pgvector() -> Iterator[str]:
+    """The DSN of a Postgres with pgvector (see ``amp_rag_agent.testing.pgvector_dsn``)."""
+    with pgvector_dsn() as dsn:
+        yield dsn
 
 
 def question(
@@ -211,3 +225,33 @@ def test_the_mock_model_ships_the_replies_of_the_committed_dataset() -> None:
         assert packaged.get(fixture.name) == fixture, (
             f"{fixture.name}: regenerate with amp eval rag --write-mock-fixtures"
         )
+
+
+def test_the_committed_dataset_gives_the_same_result_on_pgvector(
+    detector: Detector, pgvector: str
+) -> None:
+    dataset, postings = load_dataset(default_dataset()), load_postings()
+    store = PgVectorStore.connect(
+        pgvector, HashingEmbedder().dimensions, table=f"eval_{uuid.uuid4().hex}"
+    )
+    try:
+        on_pgvector = evaluate(dataset, postings, detector, store=store)
+    finally:
+        store.close()
+    in_memory = evaluate(dataset, postings, detector)
+
+    def outcomes(result: RagResult) -> list[Any]:
+        return [
+            (
+                s.question.id,
+                [hit.posting_id for hit in s.answer.retrieved],
+                s.answer.refused,
+                [c.posting_id for c in s.answer.citations],
+            )
+            for s in result.scored
+        ]
+
+    assert outcomes(on_pgvector) == outcomes(in_memory)
+    assert on_pgvector.metrics() == in_memory.metrics()
+    committed = RagBaseline.from_json(default_rag_baseline().read_text(encoding="utf-8"))
+    assert on_pgvector.metrics() == committed.metrics
