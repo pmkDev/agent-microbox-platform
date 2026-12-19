@@ -1,0 +1,19 @@
+[project]
+name = "amp-conformance"
+version = "0.1.0"
+description = "Messages API hop conformance suite: a chain of hops must answer like its upstream."
+license = "Apache-2.0"
+requires-python = ">=3.13"
+dependencies = [
+    "amp-mock-model",
+    "httpx>=0.29,<1",
+    "pytest>=9.2,<10",
+    "uvicorn>=0.57,<1",
+]
+
+[tool.uv.sources]
+amp-mock-model = { workspace = true }
+
+[build-system]
+requires = ["uv_build>=0.11.0,<0.15"]
+build-backend = "uv_build"
