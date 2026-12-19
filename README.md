@@ -15,6 +15,7 @@ AMP is built on [agent-microbox](https://github.com/pmkDev/agent-microbox), whic
 
 - [Spec](docs/spec/)
 - [Setup and teardown](docs/setup.md)
+- [Limits](docs/limits.md)
 - [Decision records](docs/adr/)
 - [Instructions for coding agents](AGENTS.md)
 

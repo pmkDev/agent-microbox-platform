@@ -88,6 +88,5 @@ Every pod also reaches cluster DNS. The API server rule names its real address, 
 
 - Images are built on the machine, so docker is needed in both modes until AMP's images are published.
 - Pins with a SHA-256 (`deploy/pins.env`, the k3s install script) need the new SHA-256 by hand when Renovate raises the version.
-- Pods reach cluster DNS, the key proxy included; a DNS query is a narrow channel out of the cluster that NetworkPolicies do not close.
-- k3s's policy controller filters a new pod's traffic only once it has programmed the pod's rules, a few seconds after the pod starts; measured here, a probe pod reached the internet in its first second. The probes wait for it. A run pod must not start its agent before its policy holds; that is for the microVM backend's Job to ensure.
+- New pods are unfiltered for a few seconds, and the key proxy can reach cluster DNS: see [limits](limits.md#network-limits).
 - The machine minimums are the spec's proposals until block 1 measures them.
