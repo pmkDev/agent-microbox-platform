@@ -1,0 +1,8 @@
+# Agent definitions (GLOSSARY): the reviewed source of every agent's image, profiles and
+# secret source. The sandbox service reads them only from this file, mounted from the
+# ConfigMap the chart renders, never from a request.
+
+[agents.claude-code]
+image = "microbox-claude"
+profiles = ["amp-host-service"]
+secret_source = "key-proxy"

@@ -3,6 +3,7 @@
 ::
 
     amp [--url URL] run --agent NAME --workspace REPO --base COMMIT --task CMD [--no-wait]
+    amp run pii-round-trip [--pii-url URL] [--token-file FILE] [--run-id ID] [--result-file F]
     amp [--url URL] runs
     amp [--url URL] kill
     amp eval <dataset> [options]
@@ -14,6 +15,11 @@ port-forward, by default ``http://127.0.0.1:8080``. ``amp run`` waits for the ru
 and exits with its agent-microbox exit code (a killed run exits 1, like
 ``internal_error``); with ``--no-wait`` it exits 0 once the run is accepted. A
 refused request exits 2, an unreachable service 1.
+
+``amp run <scenario>`` runs one scenario of the catalog against a deployed platform
+(:mod:`amp_cli.scenarios`) and prints its result as JSON: exit 0 when every check
+passed, 1 when one failed or the platform could not be asked. ``./setup`` runs it in the
+cluster as its smoke test.
 """
 
 import argparse
@@ -21,16 +27,25 @@ import json
 import os
 import sys
 import time
+import uuid
 from collections.abc import Sequence
+from pathlib import Path
 from typing import TextIO, cast
 
 import httpx2
+
+from amp_cli.scenarios import SCENARIOS, ScenarioError
 
 DEFAULT_URL = "http://127.0.0.1:8080"
 _POLL_INTERVAL_S = 0.2
 _EXIT_REFUSED = 2
 _EXIT_UNREACHABLE = 1
 _EXIT_KILLED = 1
+_EXIT_SCENARIO_FAILED = 1
+DEFAULT_PII_URL = "http://amp-pii-service.amp.svc:8080"
+#: Where a run pod's projected service-account token for the PII service is mounted.
+DEFAULT_TOKEN_FILE = "/var/run/secrets/amp/forwarder/token"  # noqa: S105 - a path
+_RUN_OPTIONS = ("agent", "workspace", "base", "task")
 
 
 class _RefusedError(Exception):
@@ -43,13 +58,31 @@ def _parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--url", default=os.environ.get("AMP_SANDBOX_URL", DEFAULT_URL))
     commands = parser.add_subparsers(dest="command", required=True)
-    run = commands.add_parser("run", help="start a run and wait for it")
-    run.add_argument("--agent", required=True, help="name of a deployed agent definition")
-    run.add_argument("--workspace", required=True, help="workspace repository URL")
-    run.add_argument("--base", required=True, help="base commit (full hex id)")
-    run.add_argument("--task", required=True, help="the task the agent runs")
+    run = commands.add_parser("run", help="start a run and wait for it, or run a scenario")
+    run.add_argument(
+        "scenario", nargs="?", choices=sorted(SCENARIOS), help="a scenario of the catalog"
+    )
+    run.add_argument("--agent", help="name of a deployed agent definition")
+    run.add_argument("--workspace", help="workspace repository URL")
+    run.add_argument("--base", help="base commit (full hex id)")
+    run.add_argument("--task", help="the task the agent runs")
     run.add_argument("--no-wait", action="store_true", help="return once the run is accepted")
     run.add_argument("--timeout", type=float, default=3600.0, help="seconds to wait")
+    run.add_argument(
+        "--pii-url",
+        default=os.environ.get("AMP_PII_URL", DEFAULT_PII_URL),
+        help="scenario: the PII service's base URL",
+    )
+    run.add_argument(
+        "--token-file",
+        default=DEFAULT_TOKEN_FILE,
+        help="scenario: the caller's service-account token for the PII service",
+    )
+    run.add_argument("--run-id", help="scenario: the run id that names the session")
+    run.add_argument(
+        "--result-file",
+        help="scenario: also write the result here (in a pod: /dev/termination-log)",
+    )
     commands.add_parser("runs", help="list runs")
     commands.add_parser("kill", help="end every run and destroy every sandbox")
     evaluate = commands.add_parser(
@@ -73,6 +106,14 @@ def main(
         return _eval([*unknown, *cast(list[str], args.arguments)], out, err)
     if unknown:
         parser.error(f"unrecognized arguments: {' '.join(unknown)}")
+    if args.command == "run" and args.scenario is not None:
+        if any(getattr(args, option) is not None for option in _RUN_OPTIONS):
+            parser.error("a scenario takes no --agent, --workspace, --base or --task")
+        return _scenario(args, client, out, err)
+    if args.command == "run":
+        missing = [f"--{option}" for option in _RUN_OPTIONS if getattr(args, option) is None]
+        if missing:
+            parser.error(f"run needs a scenario or {', '.join(missing)}")
     own_client = client is None
     http = client if client is not None else httpx2.Client(base_url=args.url, timeout=30.0)
     try:
@@ -94,6 +135,32 @@ def main(
 
 def entrypoint() -> None:
     sys.exit(main(sys.argv[1:]))
+
+
+def _scenario(
+    args: argparse.Namespace, client: httpx2.Client | None, out: TextIO, err: TextIO
+) -> int:
+    try:
+        token = Path(args.token_file).read_text(encoding="utf-8").strip()
+    except OSError as error:
+        print(f"amp: cannot read the token file {args.token_file}: {error}", file=err)
+        return _EXIT_UNREACHABLE
+    run_id = args.run_id or f"scenario-{uuid.uuid4().hex[:12]}"
+    own_client = client is None
+    http = client if client is not None else httpx2.Client(base_url=args.pii_url, timeout=60.0)
+    try:
+        result = SCENARIOS[args.scenario](http, token=token, run_id=run_id)
+    except ScenarioError as error:
+        print(f"amp: scenario {args.scenario}: {error}", file=err)
+        return _EXIT_SCENARIO_FAILED
+    finally:
+        if own_client:
+            http.close()
+    line = json.dumps(result, ensure_ascii=False)
+    print(line, file=out)
+    if args.result_file:
+        Path(args.result_file).write_text(line + "\n", encoding="utf-8")
+    return 0 if result["passed"] else _EXIT_SCENARIO_FAILED
 
 
 def _eval(argv: list[str], out: TextIO, err: TextIO) -> int:

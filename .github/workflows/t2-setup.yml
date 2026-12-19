@@ -1,0 +1,120 @@
+# T2: ./setup and ./teardown on a GitHub-hosted runner (spec, Test layers): install k3s,
+# build AMP's images and import them into k3s (no registry, nothing pushed), apply the
+# platform, run the smoke test, prove that a second ./setup changes nothing, that the
+# NetworkPolicies hold, that no real key is in the cluster, and that ./teardown leaves
+# nothing behind. No real model: the
+# key proxy holds the dummy credential and the upstream is the mock model.
+name: t2-setup
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: t2-setup-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  setup-teardown:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    defaults:
+      run:
+        # -eo pipefail: a failing ./setup is not hidden by the tee behind it.
+        shell: bash
+    env:
+      # Setup's state (pinned tools, kubeconfig, markers) where the job can check for it.
+      AMP_STATE_DIR: ${{ github.workspace }}/../amp-state
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The PII service image alone is about 1.5 GB, and k3s keeps a second copy of every
+      # image. Preinstalled SDKs the job never uses make room.
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
+          df -h /
+
+      # Lite mode: the hosted runner's /dev/kvm is not open to the runner user, and full
+      # mode deploys the same stack until the microVM backend lands. The runner is smaller
+      # than AMP's proposed minimum, which this stack does not need yet.
+      - name: ./setup
+        run: ./setup --non-interactive --mode lite --allow-undersized 2>&1 | tee "$RUNNER_TEMP/setup-1.log"
+
+      - name: Smoke test evidence
+        run: cat docs/evidence/setup/smoke-pii-round-trip.json
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: setup-evidence
+          path: |
+            docs/evidence/setup/
+            ${{ runner.temp }}/setup-1.log
+
+      - name: A second ./setup changes nothing
+        run: |
+          ./setup --non-interactive --allow-undersized 2>&1 | tee "$RUNNER_TEMP/setup-2.log"
+          if grep -F '[done]' "$RUNNER_TEMP/setup-2.log"; then
+            echo "::error::the second ./setup changed something (lines above)"
+            exit 1
+          fi
+          grep -q '^setup: 0 step(s) done' "$RUNNER_TEMP/setup-2.log"
+          for step in 'lite mode' 'helm v' 'k3s v' 'kubeconfig' 'localhost/amp/cli:' \
+            'namespaces amp and amp-runs' 'Secret amp/amp-model-credential' \
+            'every release as declared and deployed' 'passed for this deployment'; do
+            grep -F '[already done]' "$RUNNER_TEMP/setup-2.log" | grep -qF "$step" ||
+              { echo "::error::no [already done] for: $step"; exit 1; }
+          done
+
+      # The spec's NetworkPolicies, proven with probe pods that wear each component's labels.
+      - name: NetworkPolicies hold
+        run: KUBECONFIG="$AMP_STATE_DIR/kubeconfig" KUBECTL="k3s kubectl" deploy/check-network-policies.sh
+
+      # The check behind "no real key in the cluster" must catch one: a non-dummy value in
+      # an AMP Secret, and something shaped like an Anthropic key anywhere. Both values are
+      # obvious fakes, planted for this step and removed again.
+      - name: The no-real-key check catches a planted key
+        run: |
+          export KUBECONFIG="$AMP_STATE_DIR/kubeconfig" KUBECTL="k3s kubectl"
+          deploy/check-no-real-key.sh
+          k3s kubectl create secret generic amp-canary --namespace amp --from-literal=value=not-a-dummy-0000
+          if deploy/check-no-real-key.sh; then echo "::error::a non-dummy AMP Secret passed"; exit 1; fi
+          k3s kubectl delete secret amp-canary --namespace amp
+          k3s kubectl create secret generic amp-canary --namespace default \
+            --from-literal=value=sk-ant-canary-not-a-real-key-0000
+          if deploy/check-no-real-key.sh; then echo "::error::a real-looking key passed"; exit 1; fi
+          k3s kubectl delete secret amp-canary --namespace default
+          deploy/check-no-real-key.sh
+
+      - name: ./teardown
+        run: ./teardown --non-interactive
+
+      - name: A second ./teardown finds nothing to do
+        run: |
+          ./teardown --non-interactive 2>&1 | tee "$RUNNER_TEMP/teardown-2.log"
+          if grep -F '[done]' "$RUNNER_TEMP/teardown-2.log"; then
+            echo "::error::the second ./teardown changed something"
+            exit 1
+          fi
+
+      # Independent of teardown's own check: nothing setup created is left on the runner.
+      - name: Nothing is left
+        run: |
+          left=0
+          for path in /usr/local/bin/k3s /usr/local/bin/k3s-uninstall.sh /etc/rancher/k3s \
+            /var/lib/rancher/k3s /etc/systemd/system/k3s.service "$AMP_STATE_DIR"; do
+            if [ -e "$path" ]; then echo "::error::left behind: $path"; left=1; fi
+          done
+          if systemctl list-unit-files k3s.service | grep -q k3s; then
+            echo "::error::left behind: the k3s unit"; left=1
+          fi
+          if [ -n "$(docker image ls --quiet 'localhost/amp/*')" ]; then
+            echo "::error::left behind: AMP images in docker"; left=1
+          fi
+          exit "$left"

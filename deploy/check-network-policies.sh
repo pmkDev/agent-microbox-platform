@@ -1,0 +1,126 @@
+#!/usr/bin/env bash
+# Prove the NetworkPolicies of the spec against a deployed platform (T2). Probe pods with
+# the labels of a run pod, the PII service, the key proxy, or of no AMP component try to
+# open TCP connections; each connection must be open or closed exactly as listed below.
+#
+#   run pod (amp-runs)    -> PII service only
+#   PII service           -> key proxy, its Redis, the API server; not the mock, not out
+#   key proxy             -> its upstream (the mock) only
+#   anything else         -> nothing (not the PII service, the key proxy, Redis or out)
+#
+# A probe pod never becomes Ready, so it never joins the Service of the labels it wears. It
+# waits before it probes: k3s's policy controller filters a new pod's traffic only once
+# it has programmed the pod's rules, a few seconds after the pod starts.
+# Usage: deploy/check-network-policies.sh   (KUBECTL defaults to "kubectl")
+set -euo pipefail
+
+read -r -a kubectl <<<"${KUBECTL:-kubectl}"
+image=$("${kubectl[@]}" get configmap amp-smoke --namespace amp-runs --output jsonpath='{.data.image}')
+api=$("${kubectl[@]}" get endpointslices --namespace default --selector kubernetes.io/service-name=kubernetes \
+  --output jsonpath='{.items[0].endpoints[0].addresses[0]}:{.items[0].ports[0].port}')
+
+pii=amp-pii-service.amp.svc:8080
+key_proxy=amp-key-proxy.amp.svc:8080
+mock=amp-mock-model.amp.svc:8080
+redis=amp-pii-redis.amp.svc:6379
+# Outside the cluster: a public resolver's HTTPS port.
+outside=1.1.1.1:443
+failures=0
+
+# probe <name> <namespace> <labels as k=v,k=v> <host:port=open|closed>...
+probe() {
+  local name=$1 namespace=$2 labels=$3
+  shift 3
+  local targets=() expected=() label key value
+  for pair in "$@"; do
+    targets+=("${pair%=*}")
+    expected+=("$pair")
+  done
+  {
+    cat <<EOF
+apiVersion: v1
+kind: Pod
+metadata:
+  name: $name
+  namespace: $namespace
+  labels:
+    amp.pmkdev.github.io/probe: network-policy
+EOF
+    IFS=, read -r -a label <<<"$labels"
+    for pair in "${label[@]}"; do
+      key=${pair%%=*} value=${pair#*=}
+      printf '    %s: "%s"\n' "$key" "$value"
+    done
+    cat <<EOF
+spec:
+  restartPolicy: Never
+  automountServiceAccountToken: false
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 65532
+    seccompProfile: {type: RuntimeDefault}
+  containers:
+    - name: probe
+      image: $image
+      imagePullPolicy: Never
+      command: ["/opt/amp/venv/bin/python", "-c"]
+      args:
+        - |
+          import socket, sys, time
+          # The policy controller programs a new pod's rules a few seconds after it
+          # starts; until then the pod's traffic is not filtered yet.
+          time.sleep(20)
+          results = []
+          for target in sys.argv[1:]:
+              host, port = target.rsplit(":", 1)
+              try:
+                  socket.create_connection((host, int(port)), timeout=3).close()
+                  results.append(f"{target}=open")
+              except OSError:
+                  results.append(f"{target}=closed")
+          open("/dev/termination-log", "w").write(" ".join(results))
+$(printf '        - "%s"\n' "${targets[@]}")
+      # An error (not a result) still reaches the termination message.
+      terminationMessagePolicy: FallbackToLogsOnError
+      readinessProbe:
+        exec: {command: ["/bin/false"]}
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities: {drop: ["ALL"]}
+EOF
+  } | "${kubectl[@]}" apply --filename - >/dev/null
+  local got phase=""
+  for _ in $(seq 90); do
+    phase=$("${kubectl[@]}" get pod --namespace "$namespace" "$name" --output jsonpath='{.status.phase}')
+    case $phase in Succeeded | Failed) break ;; esac
+    sleep 2
+  done
+  got=$("${kubectl[@]}" get pod --namespace "$namespace" "$name" \
+    --output jsonpath='{.status.containerStatuses[0].state.terminated.message}')
+  "${kubectl[@]}" delete pod --namespace "$namespace" "$name" --wait=false >/dev/null
+  if [ "$phase" = Succeeded ] && [ "$got" = "${expected[*]}" ]; then
+    echo "ok    $name: $got"
+  else
+    echo "FAIL  $name: expected ${expected[*]}" >&2
+    echo "      got      $got (pod $phase)" >&2
+    failures=$((failures + 1))
+  fi
+}
+
+probe probe-run-pod amp-runs app.kubernetes.io/component=run \
+  "$pii=open" "$key_proxy=closed" "$mock=closed" "$redis=closed" "$outside=closed"
+probe probe-runs-unlabelled amp-runs app.kubernetes.io/component=other \
+  "$pii=closed" "$key_proxy=closed"
+probe probe-as-pii-service amp app.kubernetes.io/name=amp-pii-service,app.kubernetes.io/instance=amp-pii-service \
+  "$key_proxy=open" "$redis=open" "$api=open" "$mock=closed" "$outside=closed"
+probe probe-as-key-proxy amp app.kubernetes.io/name=amp-key-proxy,app.kubernetes.io/instance=amp-key-proxy \
+  "$mock=open" "$pii=closed" "$redis=closed" "$api=closed" "$outside=closed"
+probe probe-stranger amp app.kubernetes.io/name=stranger \
+  "$pii=closed" "$key_proxy=closed" "$mock=closed" "$redis=closed" "$api=closed" "$outside=closed"
+
+if [ "$failures" -gt 0 ]; then
+  echo "FAILED: $failures probe(s) saw another network than the spec's" >&2
+  exit 1
+fi
+echo "every NetworkPolicy holds"

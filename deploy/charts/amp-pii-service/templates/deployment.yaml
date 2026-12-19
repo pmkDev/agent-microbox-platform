@@ -1,0 +1,53 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}
+  labels: {{- include "amp-pii-service.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {{- include "amp-pii-service.selector" . | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "amp-pii-service.labels" . | nindent 8 }}
+    spec:
+      serviceAccountName: {{ .Release.Name }}
+      securityContext: {{- include "amp-pii-service.podSecurityContext" . | nindent 8 }}
+      containers:
+        - name: pii-service
+          image: {{ include "amp-pii-service.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            - --host=0.0.0.0
+            - --port={{ .Values.port }}
+            - --metrics-port={{ .Values.metricsPort }}
+            - --upstream={{ .Values.upstream.url }}
+            - --store=redis
+            - --redis-url={{ .Values.redis.url }}
+            - --ttl-seconds={{ .Values.ttlSeconds }}
+            - --stream-mode={{ .Values.streamMode }}
+            - --audience={{ .Values.audience }}
+            {{- range .Values.forwarderAccounts }}
+            - --forwarder-account={{ . }}
+            {{- end }}
+            {{- range .Values.ragAgentAccounts }}
+            - --rag-agent-account={{ . }}
+            {{- end }}
+          ports:
+            - {name: http, containerPort: {{ .Values.port }}}
+            - {name: metrics, containerPort: {{ .Values.metricsPort }}}
+          # The spaCy models load before the port opens.
+          startupProbe:
+            tcpSocket: {port: http}
+            periodSeconds: 5
+            failureThreshold: 60
+          readinessProbe:
+            tcpSocket: {port: http}
+            periodSeconds: 10
+          securityContext: {{- include "amp-pii-service.containerSecurityContext" . | nindent 12 }}
+          resources: {{- toYaml .Values.resources | nindent 12 }}
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - name: tmp
+          emptyDir: {sizeLimit: 64Mi}

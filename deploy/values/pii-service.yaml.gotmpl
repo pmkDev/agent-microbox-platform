@@ -1,0 +1,3 @@
+# The API server's addresses as a NetworkPolicy sees them, read from the cluster by ./setup.
+kubeApiServer:
+  endpoints: {{ .Values.kubeApiServer.endpoints | toJson }}

@@ -1,0 +1,48 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}
+  labels: {{- include "amp-sandbox-service.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {{- include "amp-sandbox-service.selector" . | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "amp-sandbox-service.labels" . | nindent 8 }}
+      annotations:
+        checksum/agents: {{ .Files.Get "agents.toml" | sha256sum }}
+    spec:
+      automountServiceAccountToken: false
+      securityContext: {{- include "amp-sandbox-service.podSecurityContext" . | nindent 8 }}
+      containers:
+        - name: sandbox-service
+          image: {{ include "amp-sandbox-service.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            - --host=0.0.0.0
+            - --port={{ .Values.port }}
+            - --backend={{ .Values.backend }}
+            - --wall-clock-limit={{ .Values.wallClockLimitSeconds }}
+            - --agents=/etc/amp-sandbox/agents.toml
+            - --store-dir=/var/lib/amp-sandbox/runs
+          ports:
+            - {name: http, containerPort: {{ .Values.port }}}
+          readinessProbe:
+            tcpSocket: {port: http}
+            periodSeconds: 5
+          securityContext: {{- include "amp-sandbox-service.containerSecurityContext" . | nindent 12 }}
+          resources: {{- toYaml .Values.resources | nindent 12 }}
+          volumeMounts:
+            - {name: agents, mountPath: /etc/amp-sandbox, readOnly: true}
+            # Run outputs; MinIO replaces this directory with the monitoring block.
+            - {name: runs, mountPath: /var/lib/amp-sandbox/runs}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - name: agents
+          configMap:
+            name: {{ .Release.Name }}-agents
+        - name: runs
+          emptyDir: {sizeLimit: 1Gi}
+        - name: tmp
+          emptyDir: {sizeLimit: 64Mi}

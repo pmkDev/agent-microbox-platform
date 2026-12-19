@@ -1,0 +1,53 @@
+# Spec: the PII service is reachable only from forwarders (run pods) and the RAG agent. It
+# reaches the key proxy, its Redis and the API server (TokenReview); DNS comes from amp-base.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ .Release.Name }}
+  labels: {{- include "amp-pii-service.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: {{- include "amp-pii-service.selector" . | nindent 6 }}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from: {{- toYaml .Values.callers | nindent 8 }}
+      ports:
+        - {port: {{ .Values.port }}, protocol: TCP}
+    {{- with .Values.metricsScrapers }}
+    - from: {{- toYaml . | nindent 8 }}
+      ports:
+        - {port: {{ $.Values.metricsPort }}, protocol: TCP}
+    {{- end }}
+  egress:
+    - to:
+        - podSelector: {{- toYaml .Values.upstream.podSelector | nindent 12 }}
+      ports:
+        - {port: {{ .Values.upstream.port }}, protocol: TCP}
+    - to:
+        - podSelector: {{- toYaml .Values.redis.podSelector | nindent 12 }}
+      ports:
+        - {port: {{ .Values.redis.port }}, protocol: TCP}
+    {{- range .Values.kubeApiServer.endpoints }}
+    - to:
+        - ipBlock: {cidr: {{ printf "%s/32" .address }}}
+      ports:
+        - {port: {{ .port }}, protocol: TCP}
+    {{- end }}
+---
+# The pseudonym mapping never leaves the PII service's boundary: its Redis takes
+# connections from the PII service only and makes none.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ .Release.Name }}-redis
+  labels: {{- include "amp-pii-service.labels" . | nindent 4 }}
+spec:
+  podSelector: {{- toYaml .Values.redis.podSelector | nindent 4 }}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels: {{- include "amp-pii-service.selector" . | nindent 14 }}
+      ports:
+        - {port: {{ .Values.redis.port }}, protocol: TCP}
+  egress: []

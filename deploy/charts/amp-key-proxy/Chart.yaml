@@ -1,0 +1,6 @@
+apiVersion: v2
+name: amp-key-proxy
+description: "The key proxy: the only AMP component that holds the model credential."
+type: application
+version: 0.1.0
+appVersion: "0.1.0"

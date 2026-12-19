@@ -1,5 +1,6 @@
 """The mock model's ASGI application."""
 
+import base64
 import hashlib
 import json
 import re
@@ -17,6 +18,8 @@ from amp_mock_model.fixtures import Fixture, ScriptedError, default_fixtures, fi
 from amp_mock_model.tokens import count_input_tokens, count_output_tokens
 
 DEFAULT_TEXT = "This is the mock model's default reply."
+#: A last user message that starts with this is echoed (see :func:`echo_reply`).
+ECHO_PREFIX = "Echo: "
 
 # Characters per input_json_delta when a tool call streams.
 _JSON_CHUNK = 10
@@ -91,6 +94,30 @@ def _last_user_content(body: dict[str, Any]) -> Any:
         if message.get("role") == "user":
             return message.get("content")
     return ""
+
+
+def _text_of(content: Any) -> str:
+    """The text of a message's content: the string, or its text blocks joined."""
+    if isinstance(content, str):
+        return content
+    blocks = (as_object(item) or {} for item in as_list(content))
+    return "".join(str(b.get("text", "")) for b in blocks if b.get("type") == "text")
+
+
+def echo_reply(body: dict[str, Any]) -> list[dict[str, Any]]:
+    """Echo a last user message that starts with :data:`ECHO_PREFIX`; else the default reply.
+
+    The echo is the text after the prefix, then a line ``Received (base64): <text>``. A hop
+    that re-identifies pseudonyms in the answer changes the first copy but cannot change
+    the encoded one, so a caller behind it reads exactly what the model received. This is
+    scenario (c), the PII round trip, against the mock model.
+    """
+    text = _text_of(_last_user_content(body))
+    if not text.startswith(ECHO_PREFIX):
+        return [{"type": "text", "text": DEFAULT_TEXT}]
+    echoed = text.removeprefix(ECHO_PREFIX)
+    encoded = base64.b64encode(echoed.encode()).decode("ascii")
+    return [{"type": "text", "text": f"{echoed}\nReceived (base64): {encoded}"}]
 
 
 def _sse(event: str, data: dict[str, Any]) -> bytes:

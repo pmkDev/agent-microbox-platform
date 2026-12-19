@@ -1,0 +1,17 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}
+  labels: {{- include "amp-key-proxy.labels" . | nindent 4 }}
+data:
+  config.toml: |
+    listen = "0.0.0.0:{{ .Values.port }}"
+
+    [upstream]
+    name = {{ .Values.upstream.name | quote }}
+    url = {{ .Values.upstream.url | quote }}
+    count_tokens = {{ .Values.upstream.countTokens }}
+
+    [credential]
+    file = "/run/secrets/model-credential/{{ .Values.credential.secretKey }}"
+    header = {{ .Values.credential.header | quote }}

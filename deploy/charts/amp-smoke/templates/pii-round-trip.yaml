@@ -1,0 +1,47 @@
+# Scenario (c), the PII round trip, as a run pod: the forwarder's identity, a projected
+# token for the PII service's audience, and the run label that lets it reach the PII
+# service (amp-base). It is a Helm test: `helm test amp-smoke` runs it, and the pod stays
+# until the next run so ./setup can read its result.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: {{ .Release.Name }}-pii-round-trip
+  labels:
+    {{- include "amp-smoke.labels" . | nindent 4 }}
+    app.kubernetes.io/component: run
+    amp.pmkdev.github.io/scenario: pii-round-trip
+  annotations:
+    helm.sh/hook: test
+    helm.sh/hook-delete-policy: before-hook-creation
+spec:
+  restartPolicy: Never
+  serviceAccountName: {{ .Values.serviceAccount }}
+  automountServiceAccountToken: false
+  securityContext: {{- include "amp-smoke.podSecurityContext" . | nindent 4 }}
+  containers:
+    - name: amp
+      image: {{ include "amp-smoke.image" . }}
+      imagePullPolicy: {{ .Values.image.pullPolicy }}
+      args:
+        - run
+        - pii-round-trip
+        - --pii-url={{ .Values.piiService.url }}
+        - --token-file=/var/run/secrets/amp/forwarder/token
+        # The result is the container's termination message, so ./setup reads it from
+        # the pod's status, not its log.
+        - --result-file=/dev/termination-log
+      securityContext: {{- include "amp-smoke.containerSecurityContext" . | nindent 8 }}
+      resources: {{- toYaml .Values.resources | nindent 8 }}
+      volumeMounts:
+        - {name: token, mountPath: /var/run/secrets/amp/forwarder, readOnly: true}
+        - {name: tmp, mountPath: /tmp}
+  volumes:
+    - name: token
+      projected:
+        sources:
+          - serviceAccountToken:
+              audience: {{ .Values.piiService.audience }}
+              expirationSeconds: 600
+              path: token
+    - name: tmp
+      emptyDir: {sizeLimit: 16Mi}

@@ -1,0 +1,4 @@
+# ./setup and ./teardown source deploy/lib.sh (which sources deploy/pins.env); let
+# shellcheck follow them, relative to the sourcing script.
+external-sources=true
+source-path=SCRIPTDIR

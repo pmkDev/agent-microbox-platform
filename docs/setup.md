@@ -1,0 +1,89 @@
+# Setup and teardown
+
+Status: skeleton. `./setup` installs k3s and the platform's first services, and verifies them with the PII round trip; full and lite mode deploy the same stack, with the fake sandbox backend. The microVM backend, monitoring, the RAG agent, Ollama and `--corpus job-radar` come in later blocks. Spec: [Setup and teardown](spec/amp.md#setup-and-teardown), [Modes, platforms and machine](spec/amp.md#modes-platforms-and-machine), user stories 1 to 12.
+
+```sh
+./setup                                   # asks for the mode
+./setup --non-interactive --mode lite     # asks nothing; CI
+./teardown
+```
+
+## What `./setup` does
+
+Every step checks its target state first. It ends with `[already done]` when the state was there, `[done]` when it changed something, or `[ok]` for a check, and then says what now runs and how to look at it. A second run prints no `[done]`, and a run after a failure repairs.
+
+| # | Step | Target state |
+|---|---|---|
+| 1 | KVM | `/dev/kvm` exists, your user is in `kvm` (in the database and in this login), and it opens read-write. Otherwise it prints the fix (`sudo usermod -aG kvm "$USER"`, then a new login or `wsl --shutdown`; on WSL2 `nestedVirtualization=true`) and offers lite mode only. |
+| 2 | Machine size | Cores, RAM and free disk under `/var/lib` against the proposed minimums (full: 8 cores, 32 GB, 24 GB on WSL2, 150 GB; lite: 6 cores, 24 GB, 60 GB). On WSL2 it prints the `.wslconfig` lines. Below the lite minimum it stops, unless `--allow-undersized`. |
+| 3 | Tools | `curl`, `tar`, `gzip`, `sha256sum`, `base64`, `git`, `docker` with a running daemon, `sudo` unless root, and systemd as init when k3s must be installed. |
+| 4 | Mode | `--mode`, else the last run's mode, else asked (full when KVM works). Full mode without KVM stops with the fix. |
+| 5 | Pinned tools | helm, helmfile and the helm-diff plugin at the versions and SHA-256 in [`deploy/pins.env`](../deploy/pins.env), into the state directory. |
+| 6 | k3s | k3s at the pinned version, with its install script checked against its pinned SHA-256; no Traefik and no ServiceLB, because AMP exposes nothing. A k3s that was already there is used and left in place by teardown. Then a private copy of the kubeconfig, and the node Ready. |
+| 7 | Images | Each AMP image, tagged `src-<digest of the sources it is built from>`, built with docker if needed and imported into k3s. No registry, nothing pushed. |
+| 8 | Namespaces | `amp` and `amp-runs` from [`deploy/namespaces.yaml`](../deploy/namespaces.yaml), enforcing the restricted Pod Security Standard. |
+| 9 | Placeholder secrets | `amp/amp-model-credential` with `dummy-secret-0000`, never overwritten. |
+| 10 | Platform | `helmfile diff`, then one `helmfile apply` of [`deploy/helmfile.yaml`](../deploy/helmfile.yaml) if anything differs (`helmfile sync` when a release's last upgrade failed). |
+| 11 | Smoke test | Scenario (c), the PII round trip, as `helm test amp-smoke`; the result goes to [`docs/evidence/setup/smoke-pii-round-trip.json`](evidence/setup/smoke-pii-round-trip.json). Skipped when it already passed for the same mode, k3s, images and `deploy/` (`--rerun-smoke` forces it). |
+| 12 | No real key | [`deploy/check-no-real-key.sh`](../deploy/check-no-real-key.sh): every Opaque Secret value in `amp` and `amp-runs` is a `dummy-…`, and nothing shaped like an Anthropic key is in any Secret, ConfigMap, Helm release record or pod spec of the cluster. |
+
+Namespaces and the placeholder secret come before `helmfile apply`, not after it as the spec lists them: the key proxy cannot start without its credential, and the credential must not pass through Helm, whose release records store every value they render.
+
+### State on the machine
+
+Everything setup creates outside the cluster and this checkout is under `${XDG_STATE_HOME:-~/.local/state}/amp` (`AMP_STATE_DIR` overrides it): the pinned tools, Helm's own directories, the kubeconfig (mode 0600), the chosen mode, the list of images setup built, the marker that setup installed k3s, and the logs of the last `helmfile` and smoke runs. The kubeconfig k3s writes stays root-only.
+
+### What `./teardown` does
+
+1. If setup installed k3s, `k3s-uninstall.sh`, which removes every release, image and volume with it. If k3s was there before, `helmfile destroy`, the two namespaces (with the placeholder secret) and AMP's images in k3s; k3s stays.
+2. The images setup built with docker. Docker's build cache is docker's own (`docker builder prune`).
+3. The state directory.
+4. A check that nothing is left: no state directory, no `localhost/amp/*` docker image, and no k3s binary, unit or data (when setup installed it) or no AMP namespace, cluster role or image in the remaining k3s.
+
+Evidence in `docs/evidence/` is part of the repository and stays.
+
+## Charts
+
+One chart per AMP service under [`deploy/charts/`](../deploy/charts/) and one helmfile release each, instead of one umbrella chart. A release is diffed, upgraded and rolled back on its own, `helmfile apply` touches only what changed, and the credential path (the key proxy's chart) stays small enough to review in one sitting. Adding the RAG agent is one more chart and one more release (plus Postgres with pgvector as a third-party release).
+
+| Release | Chart | What it deploys |
+|---|---|---|
+| `amp-base` | `amp-base` | Default deny (ingress and egress) and cluster DNS for both namespaces, the `forwarder` service account in `amp-runs`, and run pods' egress to the PII service. |
+| `amp-mock-model` | `amp-mock-model` | The mock model, the key proxy's upstream. As a service it echoes messages that start with `Echo: `. |
+| `amp-key-proxy` | `amp-key-proxy` | The key proxy, its configuration, and the credential mounted from `amp-model-credential`. |
+| `amp-pii-redis` | `cloudpirates/redis` 0.42.6 | Redis for the pseudonym mapping: one instance, no persistence, no password. |
+| `amp-pii-service` | `amp-pii-service` | The PII service, a cluster role that can only create TokenReviews, and the policy that closes its Redis to everyone else. |
+| `amp-sandbox-service` | `amp-sandbox-service` | The sandbox service with the fake backend and the reviewed agent definitions ([`agents.toml`](../deploy/charts/amp-sandbox-service/agents.toml)). |
+| `amp-exporter` | `amp-exporter` | The exporter, with an empty run store until MinIO arrives. |
+| `amp-smoke` | `amp-smoke` | The scenario pods, as Helm tests, and a ConfigMap naming them and their image. |
+
+AMP's own images are referenced as `localhost/amp/<name>:<tag>` with `imagePullPolicy: Never`, so the cluster runs exactly what setup imported and never pulls a look-alike. When images are published to GHCR (signed, pinned by digest), `image.digest` takes over. Third-party charts are pinned by version and their images by digest in the chart. Every pod runs as UID 65532 with a read-only root filesystem, no capabilities, no privilege escalation and the runtime's default seccomp profile.
+
+### Network
+
+| Pods | Ingress from | Egress to |
+|---|---|---|
+| run pods (`amp-runs`, `app.kubernetes.io/component=run`) | nobody | the PII service |
+| PII service | run pods, the RAG agent | the key proxy, its Redis, the API server (TokenReview) |
+| its Redis | the PII service | nothing |
+| key proxy | the PII service | its upstream (the mock model; values `upstream.egress` for Ollama or Anthropic) |
+| mock model | the key proxy | nothing |
+| sandbox service, exporter | nobody (the CLI comes through a port-forward) | nothing |
+
+Every pod also reaches cluster DNS. The API server rule names its real address, because a NetworkPolicy sees the address behind the `kubernetes` Service; setup reads it from the cluster and passes it as a state value. [`deploy/check-network-policies.sh`](../deploy/check-network-policies.sh) proves the table with probe pods that wear each component's labels.
+
+## The smoke test
+
+`amp run pii-round-trip` (`packages/amp-cli/src/amp_cli/scenarios.py`) runs in a pod with the forwarder's service account and a projected token for the audience `amp-pii-service`, so the PII service authenticates it with TokenReview exactly as it will a run's forwarder. It sends one message with invented PII (names, an e-mail address, a phone number, an IBAN), once as JSON and once streamed, through PII service and key proxy to the mock model. The mock's echo carries what the model received, base64-encoded, which re-identification cannot touch. The scenario passes when the model received pseudonyms of every planted type and no planted value, when both answers hold every planted value again, and when the pseudonyms are the same in both calls of the session. The evidence holds the checks and the model's view with the pseudonyms' random tags blanked out, so it changes only when the platform does.
+
+## T2 in CI
+
+[`.github/workflows/t2-setup.yml`](../.github/workflows/t2-setup.yml) runs on a GitHub-hosted runner: `./setup --non-interactive --mode lite --allow-undersized` (k3s, image builds and imports, the platform, the smoke test), uploads the evidence, runs `./setup` again and fails on any `[done]`, proves the NetworkPolicies, proves that the no-real-key check catches a planted non-dummy value and a planted key-shaped value, runs `./teardown` twice and checks that nothing is left on the runner.
+
+## Limits
+
+- Images are built on the machine, so docker is needed in both modes until AMP's images are published.
+- Pins with a SHA-256 (`deploy/pins.env`, the k3s install script) need the new SHA-256 by hand when Renovate raises the version.
+- Pods reach cluster DNS, the key proxy included; a DNS query is a narrow channel out of the cluster that NetworkPolicies do not close.
+- k3s's policy controller filters a new pod's traffic only once it has programmed the pod's rules, a few seconds after the pod starts; measured here, a probe pod reached the internet in its first second. The probes wait for it. A run pod must not start its agent before its policy holds; that is for the microVM backend's Job to ensure.
+- The machine minimums are the spec's proposals until block 1 measures them.

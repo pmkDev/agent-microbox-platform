@@ -59,4 +59,4 @@ amp [--url URL] runs
 amp [--url URL] kill
 ```
 
-`--url` defaults to `AMP_SANDBOX_URL`, then `http://127.0.0.1:8080`. `amp run` waits and exits with the run's exit code (a killed run exits 1); `--no-wait` exits 0 once the run is accepted. A refused request exits 2 and prints the service's reason; an unreachable service exits 1. `amp run <scenario>` joins with the scenario catalog.
+`--url` defaults to `AMP_SANDBOX_URL`, then `http://127.0.0.1:8080`. `amp run` waits and exits with the run's exit code (a killed run exits 1); `--no-wait` exits 0 once the run is accepted. A refused request exits 2 and prints the service's reason; an unreachable service exits 1. `amp run <scenario>` runs a scenario of the catalog against a deployed platform and prints its result as JSON (exit 0 when it passed); only `pii-round-trip`, scenario (c), exists so far ([docs/setup.md](setup.md#the-smoke-test)).

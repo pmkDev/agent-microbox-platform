@@ -1,0 +1,10 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Release.Name }}
+  labels: {{- include "amp-pii-service.labels" . | nindent 4 }}
+spec:
+  selector: {{- include "amp-pii-service.selector" . | nindent 4 }}
+  ports:
+    - {name: http, port: {{ .Values.port }}, targetPort: http}
+    - {name: metrics, port: {{ .Values.metricsPort }}, targetPort: metrics}

@@ -1,0 +1,32 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}
+  labels: {{- include "amp-mock-model.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {{- include "amp-mock-model.selector" . | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "amp-mock-model.labels" . | nindent 8 }}
+    spec:
+      automountServiceAccountToken: false
+      securityContext: {{- include "amp-mock-model.podSecurityContext" . | nindent 8 }}
+      containers:
+        - name: mock-model
+          image: {{ include "amp-mock-model.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args: ["--host", "0.0.0.0", "--port", "{{ .Values.port }}"]
+          ports:
+            - {name: http, containerPort: {{ .Values.port }}}
+          readinessProbe:
+            tcpSocket: {port: http}
+            periodSeconds: 5
+          securityContext: {{- include "amp-mock-model.containerSecurityContext" . | nindent 12 }}
+          resources: {{- toYaml .Values.resources | nindent 12 }}
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - name: tmp
+          emptyDir: {sizeLimit: 16Mi}

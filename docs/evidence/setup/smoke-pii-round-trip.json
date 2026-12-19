@@ -1,0 +1,9 @@
+{
+  "evidence": "./setup smoke test: scenario (c), PII round trip, through PII service and key proxy to the mock model",
+  "command": "amp run pii-round-trip (in a run pod with the forwarder's service account)",
+  "recorded_at": "2026-12-19T22:38:04Z",
+  "mode": "lite",
+  "k3s": "v1.37.3+k3s1",
+  "images": "src-dd68eb190eeb1742",
+  "result": {"scenario": "pii-round-trip", "passed": true, "checks": [{"name": "the model received no planted value", "passed": true}, {"name": "the model received a pseudonym for every planted value", "passed": true}, {"name": "the answer holds every planted value again (json)", "passed": true}, {"name": "the answer holds every planted value again (streaming)", "passed": true}, {"name": "pseudonyms are stable within the session", "passed": true}], "planted": {"EMAIL_ADDRESS": 1, "IBAN_CODE": 1, "PERSON": 2, "PHONE_NUMBER": 1}, "seen_by_model": {"EMAIL_ADDRESS": 1, "IBAN_CODE": 1, "PERSON": 2, "PHONE_NUMBER": 1}, "model_received": "Please send the contract to [[PERSON_······]] ([[EMAIL_ADDRESS_······]], [[PHONE_NUMBER_······]]) and the invoice to [[PERSON_······]]. Bitte überweisen Sie den Betrag auf [[IBAN_CODE_······]]."}
+}

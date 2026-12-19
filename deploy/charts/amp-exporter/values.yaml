@@ -1,0 +1,18 @@
+image:
+  # AMP's own image, built from this repository and imported into k3s by ./setup.
+  # Published, signed images on GHCR (pinned by digest) replace it in a later block.
+  repository: localhost/amp/exporter
+  tag: ""
+  # When set, the image is referenced by digest instead of tag.
+  digest: ""
+  pullPolicy: Never
+
+port: 9464
+refreshSeconds: 30
+
+# Who may scrape /metrics (Prometheus joins with the monitoring block).
+metricsScrapers: []
+
+resources:
+  requests: {cpu: 20m, memory: 64Mi}
+  limits: {memory: 256Mi}

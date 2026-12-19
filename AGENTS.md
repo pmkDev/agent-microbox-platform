@@ -23,7 +23,7 @@ AMP (Agent Microbox Platform) is a self-hosted AI platform on k3s. It runs a RAG
 
 ## Commands
 
-Python is a uv workspace: shared libraries and services are members under `packages/` (`packages/amp-common` holds shared helpers). Rust is a Cargo workspace under `crates/` (`crates/amp-secret` holds the secret type for the credential path, `crates/amp-hop` what the key proxy and the forwarder share). `./setup` and `./teardown` come with the setup ticket.
+Python is a uv workspace: shared libraries and services are members under `packages/` (`packages/amp-common` holds shared helpers). Rust is a Cargo workspace under `crates/` (`crates/amp-secret` holds the secret type for the credential path, `crates/amp-hop` what the key proxy and the forwarder share). Each service has a `Dockerfile` next to it; `deploy/` holds the Helm charts, `deploy/helmfile.yaml` and what `./setup` and `./teardown` share ([docs/setup.md](docs/setup.md)).
 
 ```sh
 # Python
@@ -42,6 +42,10 @@ cargo test --locked                           # T1 tests
 # Scripts
 git ls-files -z -- '*.sh' setup teardown | xargs -0 --no-run-if-empty shellcheck
 
+# Platform (T2: needs Docker, sudo and systemd, or a running k3s)
+./setup --non-interactive --mode lite         # k3s, images, one helmfile apply, smoke test
+./teardown --non-interactive                  # removes everything setup created
+
 # Supply chain
 cargo deny --locked check                     # advisories, licenses, sources (deny.toml)
 uv export --locked --all-packages --all-groups --no-emit-workspace \
@@ -50,7 +54,7 @@ uv run --locked pip-audit --strict --disable-pip --require-hashes \
   --requirement /tmp/amp-requirements.txt     # known vulnerabilities in uv.lock
 ```
 
-CI (`.github/workflows/ci.yml`) runs all of these on every push and pull request. The image scan joins once the first image exists.
+CI (`.github/workflows/ci.yml`) runs all of these on every push and pull request; `.github/workflows/t2-setup.yml` runs `./setup` and `./teardown` on a GitHub-hosted runner. The image scan joins once images are published.
 
 ## Pins
 
@@ -61,7 +65,7 @@ Everything is pinned: `Cargo.lock`, `uv.lock`, exact dev-tool versions, image di
 K3S_VERSION="v1.34.2+k3s1"
 ```
 
-Add ` versioning=<scheme>` to the comment when the version is not semver-like. Renovate reads these pins in `setup`, `teardown`, `*.sh`, `*.yml`/`*.yaml`, `Dockerfile*` and `*.env`. When you add a pin, pick a release at least 3 days old.
+Add ` versioning=<scheme>` to the comment when the version is not semver-like. Renovate reads these pins in `setup`, `teardown`, `*.sh`, `*.yml`/`*.yaml`, `Dockerfile*` and `*.env` (the tools `./setup` installs are in `deploy/pins.env`, each with its SHA-256, which a bump must update by hand). When you add a pin, pick a release at least 3 days old.
 
 ## Agent skills
 

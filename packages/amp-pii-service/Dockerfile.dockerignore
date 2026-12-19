@@ -1,0 +1,9 @@
+# Build context: the repository root. Only the uv workspace goes in, without tests.
+*
+!pyproject.toml
+!uv.lock
+!.python-version
+!packages/
+packages/**/tests/
+packages/**/Dockerfile*
+packages/**/__pycache__/
