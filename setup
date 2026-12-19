@@ -225,6 +225,12 @@ else
   amp_did "kubeconfig at $AMP_KUBECONFIG"
 fi
 for _ in $(seq 60); do amp_kubectl get --raw /readyz >/dev/null 2>&1 && break; sleep 2; done
+# The API server can answer before the node has registered; 'kubectl wait --all' fails at
+# once ("no matching resources found") when there is no node yet, so wait for one first.
+for _ in $(seq 90); do
+  [ -n "$(amp_kubectl get nodes -o name 2>/dev/null)" ] && break
+  sleep 2
+done
 amp_kubectl wait --for=condition=Ready node --all --timeout=180s >/dev/null ||
   amp_die "the k3s node did not become Ready" "Look: sudo journalctl -u k3s"
 amp_look "KUBECONFIG=$AMP_KUBECONFIG k3s kubectl get nodes"
