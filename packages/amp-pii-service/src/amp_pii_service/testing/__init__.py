@@ -211,17 +211,32 @@ def _wait_until_listening(process: subprocess.Popen[bytes], log: Path) -> str:
 
 
 @contextmanager
-def key_proxy_in_front_of(upstream: str, repository: Path, directory: Path) -> Generator[str]:
-    """Start the key proxy, holding the dummy credential, in front of ``upstream``."""
+def key_proxy_in_front_of(
+    upstream: str,
+    repository: Path,
+    directory: Path,
+    *,
+    name: str = "mock",
+    count_tokens: bool = True,
+    credential: bool = True,
+) -> Generator[str]:
+    """Start the key proxy in front of ``upstream``, holding the dummy credential.
+
+    ``credential=False`` and ``count_tokens=False`` configure it as for Ollama: no
+    credential to inject, and ``count_tokens`` refused without forwarding.
+    """
     binary = build_key_proxy(repository)
-    credential = directory / "credential"
-    credential.write_text(f"{DUMMY_KEY}\n")
-    config = directory / "config.toml"
-    config.write_text(
+    config_text = (
         f'listen = "127.0.0.1:0"\n\n'
-        f'[upstream]\nname = "mock"\nurl = "{upstream}"\ncount_tokens = true\n\n'
-        f'[credential]\nfile = "{credential}"\nheader = "x-api-key"\n'
+        f'[upstream]\nname = "{name}"\nurl = "{upstream}"\n'
+        f"count_tokens = {str(count_tokens).lower()}\n"
     )
+    if credential:
+        credential_file = directory / "credential"
+        credential_file.write_text(f"{DUMMY_KEY}\n")
+        config_text += f'\n[credential]\nfile = "{credential_file}"\nheader = "x-api-key"\n'
+    config = directory / "config.toml"
+    config.write_text(config_text)
     log = directory / "key-proxy.log"
     with log.open("wb") as sink:
         process = subprocess.Popen(  # noqa: S603 (the binary cargo just built)

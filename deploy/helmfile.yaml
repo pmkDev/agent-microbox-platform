@@ -1,10 +1,11 @@
 # AMP's deployed state, in one place (spec: Setup and teardown). ./setup applies it with
-# one `helmfile apply` and passes two state values it reads from this checkout and from
-# the cluster:
+# one `helmfile apply` and passes state values it reads from this checkout, from the
+# cluster and from the chosen upstream:
 #
 #   helmfile --file deploy/helmfile.yaml apply \
 #     --state-values-set images.tag=<tag> \
-#     --state-values-file <kube-api-server endpoints>
+#     --state-values-file <kube-api-server endpoints> \
+#     --state-values-file <the key proxy's upstream>
 #
 # One chart per AMP service (deploy/charts/), one release each: a service is upgraded,
 # diffed and rolled back on its own, and adding one is one more chart and one more
@@ -25,6 +26,15 @@ environments:
           endpoints: []
         monitoring:
           enabled: true
+        # The key proxy's upstream (./setup --upstream): mock, or Ollama on the host at the
+        # gateway address of k3s's pod-network bridge. ./setup passes it as a state values
+        # file.
+        upstream:
+          name: mock
+          ollama:
+            address: ""
+            port: 11434
+            model: ""
 
 ---
 repositories:
@@ -64,6 +74,7 @@ releases:
     needs: [amp/amp-base]
     values:
       - values/images.yaml.gotmpl
+      - values/key-proxy-upstream.yaml.gotmpl
 
   - name: amp-pii-redis
     namespace: amp
@@ -112,6 +123,7 @@ releases:
     values:
       - values/images.yaml.gotmpl
       - values/monitoring.yaml.gotmpl
+      - values/rag-agent-upstream.yaml.gotmpl
 
   # Scenario pods (Helm tests) and their catalog; installing it starts nothing. ./setup runs
   # `helm test amp-smoke` once the platform is up.

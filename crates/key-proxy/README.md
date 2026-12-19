@@ -9,14 +9,14 @@ key-proxy --config /etc/key-proxy/config.toml
 ## Behaviour
 
 - Forwards only `POST /v1/messages` and, with `count_tokens = true`, `POST /v1/messages/count_tokens`, query string included (Claude Code sends `?beta=true`). Any other path gets a Messages API `404 not_found_error`; another method on those paths gets `405 invalid_request_error`. Neither is forwarded.
-- Passes upstream only `content-type`, `accept`, `user-agent`, `anthropic-version` and `anthropic-beta`. Every other request header is dropped, credential headers among them (`authorization`, `x-api-key`, `proxy-authorization`, `cookie`, any vendor's own). Then it adds its credential.
+- Passes upstream only `content-type`, `accept`, `user-agent`, `anthropic-version` and `anthropic-beta`. Every other request header is dropped, credential headers among them (`authorization`, `x-api-key`, `proxy-authorization`, `cookie`, any vendor's own). Then it adds its credential, if it has one: without a `[credential]` table (an upstream that needs none, such as Ollama) the request reaches the upstream with no credential header at all.
 - Reads the credential from `credential.file` at start, and again whenever the file changes (another inode, size, mtime or ctime). A Kubernetes Secret volume's `..data` swap counts as a change. If the file is missing, empty or malformed at start, the proxy does not start. If a later version is unusable, it keeps the last good credential and logs `credential_reload_failed`. The file holds one token of visible ASCII; surrounding whitespace is ignored.
 - Passes the response through frame by frame as it arrives: status, body and headers. It drops hop-by-hop headers and `set-cookie`. Upstream errors pass through unchanged. If the upstream cannot be reached, the caller gets `502 api_error`.
 - Holds the credential in `amp_secret::Secret`, which never prints and is wiped on drop. Copies that hyper makes for the outgoing header are marked sensitive but are not wiped.
 
 ## Configuration
 
-TOML. Every key is required, and unknown keys are errors.
+TOML. Every key is required, except that the whole `[credential]` table is left out for an upstream that needs no credential, and unknown keys are errors.
 
 ```toml
 listen = "0.0.0.0:8080"
@@ -30,6 +30,17 @@ count_tokens = true                   # whether the upstream supports count_toke
 file = "/run/secrets/model-credential"
 header = "x-api-key"                  # x-api-key: <credential>, for an API key
 # header = "authorization"            # authorization: Bearer <credential>, for a federated token
+```
+
+Ollama (on the host, outside the cluster) serves the Messages API without authentication and has no `count_tokens` (it answers 404). Its configuration has no `[credential]` table, and `count_tokens = false`, so the proxy answers `count_tokens` with `404 not_found_error` itself and never forwards it:
+
+```toml
+listen = "0.0.0.0:8080"
+
+[upstream]
+name = "ollama"
+url = "http://10.42.0.1:11434"        # the host on k3s's pod-network bridge; no DNS lookup
+count_tokens = false
 ```
 
 For https, rustls checks the upstream against the system's CA certificates (the image ships them). The connection uses HTTP/1.1 and prefers post-quantum key exchange.
@@ -63,5 +74,5 @@ Build `Dockerfile` from the repository root: `docker build -f crates/key-proxy/D
 
 ## Tests
 
-- `cargo test -p key-proxy` runs the named security tests against the real binary: credentials, allowlist, rotation, streaming, logs and fail-closed start.
+- `cargo test -p key-proxy` runs the named security tests against the real binary: credentials, allowlist, rotation, streaming, logs, fail-closed start, and an Ollama-like upstream (no credential injected, the caller's dropped, `count_tokens` never forwarded).
 - `uv run pytest crates/key-proxy` builds the binary with cargo and runs the hop conformance suite through key proxy -> mock model. The mock requires the proxy's dummy credential, and the caller presents another one.

@@ -115,6 +115,13 @@ jobs:
           curl --fail --silent --show-error --user "admin:$(secret amp-monitoring amp-grafana-admin admin-password)" \
             localhost:3001/api/dashboards/uid/amp-platform | python3 -c 'import json, sys; print("Grafana:", json.load(sys.stdin)["dashboard"]["title"])'
 
+      # upload-artifact refuses paths with '..', so setup's logs are copied next to the others.
+      - name: Collect setup logs
+        if: always()
+        run: |
+          mkdir -p "$RUNNER_TEMP/amp-state-logs"
+          cp "$AMP_STATE_DIR"/*.log "$RUNNER_TEMP/amp-state-logs/" 2>/dev/null || true
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
@@ -124,7 +131,7 @@ jobs:
             docs/evidence/setup/
             ${{ runner.temp }}/setup-1.log
             ${{ runner.temp }}/setup-webhook.log
-            ${{ env.AMP_STATE_DIR }}/*.log
+            ${{ runner.temp }}/amp-state-logs/
 
       - name: A second ./setup changes nothing
         run: |
