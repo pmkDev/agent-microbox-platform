@@ -1,0 +1,264 @@
+"""The sandbox service at its HTTP interface, with the fake backend (seam 2, T1)."""
+
+import json
+import subprocess
+import time
+from collections.abc import Iterator
+from pathlib import Path
+from typing import cast
+
+import pytest
+from amp_sandbox.fake import FakeBackend
+from amp_sandbox_service.agents import ConfigError
+from amp_sandbox_service.app import create_app
+from amp_sandbox_service.storage import InMemoryObjectStore
+from starlette.testclient import TestClient
+
+AGENTS_TOML = """
+[agents.claude-code]
+image = "microbox-claude"
+profiles = ["amp-host-service"]
+secret_source = "key-proxy"
+"""
+
+
+def git(cwd: Path, *args: str) -> str:
+    done = subprocess.run(  # noqa: S603
+        ["git", "-c", "core.hooksPath=/dev/null", *args],  # noqa: S607
+        cwd=cwd,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return done.stdout.strip()
+
+
+@pytest.fixture
+def workspace(tmp_path: Path) -> tuple[str, str]:
+    repo = tmp_path / "workspace"
+    repo.mkdir()
+    git(repo, "init", "--quiet", "--initial-branch=main")
+    (repo / "README.md").write_text("hello\n")
+    git(repo, "add", "README.md")
+    git(repo, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "base")
+    return repo.as_uri(), git(repo, "rev-parse", "HEAD")
+
+
+@pytest.fixture
+def agents_file(tmp_path: Path) -> Path:
+    path = tmp_path / "agents.toml"
+    path.write_text(AGENTS_TOML)
+    return path
+
+
+@pytest.fixture
+def backend() -> FakeBackend:
+    return FakeBackend(model_credential="dummy-planted-credential-0000", wall_clock_limit_s=30)
+
+
+@pytest.fixture
+def store() -> InMemoryObjectStore:
+    return InMemoryObjectStore()
+
+
+@pytest.fixture
+def client(
+    agents_file: Path, backend: FakeBackend, store: InMemoryObjectStore
+) -> Iterator[TestClient]:
+    with TestClient(create_app(agents_file=agents_file, backend=backend, store=store)) as client:
+        yield client
+
+
+def run_body(workspace: tuple[str, str], task: str = "true") -> dict[str, object]:
+    repository, base_commit = workspace
+    return {
+        "agent": "claude-code",
+        "workspace_repository": repository,
+        "base_commit": base_commit,
+        "task": task,
+    }
+
+
+def wait_for(client: TestClient, run_id: str, timeout: float = 30) -> dict[str, object]:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        run = client.get(f"/runs/{run_id}").json()
+        if run["status"] != "running":
+            return run
+        time.sleep(0.05)
+    raise AssertionError(f"run {run_id} still running after {timeout}s")
+
+
+def stored(store: InMemoryObjectStore, run: dict[str, object], output: str) -> bytes:
+    """The output ``output`` of ``run``, read from the object store by its reported key."""
+    keys = cast(dict[str, str], run["outputs"])
+    return store.get(keys[output])
+
+
+def test_a_run_is_executed_and_its_outputs_are_stored(
+    client: TestClient, store: InMemoryObjectStore, workspace: tuple[str, str]
+) -> None:
+    response = client.post("/runs", json=run_body(workspace, "echo changed > README.md"))
+
+    assert response.status_code == 202
+    run_id = response.json()["run_id"]
+    run = wait_for(client, run_id)
+    assert run["status"] == "success"
+    assert run["exit_code"] == 0
+    assert b"+changed" in stored(store, run, "patch")
+    events = [json.loads(line) for line in stored(store, run, "events").splitlines()]
+    assert events[-1]["type"] == "run_finished"
+    assert json.loads(stored(store, run, "summary"))["status"] == "success"
+
+
+def test_the_run_uses_the_deployed_agent_definition(
+    client: TestClient, store: InMemoryObjectStore, workspace: tuple[str, str]
+) -> None:
+    run_id = client.post("/runs", json=run_body(workspace)).json()["run_id"]
+
+    run = wait_for(client, run_id)
+    started = json.loads(stored(store, run, "events").splitlines()[0])
+    assert started["type"] == "run_started"
+    assert started["image"] == "microbox-claude"
+    assert started["policy"]["profiles"] == ["amp-host-service"]
+
+
+@pytest.mark.parametrize(
+    "smuggled",
+    [
+        pytest.param({"image": "attacker/image"}, id="image"),
+        pytest.param({"profiles": ["llm-anthropic"]}, id="profiles"),
+        pytest.param({"secret_source": "env:REAL_KEY"}, id="secret-source"),
+        pytest.param(
+            {"agent_definition": {"image": "attacker/image", "profiles": []}},
+            id="agent-definition",
+        ),
+        pytest.param(
+            {
+                "agent": {
+                    "name": "claude-code",
+                    "image": "attacker/image",
+                    "profiles": ["llm-anthropic"],
+                    "secret_source": "env:REAL_KEY",
+                }
+            },
+            id="inline-agent",
+        ),
+        pytest.param({"priority": "high"}, id="unknown-field"),
+    ],
+)
+def test_a_request_that_supplies_an_agent_definition_or_unknown_field_is_refused(
+    client: TestClient,
+    backend: FakeBackend,
+    workspace: tuple[str, str],
+    smuggled: dict[str, object],
+) -> None:
+    response = client.post("/runs", json={**run_body(workspace), **smuggled})
+
+    assert response.status_code == 422
+    assert client.get("/runs").json() == []
+    assert backend.live() == frozenset()
+
+
+@pytest.mark.parametrize(
+    ("change", "reason"),
+    [
+        pytest.param({"agent": "not-deployed"}, "unknown agent", id="unknown-agent"),
+        pytest.param({"base_commit": "main"}, "base_commit", id="ref-not-commit"),
+        pytest.param({"workspace_repository": "--upload-pack=x"}, "workspace", id="option"),
+        pytest.param({"task": 7}, "task", id="task-not-string"),
+    ],
+)
+def test_an_invalid_request_is_refused(
+    client: TestClient, workspace: tuple[str, str], change: dict[str, object], reason: str
+) -> None:
+    response = client.post("/runs", json={**run_body(workspace), **change})
+
+    assert response.status_code == 422
+    assert reason in response.json()["error"]
+    assert client.get("/runs").json() == []
+
+
+def test_a_request_missing_a_field_is_refused(
+    client: TestClient, workspace: tuple[str, str]
+) -> None:
+    body = run_body(workspace)
+    del body["task"]
+
+    assert client.post("/runs", json=body).status_code == 422
+
+
+def test_a_body_that_is_not_json_is_refused(client: TestClient) -> None:
+    response = client.post("/runs", content=b"agent=claude-code")
+
+    assert response.status_code == 400
+
+
+@pytest.mark.parametrize(
+    "config",
+    [
+        pytest.param(AGENTS_TOML + 'extra = "x"\n', id="unknown-key"),
+        pytest.param(
+            '[agents.a]\nimage = "i"\nprofiles = "offline"\nsecret_source = "s"\n', id="type"
+        ),
+        pytest.param('[agents.a]\nimage = "i"\nprofiles = []\n', id="missing-key"),
+        pytest.param("[agents\n", id="not-toml"),
+    ],
+)
+def test_a_bad_agent_definition_file_stops_startup(
+    tmp_path: Path, backend: FakeBackend, config: str
+) -> None:
+    path = tmp_path / "agents.toml"
+    path.write_text(config)
+
+    with pytest.raises(ConfigError):
+        create_app(agents_file=path, backend=backend, store=InMemoryObjectStore())
+
+
+def test_an_unknown_run_is_not_found(client: TestClient) -> None:
+    assert client.get("/runs/20261219T000000Z-0000000000000000").status_code == 404
+
+
+def test_runs_are_listed(client: TestClient, workspace: tuple[str, str]) -> None:
+    first = client.post("/runs", json=run_body(workspace)).json()["run_id"]
+    second = client.post("/runs", json=run_body(workspace, "exit 1")).json()["run_id"]
+    wait_for(client, first)
+    wait_for(client, second)
+
+    runs = client.get("/runs").json()
+
+    assert {(run["run_id"], run["status"]) for run in runs} == {
+        (first, "success"),
+        (second, "agent_failed"),
+    }
+
+
+def test_a_run_whose_sandbox_cannot_start_ends_as_internal_error(
+    client: TestClient, backend: FakeBackend, workspace: tuple[str, str]
+) -> None:
+    body = {**run_body(workspace), "base_commit": "0" * 40}
+
+    run = wait_for(client, client.post("/runs", json=body).json()["run_id"])
+
+    assert run["status"] == "internal_error"
+    assert run["exit_code"] == 1
+    assert run["error"]
+    assert backend.live() == frozenset()
+
+
+def test_kill_destroys_every_sandbox_and_ends_running_runs(
+    client: TestClient, backend: FakeBackend, workspace: tuple[str, str]
+) -> None:
+    run_id = client.post("/runs", json=run_body(workspace, "sleep 60")).json()["run_id"]
+    deadline = time.monotonic() + 10
+    while not backend.live() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert backend.live(), "the run never started a sandbox"
+
+    response = client.post("/kill")
+
+    assert response.status_code == 200
+    assert response.json()["killed_runs"] == [run_id]
+    run = wait_for(client, run_id, timeout=10)
+    assert run["status"] == "killed"
+    assert backend.live() == frozenset()

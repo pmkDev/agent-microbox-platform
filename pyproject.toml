@@ -25,6 +25,8 @@ select = ["E", "W", "F", "I", "B", "UP", "S", "N", "SIM", "PT", "RUF"]
 [tool.ruff.lint.per-file-ignores]
 # assert is how pytest checks.
 "**/tests/**" = ["S101"]
+# Reusable test suites shipped with a package (e.g. the SandboxBackend contract suite).
+"packages/*/src/*/testing/**" = ["S101"]
 
 [tool.pyright]
 include = ["packages"]
