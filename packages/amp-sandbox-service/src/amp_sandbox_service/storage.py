@@ -1,0 +1,69 @@
+"""Object storage for run outputs: in memory and on a filesystem now, MinIO/S3 later.
+
+Keys are relative, ``/``-separated paths such as ``runs/<run id>/patch.diff``. A key
+that is empty, absolute, contains ``..``, ``\\`` or an empty segment is refused, so no
+implementation can be made to write outside its store.
+"""
+
+import os
+import tempfile
+import threading
+from pathlib import Path
+from typing import Protocol
+
+
+def check_key(key: str) -> str:
+    segments = key.split("/")
+    if not key or "\\" in key or any(s in ("", ".", "..") for s in segments):
+        raise ValueError(f"invalid object key: {key!r}")
+    return key
+
+
+class ObjectStore(Protocol):
+    def put(self, key: str, data: bytes) -> None:
+        """Store ``data`` under ``key``, replacing any earlier object."""
+        ...
+
+    def get(self, key: str) -> bytes:
+        """The object under ``key``. Raises KeyError when there is none."""
+        ...
+
+
+class InMemoryObjectStore:
+    def __init__(self) -> None:
+        self._objects: dict[str, bytes] = {}
+        self._lock = threading.Lock()
+
+    def put(self, key: str, data: bytes) -> None:
+        with self._lock:
+            self._objects[check_key(key)] = bytes(data)
+
+    def get(self, key: str) -> bytes:
+        with self._lock:
+            return self._objects[check_key(key)]
+
+
+class FilesystemObjectStore:
+    """Objects as files below ``root``; each write is atomic (temporary file, rename)."""
+
+    def __init__(self, root: Path) -> None:
+        self._root = root
+        root.mkdir(parents=True, exist_ok=True)
+
+    def put(self, key: str, data: bytes) -> None:
+        path = self._root / check_key(key)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        descriptor, temporary = tempfile.mkstemp(dir=path.parent, prefix=".partial-")
+        try:
+            with os.fdopen(descriptor, "wb") as file:
+                file.write(data)
+            Path(temporary).replace(path)
+        except BaseException:
+            Path(temporary).unlink(missing_ok=True)
+            raise
+
+    def get(self, key: str) -> bytes:
+        try:
+            return (self._root / check_key(key)).read_bytes()
+        except FileNotFoundError:
+            raise KeyError(key) from None

@@ -6,6 +6,9 @@ members = ["packages/*"]
 [dependency-groups]
 dev = [
     "amp-common",
+    "amp-cli",
+    "amp-sandbox",
+    "amp-sandbox-service",
     "pip-audit==2.10.1",
     "pyright==1.1.414",
     "pytest==9.2.0",
@@ -14,6 +17,9 @@ dev = [
 
 [tool.uv.sources]
 amp-common = { workspace = true }
+amp-cli = { workspace = true }
+amp-sandbox = { workspace = true }
+amp-sandbox-service = { workspace = true }
 
 [tool.ruff]
 line-length = 100
@@ -25,6 +31,8 @@ select = ["E", "W", "F", "I", "B", "UP", "S", "N", "SIM", "PT", "RUF"]
 [tool.ruff.lint.per-file-ignores]
 # assert is how pytest checks.
 "**/tests/**" = ["S101"]
+# Reusable test suites shipped with a package (e.g. the SandboxBackend contract suite).
+"packages/*/src/*/testing/**" = ["S101"]
 
 [tool.pyright]
 include = ["packages"]
