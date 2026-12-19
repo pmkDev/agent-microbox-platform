@@ -3,6 +3,21 @@
 version = 4
 
 [[package]]
+name = "amp-hop"
+version = "0.1.0"
+dependencies = [
+ "amp-secret",
+ "http-body-util",
+ "hyper",
+ "hyper-rustls",
+ "hyper-util",
+ "rustls",
+ "serde",
+ "serde_json",
+ "zeroize",
+]
+
+[[package]]
 name = "amp-secret"
 version = "0.1.0"
 dependencies = [
@@ -119,6 +134,22 @@ name = "find-msvc-tools"
 version = "0.1.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4bdf85a5bc8b49a7a104626cda0d7687a65acf630529b5486b88f92a0d1160c1"
+
+[[package]]
+name = "forwarder"
+version = "0.1.0"
+dependencies = [
+ "amp-hop",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "rustls",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-rustls",
+ "toml",
+]
 
 [[package]]
 name = "futures-channel"
@@ -313,17 +344,14 @@ dependencies = [
 name = "key-proxy"
 version = "0.1.0"
 dependencies = [
- "amp-secret",
+ "amp-hop",
  "http-body-util",
  "hyper",
- "hyper-rustls",
  "hyper-util",
- "rustls",
  "serde",
  "serde_json",
  "tokio",
  "toml",
- "zeroize",
 ]
 
 [[package]]
@@ -600,6 +628,7 @@ version = "1.54.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f7702d3d4e86c25d85d951165f46c3ca888d603a63ed730268bec62f60d67312"
 dependencies = [
+ "bytes",
  "libc",
  "mio",
  "pin-project-lite",

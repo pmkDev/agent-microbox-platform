@@ -1,7 +1,7 @@
 //! Log lines: one JSON object per line on stderr.
 //!
 //! Only this module writes log lines, and its callers pass only fixed event names,
-//! request metadata (method, path, status, latency, upstream) and token counts. Headers
+//! request metadata (method, path, status, latency, upstream, run id) and token counts. Headers
 //! and bodies never reach it.
 
 use std::io::Write;
@@ -17,6 +17,6 @@ pub fn event(event: &str, fields: impl IntoIterator<Item = (&'static str, Value)
     }
     let mut text = Value::Object(line).to_string();
     text.push('\n');
-    // A lost log line must not take down the proxy, so a failed write is ignored.
+    // A lost log line must not take down the hop, so a failed write is ignored.
     let _ = std::io::stderr().lock().write_all(text.as_bytes());
 }
