@@ -1,5 +1,5 @@
-//! The model credential: read from a mounted file, held as a [`Secret`], re-read when the
-//! file changes so a token refresher can rotate it without a restart.
+//! A credential read from a mounted file, held as a [`Secret`], re-read when the file
+//! changes so whoever rotates it (a token refresher, the kubelet) needs no restart.
 
 use std::fs::Metadata;
 use std::os::unix::fs::MetadataExt;
@@ -8,10 +8,21 @@ use std::sync::Mutex;
 
 use amp_secret::Secret;
 use hyper::header::{AUTHORIZATION, HeaderName, HeaderValue};
+use serde::Deserialize;
 use zeroize::Zeroizing;
 
-use crate::config::CredentialHeader;
 use crate::log;
+
+/// How the credential is sent on.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+pub enum CredentialHeader {
+    /// `x-api-key: <credential>`, for an API key.
+    #[serde(rename = "x-api-key")]
+    ApiKey,
+    /// `authorization: Bearer <credential>`, for a short-lived token.
+    #[serde(rename = "authorization")]
+    Bearer,
+}
 
 /// Why a credential file cannot be used. Never carries the file's content.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -67,8 +78,8 @@ pub struct CredentialFile {
 }
 
 impl CredentialFile {
-    /// Reads the credential at `path`. Fails if the file has no usable credential, so the
-    /// proxy never starts without one.
+    /// Reads the credential at `path`. Fails if the file has no usable credential, so a
+    /// hop never starts without one.
     pub fn open(path: PathBuf, header: CredentialHeader) -> Result<Self, CredentialError> {
         let loaded = read(&path)?;
         Ok(Self {
@@ -78,7 +89,7 @@ impl CredentialFile {
         })
     }
 
-    /// The header to send upstream, built from the current credential. If the file
+    /// The header to send on, built from the current credential. If the file
     /// changed, it is read again first; if the new content is unusable, the last good
     /// credential stays in use and the failure is logged.
     pub fn header(&self) -> (HeaderName, HeaderValue) {

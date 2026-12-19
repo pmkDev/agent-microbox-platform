@@ -23,7 +23,7 @@ AMP (Agent Microbox Platform) is a self-hosted AI platform on k3s. It runs a RAG
 
 ## Commands
 
-Python is a uv workspace: shared libraries and services are members under `packages/` (`packages/amp-common` holds shared helpers). Rust is a Cargo workspace under `crates/` (`crates/amp-secret` holds the secret type for the credential path). `./setup` and `./teardown` come with the setup ticket.
+Python is a uv workspace: shared libraries and services are members under `packages/` (`packages/amp-common` holds shared helpers). Rust is a Cargo workspace under `crates/` (`crates/amp-secret` holds the secret type for the credential path, `crates/amp-hop` what the key proxy and the forwarder share). `./setup` and `./teardown` come with the setup ticket.
 
 ```sh
 # Python

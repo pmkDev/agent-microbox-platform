@@ -1,0 +1,7 @@
+# Build context: the repository root. Only the Cargo workspace goes in.
+*
+!Cargo.toml
+!Cargo.lock
+!crates/
+crates/**/tests/
+crates/**/Dockerfile*
