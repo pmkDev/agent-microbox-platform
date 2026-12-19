@@ -1,0 +1,138 @@
+# shellcheck shell=bash
+# shellcheck disable=SC2034 # the variables are for ./setup and ./teardown, which source this
+# Shared by ./setup and ./teardown: output, machine state, the pinned tools, the cluster.
+# The caller sets AMP_ROOT (the repository checkout) before sourcing this file.
+
+# shellcheck source=deploy/pins.env
+. "$AMP_ROOT/deploy/pins.env"
+
+# Everything setup creates on this machine outside the cluster and the checkout lives here,
+# so teardown removes it in one place: the pinned tools, the kubeconfig, markers.
+AMP_STATE_DIR="${AMP_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/amp}"
+AMP_TOOLS_DIR="$AMP_STATE_DIR/tools"
+AMP_KUBECONFIG="$AMP_STATE_DIR/kubeconfig"
+# Marker: this setup installed k3s, so teardown uninstalls it.
+AMP_K3S_MARKER="$AMP_STATE_DIR/k3s-installed-by-setup"
+# The images setup built with docker, one reference per line, for teardown.
+AMP_BUILT_IMAGES="$AMP_STATE_DIR/built-images"
+# Where k3s writes its kubeconfig (root-only). Overridable for a k3s started by hand.
+AMP_K3S_KUBECONFIG="${AMP_K3S_KUBECONFIG:-/etc/rancher/k3s/k3s.yaml}"
+AMP_HELMFILE="$AMP_ROOT/deploy/helmfile.yaml"
+AMP_NAMESPACES=(amp amp-runs)
+# The only value a credential in the cluster may have locally (AGENTS.md).
+AMP_DUMMY_CREDENTIAL="dummy-secret-0000"
+
+export KUBECONFIG="$AMP_KUBECONFIG"
+export PATH="$AMP_TOOLS_DIR/bin:$PATH"
+# Helm keeps its plugins, cache and repositories with the tools, not in the user's home.
+export HELM_CACHE_HOME="$AMP_TOOLS_DIR/helm/cache"
+export HELM_CONFIG_HOME="$AMP_TOOLS_DIR/helm/config"
+export HELM_DATA_HOME="$AMP_TOOLS_DIR/helm/data"
+export HELM_PLUGINS="$AMP_TOOLS_DIR/helm/plugins"
+export HELMFILE_UPGRADE_NOTICE_DISABLED=1
+
+AMP_NON_INTERACTIVE="${AMP_NON_INTERACTIVE:-0}"
+AMP_COUNT_DONE=0
+AMP_COUNT_ALREADY=0
+
+# --- Output -----------------------------------------------------------------------------
+# Every step prints a heading and ends with one status line: [already done] when its
+# target state was there, [done] when it changed something, [ok] for a check.
+
+amp_step() { printf '\n==> %s\n' "$*"; }
+amp_already() {
+  printf '    [already done] %s\n' "$*"
+  AMP_COUNT_ALREADY=$((AMP_COUNT_ALREADY + 1))
+}
+amp_did() {
+  printf '    [done] %s\n' "$*"
+  AMP_COUNT_DONE=$((AMP_COUNT_DONE + 1))
+}
+amp_ok() { printf '    [ok] %s\n' "$*"; }
+amp_info() { printf '    %s\n' "$@"; }
+# What now runs and how to look at it (spec user story 5).
+amp_look() { printf '    look: %s\n' "$@"; }
+amp_warn() { printf '    [warning] %s\n' "$*" >&2; }
+# amp_die <problem> [<line of the fix>...]
+amp_die() {
+  printf '    [failed] %s\n' "$1" >&2
+  shift
+  local line
+  for line in "$@"; do printf '      %s\n' "$line" >&2; done
+  exit 1
+}
+
+# --- Privileges -------------------------------------------------------------------------
+
+amp_is_root() { [ "$(id -u)" -eq 0 ]; }
+
+# Run a command as root: directly when root, else through sudo (non-interactive with
+# --non-interactive, so a missing sudo rule fails instead of waiting for a password).
+amp_sudo() {
+  if amp_is_root; then
+    "$@"
+  elif [ "$AMP_NON_INTERACTIVE" = 1 ]; then
+    sudo -n "$@"
+  else
+    sudo "$@"
+  fi
+}
+
+# --- The cluster ------------------------------------------------------------------------
+
+amp_kubectl() { k3s kubectl "$@"; }
+
+# True when the k3s API answers with the state kubeconfig.
+amp_cluster_reachable() {
+  command -v k3s >/dev/null 2>&1 && [ -s "$AMP_KUBECONFIG" ] &&
+    amp_kubectl get --raw /readyz >/dev/null 2>&1
+}
+
+amp_k3s_version() { k3s --version 2>/dev/null | awk 'NR == 1 { print $3 }'; }
+
+# --- Pinned tools -----------------------------------------------------------------------
+
+# amp_fetch <url> <file> <sha256>: download and refuse anything but the pinned bytes.
+amp_fetch() {
+  local url=$1 file=$2 sha256=$3
+  curl --fail --silent --show-error --location --retry 3 --output "$file" "$url" ||
+    amp_die "cannot download $url"
+  if ! printf '%s  %s\n' "$sha256" "$file" | sha256sum --check --status; then
+    rm -f "$file"
+    amp_die "$url does not match its pinned SHA-256 (deploy/pins.env)" \
+      "A version bump needs the new SHA-256 in deploy/pins.env too."
+  fi
+}
+
+amp_tools_current() {
+  [ "$(helm version --template '{{.Version}}' 2>/dev/null)" = "$HELM_VERSION" ] &&
+    [ "$(helmfile --version 2>/dev/null)" = "helmfile version ${HELMFILE_VERSION#v}" ] &&
+    grep -qx "version: \"${HELM_DIFF_VERSION#v}\"" "$HELM_PLUGINS/diff/plugin.yaml" 2>/dev/null
+}
+
+# helm, helmfile and the helm-diff plugin, pinned, into the state directory.
+amp_install_tools() {
+  if amp_tools_current; then
+    amp_already "helm $HELM_VERSION, helmfile $HELMFILE_VERSION, helm-diff $HELM_DIFF_VERSION in $AMP_TOOLS_DIR"
+    return
+  fi
+  local scratch
+  scratch=$(mktemp -d)
+  mkdir -p "$AMP_TOOLS_DIR/bin" "$HELM_PLUGINS"
+  amp_fetch "https://get.helm.sh/helm-$HELM_VERSION-linux-amd64.tar.gz" "$scratch/helm.tgz" "$HELM_SHA256"
+  tar -xzf "$scratch/helm.tgz" -C "$scratch" linux-amd64/helm
+  install -m 0755 "$scratch/linux-amd64/helm" "$AMP_TOOLS_DIR/bin/helm"
+  amp_fetch "https://github.com/helmfile/helmfile/releases/download/$HELMFILE_VERSION/helmfile_${HELMFILE_VERSION#v}_linux_amd64.tar.gz" \
+    "$scratch/helmfile.tgz" "$HELMFILE_SHA256"
+  tar -xzf "$scratch/helmfile.tgz" -C "$scratch" helmfile
+  install -m 0755 "$scratch/helmfile" "$AMP_TOOLS_DIR/bin/helmfile"
+  # The plugin's release archive holds its binary, so its install hook (a second
+  # download) is not needed: unpacking it into HELM_PLUGINS is the installation.
+  amp_fetch "https://github.com/databus23/helm-diff/releases/download/$HELM_DIFF_VERSION/helm-diff-linux-amd64.tgz" \
+    "$scratch/helm-diff.tgz" "$HELM_DIFF_SHA256"
+  rm -rf "$HELM_PLUGINS/diff"
+  tar -xzf "$scratch/helm-diff.tgz" -C "$HELM_PLUGINS"
+  rm -rf "$scratch"
+  amp_tools_current || amp_die "the installed tools do not report the pinned versions"
+  amp_did "helm $HELM_VERSION, helmfile $HELMFILE_VERSION, helm-diff $HELM_DIFF_VERSION in $AMP_TOOLS_DIR"
+}

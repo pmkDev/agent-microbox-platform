@@ -1,0 +1,16 @@
+image:
+  # AMP's own image, built from this repository and imported into k3s by ./setup.
+  # Published, signed images on GHCR (pinned by digest) replace it in a later block.
+  repository: localhost/amp/sandbox-service
+  tag: ""
+  # When set, the image is referenced by digest instead of tag.
+  digest: ""
+  pullPolicy: Never
+
+port: 8080
+backend: fake
+wallClockLimitSeconds: 1800
+
+resources:
+  requests: {cpu: 50m, memory: 64Mi}
+  limits: {memory: 256Mi}

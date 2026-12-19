@@ -1,0 +1,107 @@
+# AMP's deployed state, in one place (spec: Setup and teardown). ./setup applies it with
+# one `helmfile apply` and passes two state values it reads from this checkout and from
+# the cluster:
+#
+#   helmfile --file deploy/helmfile.yaml apply \
+#     --state-values-set images.tag=<tag> \
+#     --state-values-file <kube-api-server endpoints>
+#
+# One chart per AMP service (deploy/charts/), one release each: a service is upgraded,
+# diffed and rolled back on its own, and adding one is one more chart and one more
+# release. Third-party charts (Redis, Postgres with pgvector) are pinned by version
+# (Renovate's helmfile manager); their images are pinned by digest.
+
+environments:
+  default:
+    values:
+      - images:
+          tag: ""
+        kubeApiServer:
+          endpoints: []
+
+---
+repositories:
+  - name: cloudpirates
+    url: registry-1.docker.io/cloudpirates
+    oci: true
+
+helmDefaults:
+  # The namespaces come from deploy/namespaces.yaml, with their Pod Security labels.
+  createNamespace: false
+  wait: true
+  waitForJobs: true
+  timeout: 900
+
+releases:
+  # Default deny, cluster DNS, and the run namespace's forwarder identity.
+  - name: amp-base
+    namespace: amp
+    chart: ./charts/amp-base
+
+  - name: amp-mock-model
+    namespace: amp
+    chart: ./charts/amp-mock-model
+    needs: [amp/amp-base]
+    values:
+      - values/images.yaml.gotmpl
+
+  - name: amp-key-proxy
+    namespace: amp
+    chart: ./charts/amp-key-proxy
+    needs: [amp/amp-base]
+    values:
+      - values/images.yaml.gotmpl
+
+  - name: amp-pii-redis
+    namespace: amp
+    chart: cloudpirates/redis
+    version: 0.42.6
+    needs: [amp/amp-base]
+    values:
+      - values/pii-redis.yaml
+
+  - name: amp-pii-service
+    namespace: amp
+    chart: ./charts/amp-pii-service
+    needs: [amp/amp-base]
+    values:
+      - values/images.yaml.gotmpl
+      - values/pii-service.yaml.gotmpl
+
+  - name: amp-sandbox-service
+    namespace: amp
+    chart: ./charts/amp-sandbox-service
+    needs: [amp/amp-base]
+    values:
+      - values/images.yaml.gotmpl
+
+  - name: amp-exporter
+    namespace: amp
+    chart: ./charts/amp-exporter
+    needs: [amp/amp-base]
+    values:
+      - values/images.yaml.gotmpl
+
+  - name: amp-rag-postgres
+    namespace: amp
+    chart: cloudpirates/postgres
+    version: 0.24.1
+    needs: [amp/amp-base]
+    values:
+      - values/rag-postgres.yaml
+
+  - name: amp-rag-agent
+    namespace: amp
+    chart: ./charts/amp-rag-agent
+    needs: [amp/amp-base, amp/amp-rag-postgres]
+    values:
+      - values/images.yaml.gotmpl
+
+  # Scenario pods (Helm tests) and their catalog; installing it starts nothing. ./setup runs
+  # `helm test amp-smoke` once the platform is up.
+  - name: amp-smoke
+    namespace: amp-runs
+    chart: ./charts/amp-smoke
+    needs: [amp/amp-base]
+    values:
+      - values/images.yaml.gotmpl

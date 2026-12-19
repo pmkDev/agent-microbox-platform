@@ -1,0 +1,10 @@
+# Cluster-internal only. The amp CLI reaches it through `kubectl port-forward`.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Release.Name }}
+  labels: {{- include "amp-sandbox-service.labels" . | nindent 4 }}
+spec:
+  selector: {{- include "amp-sandbox-service.selector" . | nindent 4 }}
+  ports:
+    - {name: http, port: {{ .Values.port }}, targetPort: http}

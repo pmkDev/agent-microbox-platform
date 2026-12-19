@@ -29,6 +29,11 @@
   ],
   "packageRules": [
     {
+      "description": "AMP's own images are built from this repository by ./setup (localhost/amp/<name>), never pulled: nothing to update.",
+      "matchPackageNames": ["localhost/amp/**"],
+      "enabled": false
+    },
+    {
       "description": "Pin container images by digest.",
       "matchDatasources": ["docker"],
       "pinDigests": true

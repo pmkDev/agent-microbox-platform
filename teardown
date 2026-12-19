@@ -1,0 +1,143 @@
+#!/usr/bin/env bash
+# ./teardown: remove everything ./setup created, then check that nothing is left.
+#
+# k3s is uninstalled when setup installed it (which also removes every release, image and
+# volume in it). A k3s that was there before setup stays; then only AMP's releases,
+# namespaces and images are removed from it. Then the images setup built with docker, and
+# the state directory (pinned tools, kubeconfig, markers). Evidence in docs/evidence/ is
+# part of the repository and stays. Idempotent: a second run reports [already done].
+set -euo pipefail
+
+AMP_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=deploy/lib.sh
+. "$AMP_ROOT/deploy/lib.sh"
+
+case ${1:-} in
+  "") ;;
+  --non-interactive) AMP_NON_INTERACTIVE=1 ;;
+  -h | --help) echo "Usage: ./teardown [--non-interactive]"; exit 0 ;;
+  *) echo "Usage: ./teardown [--non-interactive]" >&2; exit 2 ;;
+esac
+
+ours=0
+[ -e "$AMP_K3S_MARKER" ] && ours=1
+# What should be gone but is not; checked at the end.
+left=()
+k3s_uninstall=/usr/local/bin/k3s-uninstall.sh
+
+# --- 1. The cluster ---------------------------------------------------------------------
+if [ "$ours" = 1 ]; then
+  amp_step "k3s (installed by setup)"
+  if [ -x "$k3s_uninstall" ]; then
+    amp_sudo "$k3s_uninstall" >/dev/null 2>&1
+    amp_did "k3s uninstalled, with every release, image and volume in it"
+  else
+    amp_already "k3s is not installed"
+  fi
+  rm -f "$AMP_K3S_MARKER"
+else
+  amp_step "AMP in the k3s that was here before setup"
+  # A kubeconfig of teardown's own, outside the state directory, so a second run that
+  # finds nothing to do creates nothing either.
+  kubeconfig=$(mktemp)
+  trap 'rm -f "$kubeconfig"' EXIT
+  if [ -s "$AMP_KUBECONFIG" ]; then
+    cat "$AMP_KUBECONFIG" >"$kubeconfig"
+  elif command -v k3s >/dev/null 2>&1; then
+    amp_sudo cat "$AMP_K3S_KUBECONFIG" >"$kubeconfig" 2>/dev/null || true
+  fi
+  export KUBECONFIG=$kubeconfig
+  if ! command -v k3s >/dev/null 2>&1 || ! amp_kubectl get --raw /readyz >/dev/null 2>&1; then
+    amp_already "no k3s to clean (not installed, or its API does not answer)"
+  else
+    # Helm's release records carry the release name as a label.
+    releases=$(amp_kubectl get secrets --all-namespaces --selector owner=helm \
+      --output go-template='{{range .items}}{{.metadata.labels.name}}{{"\n"}}{{end}}' |
+      grep '^amp-' | sort -u | tr '\n' ' ' || true)
+    if [ -n "$releases" ]; then
+      amp_install_tools >/dev/null
+      helmfile --file "$AMP_HELMFILE" destroy >"$AMP_STATE_DIR/helmfile-destroy.log" 2>&1 ||
+        amp_die "helmfile destroy failed" "Look: $AMP_STATE_DIR/helmfile-destroy.log"
+      amp_did "Helm releases destroyed: ${releases% }"
+    else
+      amp_already "no AMP Helm release"
+    fi
+    present=()
+    for namespace in "${AMP_NAMESPACES[@]}"; do
+      amp_kubectl get namespace "$namespace" >/dev/null 2>&1 && present+=("$namespace")
+    done
+    if [ ${#present[@]} -gt 0 ]; then
+      amp_kubectl delete --filename "$AMP_ROOT/deploy/namespaces.yaml" --ignore-not-found \
+        --wait --timeout=5m >/dev/null
+      amp_did "namespaces ${present[*]} deleted, with the placeholder secrets in them"
+    else
+      amp_already "namespaces amp and amp-runs are gone"
+    fi
+    refs=$(amp_sudo k3s ctr --namespace k8s.io images list --quiet | grep '^localhost/amp/' || true)
+    if [ -n "$refs" ]; then
+      # shellcheck disable=SC2086 # one reference per word
+      amp_sudo k3s ctr --namespace k8s.io images remove $refs >/dev/null
+      amp_did "AMP images removed from k3s"
+    else
+      amp_already "no AMP image in k3s"
+    fi
+    # What must be gone from a cluster teardown keeps.
+    for namespace in "${AMP_NAMESPACES[@]}"; do
+      amp_kubectl get namespace "$namespace" >/dev/null 2>&1 && left+=("namespace $namespace")
+    done
+    while IFS= read -r object; do
+      [ -n "$object" ] && left+=("$object")
+    done < <(amp_kubectl get clusterroles,clusterrolebindings --selector app.kubernetes.io/part-of=amp \
+      --output name 2>/dev/null)
+    if amp_sudo k3s ctr --namespace k8s.io images list --quiet | grep -q '^localhost/amp/'; then
+      left+=("AMP images in k3s")
+    fi
+  fi
+fi
+
+# --- 2. Images built with docker --------------------------------------------------------
+amp_step "Images setup built with docker"
+removed=0
+if [ -s "$AMP_BUILT_IMAGES" ] && command -v docker >/dev/null 2>&1; then
+  while IFS= read -r ref; do
+    if docker image inspect "$ref" >/dev/null 2>&1; then
+      docker image rm "$ref" >/dev/null
+      removed=$((removed + 1))
+    fi
+  done <"$AMP_BUILT_IMAGES"
+fi
+if [ "$removed" -gt 0 ]; then
+  amp_did "$removed image(s) removed (docker's build cache is docker's own; 'docker builder prune' clears it)"
+else
+  amp_already "no image built by setup is left"
+fi
+
+# --- 3. State directory -----------------------------------------------------------------
+amp_step "State directory $AMP_STATE_DIR (pinned tools, kubeconfig, markers)"
+if [ -e "$AMP_STATE_DIR" ]; then
+  rm -rf "$AMP_STATE_DIR"
+  amp_did "removed"
+else
+  amp_already "not there"
+fi
+
+# --- 4. Nothing left --------------------------------------------------------------------
+amp_step "Nothing left"
+[ -e "$AMP_STATE_DIR" ] && left+=("$AMP_STATE_DIR")
+if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
+  while IFS= read -r ref; do
+    [ -n "$ref" ] && left+=("docker image $ref")
+  done < <(docker image ls --format '{{.Repository}}:{{.Tag}}' 'localhost/amp/*')
+fi
+if [ "$ours" = 1 ]; then
+  for path in /usr/local/bin/k3s "$k3s_uninstall" /etc/rancher/k3s /var/lib/rancher/k3s \
+    /etc/systemd/system/k3s.service; do
+    [ -e "$path" ] && left+=("$path")
+  done
+fi
+if [ ${#left[@]} -gt 0 ]; then
+  amp_die "left behind:" "${left[@]}"
+fi
+amp_ok "nothing of AMP is left on this machine (evidence in docs/evidence/ stays in the repository)"
+
+printf '\nteardown: %d step(s) done, %d already done.\n' "$AMP_COUNT_DONE" "$AMP_COUNT_ALREADY"

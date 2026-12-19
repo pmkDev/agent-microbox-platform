@@ -1,0 +1,17 @@
+# The exporter reads its store and calls nothing. Only listed scrapers may read /metrics.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ .Release.Name }}
+  labels: {{- include "amp-exporter.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: {{- include "amp-exporter.selector" . | nindent 6 }}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    {{- with .Values.metricsScrapers }}
+    - from: {{- toYaml . | nindent 8 }}
+      ports:
+        - {port: {{ $.Values.port }}, protocol: TCP}
+    {{- end }}
+  egress: []

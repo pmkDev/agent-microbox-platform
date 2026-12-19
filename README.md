@@ -4,11 +4,18 @@ A self-hosted AI platform you can set up with one command: a RAG agent with eval
 
 AMP is built on [agent-microbox](https://github.com/pmkDev/agent-microbox), which runs coding agents inside microVMs with the box as the only security boundary. AMP adds the parts you need to operate AI features in production: a PII service, a key proxy, rate limits, a sandbox service, evals with a CI gate, tracing, and drift alerts.
 
-> **Status:** design. The spec is being written under [docs/spec/](docs/spec/). Nothing here runs yet.
+> **Status:** early. `./setup` installs k3s, the model path (mock model, key proxy, PII service), the RAG agent and the sandbox service on its fake backend, and verifies them with a PII round trip; microVMs and monitoring come next. See [docs/setup.md](docs/setup.md).
+
+```sh
+./setup       # Windows 11 with WSL2, or x86_64 Linux; no API key needed
+./teardown    # removes everything setup created
+```
 
 ## Documentation
 
 - [Spec](docs/spec/)
+- [Setup and teardown](docs/setup.md)
+- [Limits](docs/limits.md)
 - [Decision records](docs/adr/)
 - [Instructions for coding agents](AGENTS.md)
 

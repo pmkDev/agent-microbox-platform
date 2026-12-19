@@ -1,0 +1,8 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}-agents
+  labels: {{- include "amp-sandbox-service.labels" . | nindent 4 }}
+data:
+  agents.toml: |
+{{ .Files.Get "agents.toml" | indent 4 }}

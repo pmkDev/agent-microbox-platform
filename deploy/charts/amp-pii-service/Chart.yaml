@@ -1,0 +1,6 @@
+apiVersion: v2
+name: amp-pii-service
+description: "The PII service: pseudonymizes model requests and re-identifies answers."
+type: application
+version: 0.1.0
+appVersion: "0.1.0"

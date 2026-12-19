@@ -1,0 +1,14 @@
+# With the fake backend the sandbox service calls nothing and nothing in the cluster calls
+# it; a port-forward does not pass through NetworkPolicies. So it gets no ingress and no
+# egress beyond amp-base's DNS. The microVM backend adds egress to the API server.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ .Release.Name }}
+  labels: {{- include "amp-sandbox-service.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: {{- include "amp-sandbox-service.selector" . | nindent 6 }}
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress: []
