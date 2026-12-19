@@ -8,16 +8,18 @@ For every call, in this order:
    is missing or malformed). Sessions are namespaced by caller, so no caller can reach
    another caller's mapping.
 3. Limits per key (the caller), session and visitor (``429 rate_limit_error``).
-4. Streaming requests get ``501`` until streaming re-identification exists.
-5. The request is pseudonymized and passed to the upstream (the key proxy) with only the
+4. The request is pseudonymized and passed to the upstream (the key proxy) with only the
    Messages API headers; the caller's token and session headers never leave the service.
-6. The JSON answer is re-identified and returned with the upstream's status.
+5. The JSON answer is re-identified and returned with the upstream's status. An event
+   stream is re-identified while it streams, or buffered and replayed
+   (:mod:`amp_pii_service.streaming`).
 """
 
 import hashlib
 import json
 import math
 import re
+from collections.abc import AsyncIterator
 from typing import Any, cast
 
 import httpx
@@ -26,7 +28,7 @@ from amp_common.logs import JsonLogger, RequestLogMiddleware
 from prometheus_client import CollectorRegistry, Counter
 from starlette.applications import Starlette
 from starlette.requests import Request
-from starlette.responses import JSONResponse, Response
+from starlette.responses import JSONResponse, Response, StreamingResponse
 from starlette.routing import Route
 
 from amp_pii_service.auth import Caller, Verifier
@@ -34,6 +36,7 @@ from amp_pii_service.detection import Detector
 from amp_pii_service.mapping import MappingStore
 from amp_pii_service.messages import UnsupportedContentError
 from amp_pii_service.pseudonymize import pseudonymize_request, reidentify_response
+from amp_pii_service.streaming import StreamMode, reidentify_stream
 
 MESSAGES = "/v1/messages"
 COUNT_TOKENS = "/v1/messages/count_tokens"
@@ -46,6 +49,16 @@ _PASSED_BACK = ("request-id", "retry-after", "cache-control")
 _PASSED_BACK_PREFIXES = ("anthropic-ratelimit-",)
 _SESSION_ID = re.compile(r"[A-Za-z0-9._:-]{1,128}")
 _UPSTREAM_TIMEOUT = httpx.Timeout(600.0, connect=10.0)
+_STREAM_BROKEN = (
+    "event: error\ndata: "
+    + json.dumps(
+        {
+            "type": "error",
+            "error": {"type": "api_error", "message": "the upstream stream broke off"},
+        }
+    )
+    + "\n\n"
+).encode()
 
 
 def _error(status: int, kind: str, message: str, headers: dict[str, str] | None = None) -> Response:
@@ -85,11 +98,13 @@ def create_app(
     limiter: Limiter | None = None,
     registry: CollectorRegistry | None = None,
     logger: JsonLogger | None = None,
+    stream_mode: StreamMode = "true-streaming",
 ) -> Any:
     """The PII service in front of ``upstream_url``, as an ASGI app with request logging.
 
     ``limiter`` dimensions are ``key``, ``session`` and ``visitor``. Metrics go to
     ``registry`` (a fresh one by default); serve it with :mod:`amp_pii_service.server`.
+    ``stream_mode`` is how a streamed answer is re-identified.
     """
     metrics = Metrics(registry if registry is not None else CollectorRegistry())
     # trust_env=False: no proxy or netrc from the environment; the upstream is reached directly.
@@ -142,9 +157,6 @@ def create_app(
         if not isinstance(body, dict):
             return _error(400, "invalid_request_error", "the body must be a JSON object")
         body = cast(dict[str, Any], body)
-        if request.url.path == MESSAGES and body.get("stream") is True:
-            metrics.refusals.labels(reason="streaming").inc()
-            return _error(501, "api_error", "the PII service does not support stream: true yet")
         try:
             pseudonymized, findings = await pseudonymize_request(body, key, detector, store)
         except UnsupportedContentError as problem:
@@ -163,12 +175,14 @@ def create_app(
             if name in request.headers
         }
         headers["content-type"] = "application/json"
+        upstream_request = http.build_request(
+            "POST",
+            request.url.path + (f"?{request.url.query}" if request.url.query else ""),
+            content=json.dumps(pseudonymized, ensure_ascii=False).encode(),
+            headers=headers,
+        )
         try:
-            answer = await http.post(
-                request.url.path + (f"?{request.url.query}" if request.url.query else ""),
-                content=json.dumps(pseudonymized, ensure_ascii=False).encode(),
-                headers=headers,
-            )
+            answer = await http.send(upstream_request, stream=True)
         except httpx.HTTPError as problem:
             log_fields["upstream_error"] = type(problem).__name__
             return _error(502, "api_error", "the PII service cannot reach its upstream")
@@ -178,6 +192,20 @@ def create_app(
             for name, value in answer.headers.items()
             if name in _PASSED_BACK or name.startswith(_PASSED_BACK_PREFIXES)
         }
+        content_type = answer.headers.get("content-type", "")
+        if answer.status_code == 200 and content_type.startswith("text/event-stream"):
+            return StreamingResponse(
+                _stream_back(answer, key, log_fields),
+                headers=passed,
+                media_type="text/event-stream",
+            )
+        try:
+            await answer.aread()
+        except httpx.HTTPError as problem:
+            log_fields["upstream_error"] = type(problem).__name__
+            return _error(502, "api_error", "the PII service cannot reach its upstream")
+        finally:
+            await answer.aclose()
         try:
             decoded = answer.json()
         except ValueError:
@@ -191,6 +219,19 @@ def create_app(
             )
         reidentified = await reidentify_response(cast(dict[str, Any], decoded), key, store)
         return JSONResponse(reidentified, status_code=answer.status_code, headers=passed)
+
+    async def _stream_back(
+        answer: httpx.Response, key: str, log_fields: dict[str, object]
+    ) -> AsyncIterator[bytes]:
+        try:
+            async for chunk in reidentify_stream(answer.aiter_lines(), key, store, stream_mode):
+                yield chunk
+        except httpx.HTTPError as problem:
+            # The status is sent already: the stream ends with an error event instead.
+            log_fields["upstream_error"] = type(problem).__name__
+            yield _STREAM_BROKEN
+        finally:
+            await answer.aclose()
 
     async def not_found(request: Request) -> Response:
         return _error(404, "not_found_error", f"{request.url.path}: not served by the PII service")

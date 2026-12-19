@@ -3,7 +3,7 @@
 import hashlib
 import json
 import re
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Callable, Sequence
 from typing import Any
 
 from starlette.applications import Starlette
@@ -21,6 +21,21 @@ DEFAULT_TEXT = "This is the mock model's default reply."
 # Characters per input_json_delta when a tool call streams.
 _JSON_CHUNK = 10
 _WORDS = re.compile(r"\S+\s*|\s+")
+
+#: The content blocks of a reply, computed from the request body.
+Reply = Callable[[dict[str, Any]], list[dict[str, Any]]]
+#: Cuts a block's text or tool-call JSON into the pieces of its deltas.
+Split = Callable[[str], list[str]]
+
+
+def _by_word(text: str) -> list[str]:
+    """One delta per word, with the whitespace that follows it."""
+    return _WORDS.findall(text)
+
+
+def _by_ten(encoded: str) -> list[str]:
+    """One delta per ten characters."""
+    return [encoded[i : i + _JSON_CHUNK] for i in range(0, len(encoded), _JSON_CHUNK)]
 
 
 def _error(error: ScriptedError, request_id: str) -> JSONResponse:
@@ -82,7 +97,9 @@ def _sse(event: str, data: dict[str, Any]) -> bytes:
     return f"event: {event}\ndata: {json.dumps(data, separators=(',', ':'))}\n\n".encode()
 
 
-def _stream_events(message: dict[str, Any]) -> list[bytes]:
+def _stream_events(
+    message: dict[str, Any], split_text: Split = _by_word, split_json: Split = _by_ten
+) -> list[bytes]:
     """The SSE events of ``message``, in the documented order."""
     start_message: dict[str, Any] = {
         **message,
@@ -98,15 +115,12 @@ def _stream_events(message: dict[str, Any]) -> list[bytes]:
     for index, block in enumerate(message["content"]):
         if block["type"] == "text":
             start_block: dict[str, Any] = {"type": "text", "text": ""}
-            deltas = [
-                {"type": "text_delta", "text": word} for word in _WORDS.findall(block["text"])
-            ]
+            deltas = [{"type": "text_delta", "text": piece} for piece in split_text(block["text"])]
         elif block["type"] == "tool_use":
             start_block = {**block, "input": {}}
             encoded = json.dumps(block["input"])
             deltas = [
-                {"type": "input_json_delta", "partial_json": encoded[i : i + _JSON_CHUNK]}
-                for i in range(0, len(encoded), _JSON_CHUNK)
+                {"type": "input_json_delta", "partial_json": piece} for piece in split_json(encoded)
             ]
         else:
             raise ValueError(f"the mock model cannot stream a {block['type']!r} block")
@@ -143,12 +157,17 @@ def create_app(
     *,
     default_text: str = DEFAULT_TEXT,
     api_key: str | None = None,
+    reply: Reply | None = None,
+    split_text: Split = _by_word,
+    split_json: Split = _by_ten,
 ) -> Starlette:
     """The mock model as an ASGI app.
 
     ``fixtures`` replaces the packaged script. Without a matching fixture the reply is
-    ``default_text``. With ``api_key`` set, a request must present it in ``x-api-key`` or
-    as a bearer token, or it gets a 401 ``authentication_error``.
+    ``reply(request body)`` when given, else ``default_text``. With ``api_key`` set, a
+    request must present it in ``x-api-key`` or as a bearer token, or it gets a 401
+    ``authentication_error``. A streamed reply cuts text with ``split_text`` (by default
+    one delta per word) and tool-call JSON with ``split_json`` (ten characters each).
     """
     script = {
         fingerprint(f.when): f for f in (default_fixtures() if fixtures is None else fixtures)
@@ -182,11 +201,12 @@ def create_app(
         fixture = script.get(fingerprint(_last_user_content(body)))
         if fixture is not None and fixture.error is not None:
             return _error(fixture.error, request_id)
-        content = (
-            fixture.content
-            if fixture is not None and fixture.content is not None
-            else [{"type": "text", "text": default_text}]
-        )
+        if fixture is not None and fixture.content is not None:
+            content = fixture.content
+        elif reply is not None:
+            content = reply(body)
+        else:
+            content = [{"type": "text", "text": default_text}]
         uses_tool = any(block.get("type") == "tool_use" for block in content)
         message: dict[str, Any] = {
             "id": "msg_mock_" + request_id.removeprefix("req_mock_"),
@@ -208,7 +228,7 @@ def create_app(
             return JSONResponse(message, headers=headers)
 
         async def stream() -> AsyncIterator[bytes]:
-            for event in _stream_events(message):
+            for event in _stream_events(message, split_text, split_json):
                 yield event
 
         headers["cache-control"] = "no-cache"

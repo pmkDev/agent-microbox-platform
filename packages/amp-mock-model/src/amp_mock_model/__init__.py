@@ -3,7 +3,8 @@
 The mock model is AMP's default upstream locally and in CI. It speaks a subset of the
 Anthropic Messages API wire format: ``POST /v1/messages`` (plain and SSE streaming, with
 text and tool use), ``POST /v1/messages/count_tokens`` and Anthropic's error responses.
-A reply is selected by a fingerprint of the last user message; every reply is invented.
+A reply is selected by a fingerprint of the last user message, or computed by a reply
+function a test gives it; every scripted reply is invented.
 """
 
 from amp_mock_model.app import DEFAULT_TEXT, create_app
