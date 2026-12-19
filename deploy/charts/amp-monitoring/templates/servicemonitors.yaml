@@ -1,0 +1,18 @@
+{{- range .Values.targets }}
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: {{ .name }}
+  labels: {{- include "amp-monitoring.labels" $ | nindent 4 }}
+spec:
+  namespaceSelector:
+    matchNames: [{{ $.Values.platformNamespace }}]
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ .name }}
+  endpoints:
+    - port: {{ .port }}
+      interval: {{ $.Values.scrapeInterval }}
+      path: /metrics
+{{- end }}

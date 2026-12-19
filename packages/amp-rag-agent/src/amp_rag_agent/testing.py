@@ -18,6 +18,7 @@ from typing import Any
 
 import pytest
 from amp_pii_service.testing import Recorder
+from prometheus_client import CollectorRegistry
 
 from amp_rag_agent.tracing import Json, Observation, ObservationKind
 
@@ -88,13 +89,15 @@ class RecordingTracer:
 
 @dataclass
 class Platform:
-    """The agent's and PII service's URLs, what the PII service and the mock got, the traces."""
+    """The agent's and PII service's URLs, what the PII service and the mock got, the
+    traces, and the agent's metrics registry."""
 
     url: str
     pii_url: str
     model_received: Recorder
     pii_received: Recorder
     tracer: RecordingTracer
+    metrics: CollectorRegistry
 
 
 #: ``serve_platform(fixtures, *, reply=None, tracer=None, upstream=None)``: a context

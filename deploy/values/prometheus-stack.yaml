@@ -1,0 +1,199 @@
+# kube-prometheus-stack, trimmed to what AMP watches: the Prometheus operator, one
+# Prometheus, one Alertmanager and Grafana. No node exporter, no kube-state-metrics, no
+# Kubernetes component scraping and no default rules or dashboards: AMP monitors its own
+# services (amp-monitoring's ServiceMonitors and rules), not the cluster. Images come
+# from registries that serve the same tags (Docker Hub for Prometheus and Alertmanager,
+# GHCR for the operator), pinned by digest.
+fullnameOverride: amp-prom
+cleanPrometheusOperatorObjectNames: true
+
+crds:
+  enabled: true
+
+defaultRules:
+  create: false
+kubernetesServiceMonitors:
+  enabled: false
+kubeApiServer: {enabled: false}
+kubelet: {enabled: false}
+kubeControllerManager: {enabled: false}
+coreDns: {enabled: false}
+kubeDns: {enabled: false}
+kubeEtcd: {enabled: false}
+kubeScheduler: {enabled: false}
+kubeProxy: {enabled: false}
+kubeStateMetrics: {enabled: false}
+nodeExporter: {enabled: false}
+windowsMonitoring: {enabled: false}
+
+prometheusOperator:
+  # No admission webhook, so no certificate job and no TLS for it; the operator watches
+  # only the monitoring namespace's resources.
+  admissionWebhooks:
+    enabled: false
+  tls:
+    enabled: false
+  kubeletService:
+    enabled: false
+  serviceMonitor:
+    selfMonitor: false
+  image:
+    registry: ghcr.io
+    repository: prometheus-operator/prometheus-operator
+    tag: v0.95.2-distroless
+    sha: 433d11402cf434427b6af995fe20ddbe85b02e34ccede604c59bc702a4c64fb3
+  prometheusConfigReloader:
+    image:
+      registry: ghcr.io
+      repository: prometheus-operator/prometheus-config-reloader
+      tag: v0.95.2-distroless
+      sha: 2c66ffd3e031ed9ac681a0aecb0d9b10f30354ddcc52bf82d87a1a4d02dfaf2b
+    resources:
+      requests: {cpu: 10m, memory: 16Mi}
+      limits: {memory: 64Mi}
+  resources:
+    requests: {cpu: 20m, memory: 64Mi}
+    limits: {memory: 256Mi}
+
+prometheus:
+  serviceMonitor:
+    selfMonitor: false
+  prometheusSpec:
+    image:
+      registry: docker.io
+      repository: prom/prometheus
+      tag: v3.17.0-distroless
+      sha: da69494562e9fa47571082e3f58f1441f39c5056095f374105ba71480a32245e
+    # AMP's ServiceMonitors and rules, wherever their release puts them: everything
+    # labelled part-of=amp (amp-monitoring).
+    serviceMonitorSelectorNilUsesHelmValues: false
+    serviceMonitorSelector:
+      matchLabels: {app.kubernetes.io/part-of: amp}
+    ruleSelectorNilUsesHelmValues: false
+    ruleSelector:
+      matchLabels: {app.kubernetes.io/part-of: amp}
+    podMonitorSelectorNilUsesHelmValues: false
+    probeSelectorNilUsesHelmValues: false
+    scrapeConfigSelectorNilUsesHelmValues: false
+    scrapeInterval: 30s
+    evaluationInterval: 30s
+    # No persistence: metrics live as long as the pod (docs/limits.md).
+    retention: 7d
+    retentionSize: 1GB
+    resources:
+      requests: {cpu: 100m, memory: 256Mi}
+      limits: {memory: 1Gi}
+
+alertmanager:
+  serviceMonitor:
+    selfMonitor: false
+  alertmanagerSpec:
+    image:
+      registry: docker.io
+      repository: prom/alertmanager
+      tag: v0.35.1-distroless
+      sha: 7c19e38c427d0106cb556435547e2802bec1188b0193efadbf20424358f46b3c
+    # Mounted at /etc/alertmanager/secrets/amp-slack-webhook/: the incoming webhook URL,
+    # created by ./setup from AMP_SLACK_WEBHOOK_URL or a prompt, or a disabled placeholder.
+    # It is read when a notification is sent, so a new URL needs no restart.
+    secrets: [amp-slack-webhook]
+    resources:
+      requests: {cpu: 10m, memory: 32Mi}
+      limits: {memory: 128Mi}
+  # One channel (ADR-0007): every alert goes to Slack. The test alert of `amp alert
+  # test` is grouped on its own (every label), so each test is notified at once.
+  config:
+    global:
+      resolve_timeout: 5m
+    inhibit_rules: []
+    route:
+      receiver: slack
+      group_by: [alertname]
+      group_wait: 30s
+      group_interval: 5m
+      repeat_interval: 12h
+      routes:
+        - receiver: slack
+          matchers: ['alertname = "AmpAlertTest"']
+          group_by: ['...']
+          group_wait: 1s
+    receivers:
+      - name: slack
+        slack_configs:
+          - api_url_file: /etc/alertmanager/secrets/amp-slack-webhook/url
+            send_resolved: true
+            title: '[{{ .Status | toUpper }}] {{ .CommonLabels.alertname }}'
+            text: >-
+              {{ range .Alerts }}*{{ .Labels.alertname }}* ({{ .Labels.severity }}): {{ .Annotations.summary }}
+              {{ with .Annotations.description }}{{ . }}{{ end }}{{ with .Labels.amp_test_id }} [{{ . }}]{{ end }}
+              {{ end }}
+    templates: []
+
+grafana:
+  fullnameOverride: amp-grafana
+  image:
+    registry: docker.io
+    repository: grafana/grafana
+    tag: 13.4.0-distroless
+    sha: c8375d4bd9cdcf5c1fb69c501ed108a775df732778a7e1926f8570ab2b64b88c
+  # The admin login from a Secret ./setup generates (amp-grafana-admin).
+  admin:
+    existingSecret: amp-grafana-admin
+    userKey: admin-user
+    passwordKey: admin-password
+  # Data sources and dashboards are provisioned from files, so no sidecar watches the API
+  # server and the pod needs no service-account token.
+  sidecar:
+    dashboards: {enabled: false}
+    datasources: {enabled: false}
+  defaultDashboardsEnabled: false
+  serviceMonitor: {enabled: false}
+  testFramework: {enabled: false}
+  rbac:
+    create: false
+  serviceAccount:
+    create: true
+    autoMount: false
+  automountServiceAccountToken: false
+  datasources:
+    datasources.yaml:
+      apiVersion: 1
+      datasources:
+        - name: Prometheus
+          uid: prometheus
+          type: prometheus
+          url: http://amp-prom-prometheus.amp-monitoring.svc:9090
+          access: proxy
+          isDefault: true
+        - name: Alertmanager
+          uid: alertmanager
+          type: alertmanager
+          url: http://amp-prom-alertmanager.amp-monitoring.svc:9093
+          access: proxy
+          jsonData: {implementation: prometheus}
+  dashboardProviders:
+    dashboardproviders.yaml:
+      apiVersion: 1
+      providers:
+        - name: amp
+          folder: AMP
+          type: file
+          disableDeletion: true
+          editable: false
+          options:
+            path: /var/lib/grafana/dashboards/amp
+  # The ConfigMap amp-monitoring-base renders from its dashboards/ directory.
+  dashboardsConfigMaps:
+    amp: amp-grafana-dashboards
+  grafana.ini:
+    analytics:
+      check_for_updates: false
+      check_for_plugin_updates: false
+      reporting_enabled: false
+    news:
+      news_feed_enabled: false
+    users:
+      allow_sign_up: false
+  resources:
+    requests: {cpu: 50m, memory: 128Mi}
+    limits: {memory: 512Mi}

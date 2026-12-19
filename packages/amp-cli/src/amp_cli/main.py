@@ -7,6 +7,7 @@
     amp [--url URL] runs
     amp [--url URL] kill
     amp eval <dataset> [options]
+    amp alert test [--alertmanager-url URL] [--timeout S] [--test-id ID] [--result-file F]
 
 ``amp eval`` runs an eval locally and compares it with its committed baseline; it is
 :mod:`amp_eval.cli` (the ``amp-eval`` package, extra ``eval``) and needs no service.
@@ -20,6 +21,11 @@ refused request exits 2, an unreachable service 1.
 (:mod:`amp_cli.scenarios`) and prints its result as JSON: exit 0 when every check
 passed, 1 when one failed or the platform could not be asked. ``./setup`` runs it in the
 cluster as its smoke test.
+
+``amp alert test`` fires a synthetic alert through Alertmanager and checks that it
+reached the Slack receiver (:mod:`amp_cli.alerts`), printing the result as JSON: exit 0
+when it was delivered, 1 otherwise. ``--alertmanager-url`` (or ``AMP_ALERTMANAGER_URL``)
+points at Alertmanager, by default a port-forward at ``http://127.0.0.1:9093``.
 """
 
 import argparse
@@ -34,6 +40,7 @@ from typing import TextIO, cast
 
 import httpx2
 
+from amp_cli.alerts import AlertmanagerError, alert_test, new_test_id
 from amp_cli.scenarios import SCENARIOS, ScenarioError
 
 DEFAULT_URL = "http://127.0.0.1:8080"
@@ -43,6 +50,8 @@ _EXIT_UNREACHABLE = 1
 _EXIT_KILLED = 1
 _EXIT_SCENARIO_FAILED = 1
 DEFAULT_PII_URL = "http://amp-pii-service.amp.svc:8080"
+DEFAULT_ALERTMANAGER_URL = "http://127.0.0.1:9093"
+_EXIT_ALERT_FAILED = 1
 #: Where a run pod's projected service-account token for the PII service is mounted.
 DEFAULT_TOKEN_FILE = "/var/run/secrets/amp/forwarder/token"  # noqa: S105 - a path
 _RUN_OPTIONS = ("agent", "workspace", "base", "task")
@@ -89,6 +98,21 @@ def _parser() -> argparse.ArgumentParser:
         "eval", help="run an eval against its committed baseline", add_help=False
     )
     evaluate.add_argument("arguments", nargs=argparse.REMAINDER, help="see amp eval --help")
+    alert = commands.add_parser("alert", help="alerting")
+    alert_commands = alert.add_subparsers(dest="alert_command", required=True)
+    test = alert_commands.add_parser(
+        "test", help="fire a synthetic alert and check that it reached Slack"
+    )
+    test.add_argument(
+        "--alertmanager-url",
+        default=os.environ.get("AMP_ALERTMANAGER_URL", DEFAULT_ALERTMANAGER_URL),
+        help="Alertmanager's base URL",
+    )
+    test.add_argument("--timeout", type=float, default=90.0, help="seconds to wait")
+    test.add_argument("--test-id", help="the alert's amp_test_id (default: a new one)")
+    test.add_argument(
+        "--result-file", help="also write the result here (in a pod: /dev/termination-log)"
+    )
     return parser
 
 
@@ -110,6 +134,8 @@ def main(
         if any(getattr(args, option) is not None for option in _RUN_OPTIONS):
             parser.error("a scenario takes no --agent, --workspace, --base or --task")
         return _scenario(args, client, out, err)
+    if args.command == "alert":
+        return _alert_test(args, client, out, err)
     if args.command == "run":
         missing = [f"--{option}" for option in _RUN_OPTIONS if getattr(args, option) is None]
         if missing:
@@ -161,6 +187,33 @@ def _scenario(
     if args.result_file:
         Path(args.result_file).write_text(line + "\n", encoding="utf-8")
     return 0 if result["passed"] else _EXIT_SCENARIO_FAILED
+
+
+def _alert_test(
+    args: argparse.Namespace, client: httpx2.Client | None, out: TextIO, err: TextIO
+) -> int:
+    own_client = client is None
+    http = (
+        client
+        if client is not None
+        else httpx2.Client(base_url=args.alertmanager_url, timeout=30.0)
+    )
+    try:
+        result = alert_test(http, test_id=args.test_id or new_test_id(), timeout=args.timeout)
+    except AlertmanagerError as error:
+        print(f"amp: {error}", file=err)
+        return _EXIT_ALERT_FAILED
+    except httpx2.TransportError as error:
+        print(f"amp: cannot reach Alertmanager at {args.alertmanager_url}: {error}", file=err)
+        return _EXIT_UNREACHABLE
+    finally:
+        if own_client:
+            http.close()
+    line = json.dumps(result)
+    print(line, file=out)
+    if args.result_file:
+        Path(args.result_file).write_text(line + "\n", encoding="utf-8")
+    return 0 if result["passed"] else _EXIT_ALERT_FAILED
 
 
 def _eval(argv: list[str], out: TextIO, err: TextIO) -> int:

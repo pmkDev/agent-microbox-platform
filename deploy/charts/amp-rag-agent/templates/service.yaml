@@ -7,3 +7,4 @@ spec:
   selector: {{- include "amp-rag-agent.selector" . | nindent 4 }}
   ports:
     - {name: http, port: {{ .Values.port }}, targetPort: http}
+    - {name: metrics, port: {{ .Values.metricsPort }}, targetPort: metrics}

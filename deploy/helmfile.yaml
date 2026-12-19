@@ -10,6 +10,11 @@
 # diffed and rolled back on its own, and adding one is one more chart and one more
 # release. Third-party charts (Redis, Postgres with pgvector) are pinned by version
 # (Renovate's helmfile manager); their images are pinned by digest.
+#
+# Monitoring (Langfuse, Prometheus, Grafana, Alertmanager) is its own group of releases in
+# namespace amp-monitoring, installed only when the state value monitoring.enabled is true
+# (./setup --no-monitoring passes false). Its third-party charts come from GHCR's OCI
+# registry: kube-prometheus-stack and the official Langfuse chart.
 
 environments:
   default:
@@ -18,11 +23,19 @@ environments:
           tag: ""
         kubeApiServer:
           endpoints: []
+        monitoring:
+          enabled: true
 
 ---
 repositories:
   - name: cloudpirates
     url: registry-1.docker.io/cloudpirates
+    oci: true
+  - name: prometheus-community
+    url: ghcr.io/prometheus-community/charts
+    oci: true
+  - name: langfuse
+    url: ghcr.io/langfuse/langfuse-k8s/charts
     oci: true
 
 helmDefaults:
@@ -67,6 +80,7 @@ releases:
     values:
       - values/images.yaml.gotmpl
       - values/pii-service.yaml.gotmpl
+      - values/monitoring.yaml.gotmpl
 
   - name: amp-sandbox-service
     namespace: amp
@@ -81,6 +95,7 @@ releases:
     needs: [amp/amp-base]
     values:
       - values/images.yaml.gotmpl
+      - values/monitoring.yaml.gotmpl
 
   - name: amp-rag-postgres
     namespace: amp
@@ -96,6 +111,7 @@ releases:
     needs: [amp/amp-base, amp/amp-rag-postgres]
     values:
       - values/images.yaml.gotmpl
+      - values/monitoring.yaml.gotmpl
 
   # Scenario pods (Helm tests) and their catalog; installing it starts nothing. ./setup runs
   # `helm test amp-smoke` once the platform is up.
@@ -103,5 +119,86 @@ releases:
     namespace: amp-runs
     chart: ./charts/amp-smoke
     needs: [amp/amp-base]
+    values:
+      - values/images.yaml.gotmpl
+
+  # --- Monitoring (spec: Monitoring; docs/setup.md, Monitoring) ----------------------------
+  # Default deny and each component's traffic in amp-monitoring, and the Grafana dashboard.
+  - name: amp-monitoring-base
+    namespace: amp-monitoring
+    chart: ./charts/amp-monitoring-base
+    condition: monitoring.enabled
+    values:
+      - values/images.yaml.gotmpl
+
+  # The Prometheus operator (and its CRDs), Prometheus, Alertmanager with the Slack
+  # receiver, Grafana.
+  - name: amp-prometheus-stack
+    namespace: amp-monitoring
+    chart: prometheus-community/kube-prometheus-stack
+    version: 96.2.2
+    condition: monitoring.enabled
+    needs: [amp-monitoring/amp-monitoring-base]
+    # Its Prometheus and Alertmanager resources need the CRDs it installs, which a diff
+    # before the first install cannot validate against.
+    disableValidationOnInstall: true
+    values:
+      - values/prometheus-stack.yaml
+
+  # Langfuse's stores, one release each, then Langfuse.
+  - name: amp-langfuse-postgres
+    namespace: amp-monitoring
+    chart: cloudpirates/postgres
+    version: 0.24.1
+    condition: monitoring.enabled
+    needs: [amp-monitoring/amp-monitoring-base]
+    values:
+      - values/langfuse-postgres.yaml
+
+  - name: amp-langfuse-redis
+    namespace: amp-monitoring
+    chart: cloudpirates/redis
+    version: 0.42.6
+    condition: monitoring.enabled
+    needs: [amp-monitoring/amp-monitoring-base]
+    values:
+      - values/langfuse-redis.yaml
+
+  - name: amp-langfuse-minio
+    namespace: amp-monitoring
+    chart: cloudpirates/minio
+    version: 0.14.0
+    condition: monitoring.enabled
+    needs: [amp-monitoring/amp-monitoring-base]
+    values:
+      - values/langfuse-minio.yaml
+
+  - name: amp-langfuse-clickhouse
+    namespace: amp-monitoring
+    chart: ./charts/amp-clickhouse
+    condition: monitoring.enabled
+    needs: [amp-monitoring/amp-monitoring-base]
+
+  - name: amp-langfuse
+    namespace: amp-monitoring
+    chart: langfuse/langfuse
+    version: 2.4.1
+    condition: monitoring.enabled
+    needs:
+      - amp-monitoring/amp-langfuse-postgres
+      - amp-monitoring/amp-langfuse-redis
+      - amp-monitoring/amp-langfuse-minio
+      - amp-monitoring/amp-langfuse-clickhouse
+    values:
+      - values/langfuse.yaml
+
+  # ServiceMonitors and alert rules for AMP's services, and `amp alert test` as a Helm
+  # test (./setup runs `helm test amp-monitoring`).
+  - name: amp-monitoring
+    namespace: amp-monitoring
+    chart: ./charts/amp-monitoring
+    condition: monitoring.enabled
+    needs: [amp-monitoring/amp-prometheus-stack]
+    disableValidationOnInstall: true
     values:
       - values/images.yaml.gotmpl

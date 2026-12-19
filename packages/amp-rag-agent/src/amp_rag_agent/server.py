@@ -5,7 +5,8 @@ agent authenticates to it with its projected service-account token, read from
 ``--token-file`` on every call so a rotated token is picked up. Traces go to Langfuse
 when ``LANGFUSE_PUBLIC_KEY``, ``LANGFUSE_SECRET_KEY`` and ``LANGFUSE_BASE_URL`` are set,
 and nowhere otherwise. The posting vectors go to pgvector when ``AMP_RAG_PGVECTOR_DSN``
-is set (from a Kubernetes Secret), and stay in process memory otherwise.
+is set (from a Kubernetes Secret), and stay in process memory otherwise. Metrics
+(:mod:`amp_rag_agent.metrics`) are served on ``--metrics-port`` for Prometheus.
 """
 
 import argparse
@@ -16,9 +17,11 @@ from pathlib import Path
 
 import uvicorn
 from amp_corpus import load_postings
+from prometheus_client import CollectorRegistry, start_http_server
 
 from amp_rag_agent.agent import DEFAULT_K, DEFAULT_MODEL, RagAgent
 from amp_rag_agent.app import create_app
+from amp_rag_agent.metrics import RagMetrics
 from amp_rag_agent.pgvector import PgVectorStore
 from amp_rag_agent.retrieval import HashingEmbedder, InMemoryVectorStore, Retriever, VectorStore
 from amp_rag_agent.tracing import LangfuseTracer, NullTracer, Tracer
@@ -58,11 +61,16 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--corpus", type=Path, default=None, help="corpus JSON lines")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8080)
+    parser.add_argument("--metrics-port", type=int, default=9090, help="port for /metrics")
     return parser
 
 
-def build(argv: Sequence[str], environment: Mapping[str, str]) -> RagAgent:
-    """The agent as the arguments and environment configure it."""
+def build(
+    argv: Sequence[str],
+    environment: Mapping[str, str],
+    registry: CollectorRegistry | None = None,
+) -> RagAgent:
+    """The agent as the arguments and environment configure it, its metrics in ``registry``."""
     args = _parser().parse_args(argv)
     token_file: Path = args.token_file
 
@@ -78,11 +86,14 @@ def build(argv: Sequence[str], environment: Mapping[str, str]) -> RagAgent:
         tracer=tracer_from(environment),
         model=args.model,
         k=args.k,
+        metrics=RagMetrics(registry if registry is not None else CollectorRegistry()),
     )
 
 
 def main(argv: Sequence[str] | None = None) -> None:
     arguments = sys.argv[1:] if argv is None else list(argv)
     args = _parser().parse_args(arguments)
-    agent = build(arguments, os.environ)
+    registry = CollectorRegistry()
+    agent = build(arguments, os.environ, registry)
+    start_http_server(args.metrics_port, addr=args.host, registry=registry)
     uvicorn.run(create_app(agent), host=args.host, port=args.port, log_level="info")

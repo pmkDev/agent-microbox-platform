@@ -1,0 +1,43 @@
+# `amp alert test` next to Alertmanager: a synthetic alert, routed to the Slack receiver.
+# A Helm test: `helm test amp-monitoring` runs it, and the pod stays until the next run so
+# ./setup can read its result (the container's termination message).
+apiVersion: v1
+kind: Pod
+metadata:
+  name: {{ .Release.Name }}-alert-test
+  labels:
+    {{- include "amp-monitoring.labels" . | nindent 4 }}
+    app.kubernetes.io/component: alert-test
+  annotations:
+    helm.sh/hook: test
+    helm.sh/hook-delete-policy: before-hook-creation
+spec:
+  restartPolicy: Never
+  automountServiceAccountToken: false
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 65532
+    runAsGroup: 65532
+    seccompProfile: {type: RuntimeDefault}
+  containers:
+    - name: amp
+      image: {{ include "amp-monitoring.image" . }}
+      imagePullPolicy: {{ .Values.image.pullPolicy }}
+      args:
+        - alert
+        - test
+        - --alertmanager-url={{ .Values.alertmanager.url }}
+        - --timeout={{ .Values.alertTest.timeoutSeconds }}
+        - --result-file=/dev/termination-log
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        privileged: false
+        capabilities:
+          drop: ["ALL"]
+      resources: {{- toYaml .Values.resources | nindent 8 }}
+      volumeMounts:
+        - {name: tmp, mountPath: /tmp}
+  volumes:
+    - name: tmp
+      emptyDir: {sizeLimit: 16Mi}

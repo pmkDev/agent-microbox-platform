@@ -8,6 +8,7 @@ from amp_rag_agent.pgvector import PgVectorStore
 from amp_rag_agent.retrieval import InMemoryVectorStore
 from amp_rag_agent.server import PGVECTOR_DSN_VARIABLE, build, tracer_from, vector_store_from
 from amp_rag_agent.tracing import LangfuseTracer, NullTracer
+from prometheus_client import CollectorRegistry
 
 
 def test_the_pii_service_and_the_token_file_are_required() -> None:
@@ -76,3 +77,14 @@ def test_a_dsn_that_does_not_work_is_refused_without_its_password(dsn: str) -> N
 
     shown = "".join(traceback.format_exception(refused.value))
     assert "dummy-secret-0000" not in shown
+
+
+def test_the_agent_records_its_metrics_in_the_registry_it_is_given(tmp_path: Path) -> None:
+    token = tmp_path / "token"
+    token.write_text("dummy-rag-agent-token-0000\n")
+    registry = CollectorRegistry()
+
+    build(["--pii-service", "http://pii:8080", "--token-file", str(token)], {}, registry)
+
+    labels = {"outcome": "ok"}
+    assert registry.get_sample_value("amp_rag_model_call_seconds_count", labels) == 0.0

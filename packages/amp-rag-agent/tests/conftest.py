@@ -22,9 +22,11 @@ from amp_pii_service.models import default_models_dir, install
 from amp_pii_service.testing import RAG_AGENT_TOKEN, Recorder, recording, static_verifier
 from amp_rag_agent.agent import RagAgent
 from amp_rag_agent.app import create_app
+from amp_rag_agent.metrics import RagMetrics
 from amp_rag_agent.retrieval import Retriever
 from amp_rag_agent.testing import Platform, RecordingTracer, ServePlatform, pgvector_dsn
 from amp_rag_agent.tracing import Tracer
+from prometheus_client import CollectorRegistry
 
 REPOSITORY = Path(__file__).resolve().parents[3]
 MODEL = "claude-haiku-5-5"
@@ -63,6 +65,7 @@ def serve_platform(detector: Detector, retriever: Retriever) -> ServePlatform:
         pii_received = Recorder()
         mock = recording(create_mock_app(fixtures or [], reply=reply), received)
         recorder = RecordingTracer()
+        registry = CollectorRegistry()
         with serve_asgi(mock) as mock_url:
             pii = recording(
                 create_pii_app(
@@ -80,9 +83,10 @@ def serve_platform(detector: Detector, retriever: Retriever) -> ServePlatform:
                     retriever=retriever,
                     tracer=tracer if tracer is not None else recorder,
                     model=MODEL,
+                    metrics=RagMetrics(registry),
                 )
                 with serve_asgi(create_app(agent)) as url:
-                    yield Platform(url, pii_url, received, pii_received, recorder)
+                    yield Platform(url, pii_url, received, pii_received, recorder, registry)
 
     return serve
 
