@@ -1,0 +1,129 @@
+# T1: format, lint, tests and supply-chain checks on every push and pull request.
+# Needs nothing: no KVM, no cluster, no real model.
+name: ci
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  # renovate: datasource=pypi depName=uv
+  UV_VERSION: "0.13.15"
+  # renovate: datasource=crate depName=cargo-deny
+  CARGO_DENY_VERSION: "0.22.3"
+
+jobs:
+  rust:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Rust is preinstalled on ubuntu-latest; rustup adds the lint components.
+      - name: Toolchain
+        run: |
+          rustup component add rustfmt clippy
+          rustc --version
+          cargo --version
+
+      - name: Format
+        run: cargo fmt --all --check
+
+      - name: Lint
+        run: cargo clippy --locked --all-targets -- -D warnings
+
+      - name: T1 tests
+        run: cargo test --locked
+
+  python:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+
+      - name: Install
+        run: uv sync --locked --all-packages
+
+      - name: Lint
+        run: uv run --locked ruff check
+
+      - name: Format
+        run: uv run --locked ruff format --check
+
+      - name: Types
+        run: uv run --locked pyright
+
+      - name: T1 tests
+        run: uv run --locked pytest
+
+  shellcheck:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # shellcheck is preinstalled on ubuntu-latest. Checks every tracked *.sh
+      # file plus ./setup and ./teardown, which have no extension.
+      - name: shellcheck
+        run: |
+          shellcheck --version
+          git ls-files -z -- '*.sh' setup teardown | xargs -0 --no-run-if-empty shellcheck
+
+  cargo-deny:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Built from crates.io with its own lockfile, at a pinned version.
+      - name: Install cargo-deny
+        run: cargo install --locked cargo-deny --version "$CARGO_DENY_VERSION"
+
+      # Advisories, licenses, bans and sources, as configured in deny.toml.
+      - name: cargo deny
+        run: cargo deny --locked check
+
+  pip-audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+
+      # Audits exactly what uv.lock pins (every package and group, with hashes),
+      # not whatever happens to be installed.
+      - name: pip-audit
+        run: |
+          uv export --locked --all-packages --all-groups --no-emit-workspace \
+            --format requirements.txt --output-file "$RUNNER_TEMP/requirements.txt"
+          uv run --locked pip-audit --strict --disable-pip --require-hashes \
+            --requirement "$RUNNER_TEMP/requirements.txt"
+
+  # TODO(images): add the image vulnerability scan as a required check once the
+  # first AMP image is built (spec, "Supply chain"). Scan every image built in
+  # this workflow, pinned by digest, and fail on fixable high or critical findings.

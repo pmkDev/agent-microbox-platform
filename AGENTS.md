@@ -23,7 +23,44 @@ AMP (Agent Microbox Platform) is a self-hosted AI platform on k3s. It runs a RAG
 
 ## Commands
 
-None yet. The spec defines the setup (`./setup`, `./teardown`) and the test commands.
+Python is a uv workspace: shared libraries and services are members under `packages/` (`packages/amp-common` holds shared helpers). Rust is a Cargo workspace under `crates/` (`crates/amp-secret` holds the secret type for the credential path). `./setup` and `./teardown` come with the setup ticket.
+
+```sh
+# Python
+uv sync --locked --all-packages               # install the workspace and dev tools
+uv run --locked ruff check                    # lint
+uv run --locked ruff format --check           # format check (ruff format to fix)
+uv run --locked pyright                       # types (strict)
+uv run --locked pytest                        # T1 tests
+
+# Rust
+cargo fmt --all --check                       # format check (cargo fmt to fix)
+cargo clippy --locked --all-targets -- -D warnings   # lint
+cargo test --locked                           # T1 tests
+
+# Scripts
+git ls-files -z -- '*.sh' setup teardown | xargs -0 --no-run-if-empty shellcheck
+
+# Supply chain
+cargo deny --locked check                     # advisories, licenses, sources (deny.toml)
+uv export --locked --all-packages --all-groups --no-emit-workspace \
+  --format requirements.txt --output-file /tmp/amp-requirements.txt
+uv run --locked pip-audit --strict --disable-pip --require-hashes \
+  --requirement /tmp/amp-requirements.txt     # known vulnerabilities in uv.lock
+```
+
+CI (`.github/workflows/ci.yml`) runs all of these on every push and pull request. The image scan joins once the first image exists.
+
+## Pins
+
+Everything is pinned: `Cargo.lock`, `uv.lock`, exact dev-tool versions, image digests, chart versions, and GitHub Actions by full commit SHA with the version as a comment. Renovate (`renovate.json`) proposes updates after a minimum release age of 3 days. A plain-text pin (k3s, microbox, `msb`, spaCy models, Ollama model tag, CI tool versions) sits on the line below a comment that tells Renovate where to look:
+
+```sh
+# renovate: datasource=github-releases depName=k3s-io/k3s
+K3S_VERSION="v1.34.2+k3s1"
+```
+
+Add ` versioning=<scheme>` to the comment when the version is not semver-like. Renovate reads these pins in `setup`, `teardown`, `*.sh`, `*.yml`/`*.yaml`, `Dockerfile*` and `*.env`. When you add a pin, pick a release at least 3 days old.
 
 ## Agent skills
 

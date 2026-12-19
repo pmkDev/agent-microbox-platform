@@ -1,0 +1,39 @@
+# cargo-deny: advisories, licenses and sources for the Rust workspace.
+# Run with `cargo deny check`; CI fails on any finding.
+
+[graph]
+all-features = true
+
+[advisories]
+# Every RustSec advisory (vulnerability, unmaintained, unsound, yanked) is an error.
+# An exception goes in `ignore` with the advisory id and a reason.
+yanked = "deny"
+ignore = []
+
+[licenses]
+# Licenses compatible with distributing AMP under Apache-2.0. Add one only with a reason.
+allow = [
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "MIT",
+    "Unicode-3.0",
+    "Zlib",
+]
+confidence-threshold = 0.93
+# The allowlist is a policy, not an inventory: an allowed license nothing uses yet is fine.
+unused-allowed-license = "allow"
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+allow-wildcard-paths = true
+
+[sources]
+# Crates come from crates.io only: no git dependencies, no other registries.
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []
