@@ -82,6 +82,12 @@ jobs:
       - name: PII eval
         run: uv run --locked amp eval pii
 
+      # The RAG agent over the corpus, through the PII service, on the mock model:
+      # retrieval recall@k and MRR, citation validity and refusal accuracy must hold the
+      # committed baseline (packages/amp-eval).
+      - name: RAG eval
+        run: uv run --locked amp eval rag
+
   shellcheck:
     runs-on: ubuntu-latest
     timeout-minutes: 5

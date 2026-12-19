@@ -4,14 +4,17 @@ version = "0.1.0"
 description = "Eval runs: datasets in, metrics out, compared with a committed baseline."
 license = "Apache-2.0"
 requires-python = ">=3.13"
-dependencies = ["amp-corpus", "amp-pii-service"]
+dependencies = ["amp-common", "amp-corpus", "amp-mock-model", "amp-pii-service", "amp-rag-agent"]
 
 [project.scripts]
 amp-eval = "amp_eval.cli:entrypoint"
 
 [tool.uv.sources]
+amp-common = { workspace = true }
 amp-corpus = { workspace = true }
+amp-mock-model = { workspace = true }
 amp-pii-service = { workspace = true }
+amp-rag-agent = { workspace = true }
 
 [build-system]
 requires = ["uv_build>=0.11.0,<0.15"]

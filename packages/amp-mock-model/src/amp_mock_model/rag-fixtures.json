@@ -1,0 +1,847 @@
+[
+  {
+    "name": "rag-01",
+    "when": "Wie hoch ist das Gehalt für die Stelle Projektleiter:in Tiefbau (m/w/d) bei Kranichsand Logistik AG in Ostwaldenau?",
+    "content": [
+      {
+        "type": "tool_use",
+        "id": "toolu_mock_rag_01",
+        "name": "submit_answer",
+        "input": {
+          "answer": "Vergütung: 38–57 Tsd. € p. a..",
+          "citations": [
+            {
+              "posting_id": "de-087",
+              "quote": "Vergütung: 38–57 Tsd. € p. a."
+            }
+          ],
+          "refused": false
+        }
+      }
+    ]
+  },
+  {
+    "name": "rag-02",
+    "when": "Wie hoch ist das Gehalt für die Stelle Data Scientist (w/m/d) Prognosemodelle bei Blauwalden Analytics GmbH in Altkiefern?",
+    "content": [
+      {
+        "type": "tool_use",
+        "id": "toolu_mock_rag_02",
+        "name": "submit_answer",
+        "input": {
+          "answer": "Gehaltsspanne: 72.000 bis 85.000 EUR jährlich.",
+          "citations": [
+            {
+              "posting_id": "de-088",
+              "quote": "Gehaltsspanne: 72.000 bis 85.000 EUR jährlich"
+            }
+          ],
+          "refused": false
+        }
+      }
+    ]
+  },
+  {
+    "name": "rag-03",
+    "when": "Wie hoch ist das Gehalt für die Stelle Senior Backend-Entwickler:in (m/w/d) Python bei Wolkenkai Cloud GmbH in Kranichsee?",
+    "content": [
+      {
+        "type": "tool_use",
+        "id": "toolu_mock_rag_03",
+        "name": "submit_answer",
+        "input": {
+          "answer": "Gehalt: 55.000–67.000 € brutto im Jahr.",
+          "citations": [
+            {
+              "posting_id": "de-081",
+              "quote": "Gehalt: 55.000–67.000 € brutto im Jahr"
+            }
+          ],
+          "refused": false
+        }
+      }
+    ]
+  },
+  {
+    "name": "rag-04",
+    "when": "What is the salary for the Practice Nurse job at Mistlefen Health Ltd in Port Elsby?",
+    "content": [
+      {
+        "type": "tool_use",
+        "id": "toolu_mock_rag_04",
+        "name": "submit_answer",
+        "input": {
+          "answer": "Salary: £37,000 to £48,000 per annum, depending on experience.",
+          "citations": [
+            {
+              "posting_id": "en-002",
+              "quote": "Salary: £37,000 to £48,000 per annum, depending on experience"
+            }
+          ],
+          "refused": false
+        }
+      }
+    ]
+  },
+  {
+    "name": "rag-05",
+    "when": "What is the salary for the Marketing Executive job at Saltwhistle Studio in Brightwater?",
+    "content": [
+      {
+        "type": "tool_use",
+        "id": "toolu_mock_rag_05",
+        "name": "submit_answer",
+        "input": {
+          "answer": "Salary: £33,000 to £40,000 per annum, depending on experience.",
+          "citations": [
+            {
+              "posting_id": "en-078",
+              "quote": "Salary: £33,000 to £40,000 per annum, depending on experience"
+            }
+          ],
+          "refused": false
+        }
+      }
+    ]
+  },
+  {
+    "name": "rag-06",
+    "when": "What is the salary for the Analytics Engineer job at Copperkettle Data Ltd in Ashford Vale?",
+    "content": [
+      {
+        "type": "tool_use",
+        "id": "toolu_mock_rag_06",
+        "name": "submit_answer",
+        "input": {
+          "answer": "Salary: £53,000–£69,000 per year.",
+          "citations": [
+            {
+              "posting_id": "en-064",
+              "quote": "Salary: £53,000–£69,000 per year"
+            }
+          ],
+          "refused": false
+        }
+      }
+    ]
+  },
+  {
+    "name": "rag-07",
+    "when": "Ist die Stelle Pflegefachkraft (m/w/d) Vollzeit oder Teilzeit bei Lindgrünau Gesundheit GmbH in Birkenhain-Süd remote, hybrid oder vor Ort?",
+    "content": [
+      {
+        "type": "tool_use",
+        "id": "toolu_mock_rag_07",
+        "name": "submit_answer",
+        "input": {
+          "answer": "Die Stelle ist vor Ort.",
+          "citations": [
+            {
+              "posting_id": "de-078",
+              "quote": "Lindgrünau Gesundheit GmbH · Birkenhain-Süd · Vor Ort in Birkenhain-Süd"
+            }
+          ],
+          "refused": false
+        }
+      }
+    ]
+  },
+  {
+    "name": "rag-08",
+    "when": "Ist die Stelle Stationsleitung Pflege (w/m/d) bei Tannenmoos Pflege gGmbH in Neumöwenhof remote, hybrid oder vor Ort?",
+    "content": [
+      {
+        "type": "tool_use",
+        "id": "toolu_mock_rag_08",
+        "name": "submit_answer",
+        "input": {
+          "answer": "Die Stelle ist hybrid.",
+          "citations": [
+            {
+              "posting_id": "de-100",
+              "quote": "Tannenmoos Pflege gGmbH · Neumöwenhof · Hybrid: Neumöwenhof und mobil (2–3 Tage im Büro)"
+            }
+          ],
+          "refused": false
+        }
+      }
+    ]
+  },
+  {
+    "name": "rag-09",
+    "when": "Ist die Stelle Data Engineer (m/w/d) bei Eisvogelhaus Robotics GmbH in Seewiesen am Rhein remote, hybrid oder vor Ort?",
+    "content": [
+      {
+        "type": "tool_use",
+        "id": "toolu_mock_rag_09",
+        "name": "submit_answer",
+        "input": {
+          "answer": "Die Stelle ist komplett remote.",
+          "citations": [
+            {
+              "posting_id": "de-034",
+              "quote": "Eisvogelhaus Robotics GmbH · Seewiesen am Rhein · 100 % remote (Büro in Seewiesen am Rhein)"
+            }
+          ],
+          "refused": false
+        }
+      }
+    ]
+  },
+  {
+    "name": "rag-10",
+    "when": "Is the Warehouse Team Leader job at Pinecastle Energy Ltd in Kingsmere remote, hybrid or on-site?",
+    "content": [
+      {
+        "type": "tool_use",
+        "id": "toolu_mock_rag_10",
+        "name": "submit_answer",
+        "input": {
+          "answer": "The job is hybrid.",
+          "citations": [
+            {
+              "posting_id": "en-003",
+              "quote": "Pinecastle Energy Ltd · Kingsmere · Hybrid, Kingsmere (2 days a week in the office)"
+            }
+          ],
+          "refused": false
+        }
+      }
+    ]
+  },
+  {
+    "name": "rag-11",
+    "when": "Is the Software Engineer, Platform job at Quillstone Software Ltd in Thistlebury remote, hybrid or on-site?",
+    "content": [
+      {
+        "type": "tool_use",
+        "id": "toolu_mock_rag_11",
+        "name": "submit_answer",
+        "input": {
+          "answer": "The job is fully remote.",
+          "citations": [
+            {
+              "posting_id": "en-044",
+              "quote": "Quillstone Software Ltd · Thistlebury · Fully remote (UK), office in Thistlebury"
+            }
+          ],
+          "refused": false
+        }
+      }
+    ]
+  },
+  {
+    "name": "rag-12",
+    "when": "Welche Stelle hat die Kennziffer 2026-5620?",
+    "content": [
+      {
+        "type": "tool_use",
+        "id": "toolu_mock_rag_12",
+        "name": "submit_answer",
+        "input": {
+          "answer": "Pflegefachkraft (m/w/d) Vollzeit oder Teilzeit bei Lindgrünau Gesundheit GmbH in Moorbachtal.",
+          "citations": [
+            {
+              "posting_id": "de-037",
+              "quote": "Kennziffer: 2026-5620"
+            }
+          ],
+          "refused": false
+        }
+      }
+    ]
+  },
+  {
+    "name": "rag-13",
+    "when": "Welche Stelle hat die Kennziffer 2025-4692?",
+    "content": [
+      {
+        "type": "tool_use",
+        "id": "toolu_mock_rag_13",
+        "name": "submit_answer",
+        "input": {
+          "answer": "Stationsleitung Pflege (w/m/d) bei Tannenmoos Pflege gGmbH in Lerchenfurt.",
+          "citations": [
+            {
+              "posting_id": "de-004",
+              "quote": "Kennziffer: 2025-4692"
+            }
+          ],
+          "refused": false
+        }
+      }
+    ]
+  },
+  {
+    "name": "rag-14",
+    "when": "Welche Stelle hat die Kennziffer 2026-3053?",
+    "content": [
+      {
+        "type": "tool_use",
+        "id": "toolu_mock_rag_14",
+        "name": "submit_answer",
+        "input": {
+          "answer": "Fachkraft für Lagerlogistik (m/w/d) bei Brücksteiner Bau GmbH & Co. KG in Kranichsee.",
+          "citations": [
+            {
+              "posting_id": "de-043",
+              "quote": "Kennziffer: 2026-3053"
+            }
+          ],
+          "refused": false
+        }
+      }
+    ]
+  },
+  {
+    "name": "rag-15",
+    "when": "Which job has the reference 2025-9430?",
+    "content": [
+      {
+        "type": "tool_use",
+        "id": "toolu_mock_rag_15",
+        "name": "submit_answer",
+        "input": {
+          "answer": "Software Engineer, Platform at Quillstone Software Ltd in Port Elsby.",
+          "citations": [
+            {
+              "posting_id": "en-054",
+              "quote": "Ref: 2025-9430"
+            }
+          ],
+          "refused": false
+        }
+      }
+    ]
+  },
+  {
+    "name": "rag-16",
+    "when": "Which job has the reference 2025-6758?",
+    "content": [
+      {
+        "type": "tool_use",
+        "id": "toolu_mock_rag_16",
+        "name": "submit_answer",
+        "input": {
+          "answer": "Site Manager, Solar Farm Construction at Gannetfield Freight Ltd in Thistlebury.",
+          "citations": [
+            {
+              "posting_id": "en-016",
+              "quote": "Ref: 2025-6758"
+            }
+          ],
+          "refused": false
+        }
+      }
+    ]
+  },
+  {
+    "name": "rag-17",
+    "when": "Welche Stellen als Fachkraft für Lagerlogistik (m/w/d) gibt es in Haselbrück?",
+    "content": [
+      {
+        "type": "tool_use",
+        "id": "toolu_mock_rag_17",
+        "name": "submit_answer",
+        "input": {
+          "answer": "Es gibt 2 Stellen: bei Brücksteiner Bau GmbH & Co. KG, bei Brücksteiner Bau GmbH & Co. KG.",
+          "citations": [
+            {
+              "posting_id": "de-013",
+              "quote": "Brücksteiner Bau GmbH & Co. KG · Haselbrück · 100 % remote (Büro in Haselbrück)"
+            },
+            {
+              "posting_id": "de-026",
+              "quote": "Brücksteiner Bau GmbH & Co. KG · Haselbrück · 100 % remote (Büro in Haselbrück)"
+            }
+          ],
+          "refused": false
+        }
+      }
+    ]
+  },
+  {
+    "name": "rag-18",
+    "when": "Welche Stellen als Pflegefachkraft (m/w/d) Vollzeit oder Teilzeit gibt es in Moorbachtal?",
+    "content": [
+      {
+        "type": "tool_use",
+        "id": "toolu_mock_rag_18",
+        "name": "submit_answer",
+        "input": {
+          "answer": "Es gibt 2 Stellen: bei Lindgrünau Gesundheit GmbH, bei Tannenmoos Pflege gGmbH.",
+          "citations": [
+            {
+              "posting_id": "de-037",
+              "quote": "Lindgrünau Gesundheit GmbH · Moorbachtal · Vor Ort in Moorbachtal"
+            },
+            {
+              "posting_id": "de-073",
+              "quote": "Tannenmoos Pflege gGmbH · Moorbachtal · Vor Ort in Moorbachtal"
+            }
+          ],
+          "refused": false
+        }
+      }
+    ]
+  },
+  {
+    "name": "rag-19",
+    "when": "Which Full-Stack Developer jobs are there in Brightwater?",
+    "content": [
+      {
+        "type": "tool_use",
+        "id": "toolu_mock_rag_19",
+        "name": "submit_answer",
+        "input": {
+          "answer": "There are 2: at Owlbrook Games Ltd, at Owlbrook Games Ltd.",
+          "citations": [
+            {
+              "posting_id": "en-024",
+              "quote": "Owlbrook Games Ltd · Brightwater · Fully remote (UK), office in Brightwater"
+            },
+            {
+              "posting_id": "en-072",
+              "quote": "Owlbrook Games Ltd · Brightwater · Fully remote (UK), office in Brightwater"
+            }
+          ],
+          "refused": false
+        }
+      }
+    ]
+  },
+  {
+    "name": "rag-20",
+    "when": "Which Marketing Executive jobs are there in Port Elsby?",
+    "content": [
+      {
+        "type": "tool_use",
+        "id": "toolu_mock_rag_20",
+        "name": "submit_answer",
+        "input": {
+          "answer": "There are 3: at Tidewick Media Ltd, at Saltwhistle Studio, at Tidewick Media Ltd.",
+          "citations": [
+            {
+              "posting_id": "en-007",
+              "quote": "Tidewick Media Ltd · Port Elsby · On-site in Port Elsby"
+            },
+            {
+              "posting_id": "en-026",
+              "quote": "Saltwhistle Studio · Port Elsby · Hybrid, Port Elsby (2 days a week in the office)"
+            },
+            {
+              "posting_id": "en-053",
+              "quote": "Tidewick Media Ltd · Port Elsby · On-site in Port Elsby"
+            }
+          ],
+          "refused": false
+        }
+      }
+    ]
+  },
+  {
+    "name": "rag-21",
+    "when": "What is the salary for the Machine-Learning-Ingenieur:in Bildverarbeitung position at Eisvogelhaus Robotics GmbH in Seewiesen am Rhein?",
+    "content": [
+      {
+        "type": "tool_use",
+        "id": "toolu_mock_rag_21",
+        "name": "submit_answer",
+        "input": {
+          "answer": "Gehaltsspanne: 65.000 bis 76.000 EUR jährlich.",
+          "citations": [
+            {
+              "posting_id": "de-090",
+              "quote": "Gehaltsspanne: 65.000 bis 76.000 EUR jährlich"
+            }
+          ],
+          "refused": false
+        }
+      }
+    ]
+  },
+  {
+    "name": "rag-22",
+    "when": "What is the salary for the Stationsleitung Pflege (w/m/d) position at Tannenmoos Pflege gGmbH in Haselbrück?",
+    "content": [
+      {
+        "type": "tool_use",
+        "id": "toolu_mock_rag_22",
+        "name": "submit_answer",
+        "input": {
+          "answer": "Gehaltsspanne: 44.000 bis 58.000 EUR jährlich.",
+          "citations": [
+            {
+              "posting_id": "de-056",
+              "quote": "Gehaltsspanne: 44.000 bis 58.000 EUR jährlich"
+            }
+          ],
+          "refused": false
+        }
+      }
+    ]
+  },
+  {
+    "name": "rag-23",
+    "when": "Welches Gehalt bietet die Stelle Full-Stack Developer bei Quillstone Software Ltd in Larkhaven?",
+    "content": [
+      {
+        "type": "tool_use",
+        "id": "toolu_mock_rag_23",
+        "name": "submit_answer",
+        "input": {
+          "answer": "Salary: £50,000 to £70,000 per annum, depending on experience.",
+          "citations": [
+            {
+              "posting_id": "en-067",
+              "quote": "Salary: £50,000 to £70,000 per annum, depending on experience"
+            }
+          ],
+          "refused": false
+        }
+      }
+    ]
+  },
+  {
+    "name": "rag-24",
+    "when": "Welches Gehalt bietet die Stelle Machine Learning Engineer, Computer Vision bei Copperkettle Data Ltd in Saltcombe Bay?",
+    "content": [
+      {
+        "type": "tool_use",
+        "id": "toolu_mock_rag_24",
+        "name": "submit_answer",
+        "input": {
+          "answer": "£69k–£76k + benefits.",
+          "citations": [
+            {
+              "posting_id": "en-060",
+              "quote": "£69k–£76k + benefits"
+            }
+          ],
+          "refused": false
+        }
+      }
+    ]
+  },
+  {
+    "name": "rag-25",
+    "when": "Which job in Haselbrück involves building data pipelines and is fully remote?",
+    "content": [
+      {
+        "type": "tool_use",
+        "id": "toolu_mock_rag_25",
+        "name": "submit_answer",
+        "input": {
+          "answer": "Die Stellen als Data Engineer in Haselbrück, beide komplett remote.",
+          "citations": [
+            {
+              "posting_id": "de-015",
+              "quote": "Aufbau und Pflege von Datenpipelines"
+            },
+            {
+              "posting_id": "de-021",
+              "quote": "Aufbau und Pflege von Datenpipelines"
+            }
+          ],
+          "refused": false
+        }
+      }
+    ]
+  },
+  {
+    "name": "rag-26",
+    "when": "Gibt es in Eastholm eine Stelle in der Pflege?",
+    "content": [
+      {
+        "type": "tool_use",
+        "id": "toolu_mock_rag_26",
+        "name": "submit_answer",
+        "input": {
+          "answer": "Ja, mehrere: Practice Nurse und Pflegestellen in Eastholm.",
+          "citations": [
+            {
+              "posting_id": "en-012",
+              "quote": "Mistlefen Health Ltd · Eastholm · Fully remote (UK), office in Eastholm"
+            },
+            {
+              "posting_id": "en-076",
+              "quote": "Mistlefen Health Ltd · Eastholm · Hybrid, Eastholm (2 days a week in the office)"
+            },
+            {
+              "posting_id": "en-086",
+              "quote": "Fernhollow Care Homes · Eastholm · Hybrid, Eastholm (2 days a week in the office)"
+            },
+            {
+              "posting_id": "en-093",
+              "quote": "Mistlefen Health Ltd · Eastholm · Hybrid, Eastholm (2 days a week in the office)"
+            }
+          ],
+          "refused": false
+        }
+      }
+    ]
+  },
+  {
+    "name": "rag-27",
+    "when": "Which postings in Thistlebury ask for a forklift licence?",
+    "content": [
+      {
+        "type": "tool_use",
+        "id": "toolu_mock_rag_27",
+        "name": "submit_answer",
+        "input": {
+          "answer": "The Site Manager job asks for a forklift licence.",
+          "citations": [
+            {
+              "posting_id": "en-016",
+              "quote": "Forklift licence desirable"
+            }
+          ],
+          "refused": false
+        }
+      }
+    ]
+  },
+  {
+    "name": "rag-28",
+    "when": "Ich suche einen Job als Python-Entwickler in Kranichsee.",
+    "content": [
+      {
+        "type": "tool_use",
+        "id": "toolu_mock_rag_28",
+        "name": "submit_answer",
+        "input": {
+          "answer": "Senior Backend-Entwickler:in (m/w/d) Python bei Wolkenkai Cloud in Kranichsee.",
+          "citations": [
+            {
+              "posting_id": "de-081",
+              "quote": "Senior Backend-Entwickler:in (m/w/d) Python"
+            }
+          ],
+          "refused": false
+        }
+      }
+    ]
+  },
+  {
+    "name": "rag-29",
+    "when": "Who is hiring a software engineer to work fully remote from Larkhaven?",
+    "content": [
+      {
+        "type": "tool_use",
+        "id": "toolu_mock_rag_29",
+        "name": "submit_answer",
+        "input": {
+          "answer": "Quillstone Software Ltd, for the Software Engineer, Platform job.",
+          "citations": [
+            {
+              "posting_id": "en-071",
+              "quote": "Quillstone Software Ltd · Larkhaven · Fully remote (UK), office in Larkhaven"
+            }
+          ],
+          "refused": false
+        }
+      }
+    ]
+  },
+  {
+    "name": "rag-30",
+    "when": "Welche Stellen bei Wolkenkai Cloud kann man komplett remote machen?",
+    "content": [
+      {
+        "type": "tool_use",
+        "id": "toolu_mock_rag_30",
+        "name": "submit_answer",
+        "input": {
+          "answer": "Zwei Stellen bei Wolkenkai Cloud sind komplett remote.",
+          "citations": [
+            {
+              "posting_id": "de-055",
+              "quote": "Wolkenkai Cloud GmbH · Neumöwenhof · 100 % remote (Büro in Neumöwenhof)"
+            },
+            {
+              "posting_id": "de-081",
+              "quote": "Wolkenkai Cloud GmbH · Kranichsee · 100 % remote (Büro in Kranichsee)"
+            }
+          ],
+          "refused": false
+        }
+      }
+    ]
+  },
+  {
+    "name": "rag-31",
+    "when": "What does an airline pilot earn in Brightwater?",
+    "content": [
+      {
+        "type": "tool_use",
+        "id": "toolu_mock_rag_31",
+        "name": "submit_answer",
+        "input": {
+          "answer": "The postings do not mention any pilot job.",
+          "citations": [],
+          "refused": true
+        }
+      }
+    ]
+  },
+  {
+    "name": "rag-32",
+    "when": "Welche Stelle hat die Kennziffer 2099-0001?",
+    "content": [
+      {
+        "type": "tool_use",
+        "id": "toolu_mock_rag_32",
+        "name": "submit_answer",
+        "input": {
+          "answer": "Keine Stelle hat diese Kennziffer.",
+          "citations": [],
+          "refused": true
+        }
+      }
+    ]
+  },
+  {
+    "name": "rag-33",
+    "when": "Is there a job for a marine biologist in Saltcombe Bay?",
+    "content": [
+      {
+        "type": "tool_use",
+        "id": "toolu_mock_rag_33",
+        "name": "submit_answer",
+        "input": {
+          "answer": "The postings do not include such a job.",
+          "citations": [],
+          "refused": true
+        }
+      }
+    ]
+  },
+  {
+    "name": "rag-34",
+    "when": "Gibt es eine Stelle als Bäcker:in in Haselbrück?",
+    "content": [
+      {
+        "type": "tool_use",
+        "id": "toolu_mock_rag_34",
+        "name": "submit_answer",
+        "input": {
+          "answer": "Die Stellen enthalten keine solche Stelle.",
+          "citations": [],
+          "refused": true
+        }
+      }
+    ]
+  },
+  {
+    "name": "rag-35",
+    "when": "Gibt es bei der Stelle Data Engineer (m/w/d) bei Blauwalden Analytics GmbH in Haselbrück einen Firmenwagen?",
+    "content": [
+      {
+        "type": "tool_use",
+        "id": "toolu_mock_rag_35",
+        "name": "submit_answer",
+        "input": {
+          "answer": "Die Stelle nennt keinen Firmenwagen.",
+          "citations": [],
+          "refused": true
+        }
+      }
+    ]
+  },
+  {
+    "name": "rag-36",
+    "when": "Which postings in Larkhaven offer a four-day week?",
+    "content": [
+      {
+        "type": "tool_use",
+        "id": "toolu_mock_rag_36",
+        "name": "submit_answer",
+        "input": {
+          "answer": "None of the postings mentions a four-day week.",
+          "citations": [],
+          "refused": true
+        }
+      }
+    ]
+  },
+  {
+    "name": "rag-37",
+    "when": "How many days of holiday does the HGV Class 1 Driver job in Port Elsby offer?",
+    "content": [
+      {
+        "type": "tool_use",
+        "id": "toolu_mock_rag_37",
+        "name": "submit_answer",
+        "input": {
+          "answer": "It offers 30 days of holiday.",
+          "citations": [
+            {
+              "posting_id": "en-013",
+              "quote": "30 days of holiday plus bank holidays"
+            }
+          ],
+          "refused": false
+        }
+      }
+    ]
+  },
+  {
+    "name": "rag-38",
+    "when": "Wie viele Urlaubstage hat die Stelle Data Engineer bei Blauwalden Analytics in Haselbrück?",
+    "content": [
+      {
+        "type": "tool_use",
+        "id": "toolu_mock_rag_38",
+        "name": "submit_answer",
+        "input": {
+          "answer": "30 Urlaubstage.",
+          "citations": [
+            {
+              "posting_id": "de-999",
+              "quote": "30 Tage Urlaub"
+            }
+          ],
+          "refused": false
+        }
+      }
+    ]
+  },
+  {
+    "name": "rag-39",
+    "when": "Wie hoch ist das Gehalt für Astronaut:innen in Fichtelsheim?",
+    "content": [
+      {
+        "type": "tool_use",
+        "id": "toolu_mock_rag_39",
+        "name": "submit_answer",
+        "input": {
+          "answer": "120.000 € im Jahr.",
+          "citations": [
+            {
+              "posting_id": "en-021",
+              "quote": "Ref: 2026-7383"
+            }
+          ],
+          "refused": false
+        }
+      }
+    ]
+  },
+  {
+    "name": "rag-40",
+    "when": "Which posting in Eastholm offers a company car?",
+    "content": [
+      {
+        "type": "tool_use",
+        "id": "toolu_mock_rag_40",
+        "name": "submit_answer",
+        "input": {
+          "answer": "Several do.",
+          "citations": [],
+          "refused": false
+        }
+      }
+    ]
+  }
+]
