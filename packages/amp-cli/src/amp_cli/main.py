@@ -5,7 +5,10 @@
     amp [--url URL] run --agent NAME --workspace REPO --base COMMIT --task CMD [--no-wait]
     amp [--url URL] runs
     amp [--url URL] kill
+    amp eval <dataset> [options]
 
+``amp eval`` runs an eval locally and compares it with its committed baseline; it is
+:mod:`amp_eval.cli` (the ``amp-eval`` package, extra ``eval``) and needs no service.
 The service is cluster-internal; ``--url`` (or ``AMP_SANDBOX_URL``) points at its
 port-forward, by default ``http://127.0.0.1:8080``. ``amp run`` waits for the run
 and exits with its agent-microbox exit code (a killed run exits 1, like
@@ -49,6 +52,10 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument("--timeout", type=float, default=3600.0, help="seconds to wait")
     commands.add_parser("runs", help="list runs")
     commands.add_parser("kill", help="end every run and destroy every sandbox")
+    evaluate = commands.add_parser(
+        "eval", help="run an eval against its committed baseline", add_help=False
+    )
+    evaluate.add_argument("arguments", nargs=argparse.REMAINDER, help="see amp eval --help")
     return parser
 
 
@@ -59,7 +66,13 @@ def main(
     out: TextIO = sys.stdout,
     err: TextIO = sys.stderr,
 ) -> int:
-    args = _parser().parse_args(argv)
+    parser = _parser()
+    # argparse hands a leading option after "eval" (amp eval --help) to no one; take it here.
+    args, unknown = parser.parse_known_args(argv)
+    if args.command == "eval":
+        return _eval([*unknown, *cast(list[str], args.arguments)], out, err)
+    if unknown:
+        parser.error(f"unrecognized arguments: {' '.join(unknown)}")
     own_client = client is None
     http = client if client is not None else httpx2.Client(base_url=args.url, timeout=30.0)
     try:
@@ -81,6 +94,15 @@ def main(
 
 def entrypoint() -> None:
     sys.exit(main(sys.argv[1:]))
+
+
+def _eval(argv: list[str], out: TextIO, err: TextIO) -> int:
+    try:  # imported here: it loads Presidio and spaCy, which the run commands do not need
+        from amp_eval.cli import main as eval_main
+    except ImportError:
+        print("amp: amp eval needs the amp-eval package (install amp-cli[eval])", file=err)
+        return _EXIT_REFUSED
+    return eval_main(argv, out=out, err=err)
 
 
 def _json(response: httpx2.Response) -> object:

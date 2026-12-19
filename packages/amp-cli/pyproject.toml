@@ -6,8 +6,15 @@ license = "Apache-2.0"
 requires-python = ">=3.13"
 dependencies = ["httpx2>=2.18,<3"]
 
+[project.optional-dependencies]
+# `amp eval` runs the PII detector and its spaCy models; the run commands do not need them.
+eval = ["amp-eval"]
+
 [project.scripts]
 amp = "amp_cli.main:entrypoint"
+
+[tool.uv.sources]
+amp-eval = { workspace = true }
 
 [build-system]
 requires = ["uv_build>=0.11.0,<0.15"]
