@@ -1,6 +1,7 @@
 """Run a case through a hop chain and directly against its upstream, and compare."""
 
 import json
+import ssl
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from difflib import unified_diff
@@ -31,10 +32,16 @@ Normalize = Callable[[Exchange], dict[str, Any]]
 
 
 def send(
-    base_url: str, headers: Mapping[str, str], endpoint: str, body: dict[str, Any]
+    base_url: str,
+    headers: Mapping[str, str],
+    endpoint: str,
+    body: dict[str, Any],
+    verify: ssl.SSLContext | bool = True,
 ) -> Exchange:
     """POST ``body`` to ``endpoint`` and decode the answer; a stream must be well-formed."""
-    with httpx.Client(base_url=base_url, headers=dict(headers), timeout=TIMEOUT_SECONDS) as http:
+    with httpx.Client(
+        base_url=base_url, headers=dict(headers), timeout=TIMEOUT_SECONDS, verify=verify
+    ) as http:
         response = http.post(endpoint, json=body)
     content_type = response.headers.get("content-type", "")
     if response.status_code == 200 and body.get("stream"):
@@ -100,12 +107,17 @@ def normalize_exchange(exchange: Exchange) -> dict[str, Any]:
     }
 
 
-def run_case(base_url: str, headers: Mapping[str, str], case: Case) -> list[Exchange]:
+def run_case(
+    base_url: str,
+    headers: Mapping[str, str],
+    case: Case,
+    verify: ssl.SSLContext | bool = True,
+) -> list[Exchange]:
     """Every turn of ``case`` against one base URL."""
     turns: list[Exchange] = []
     body = case.body
     while True:
-        exchange = send(base_url, headers, case.endpoint, body)
+        exchange = send(base_url, headers, case.endpoint, body, verify)
         turns.append(exchange)
         if case.follow_up is None or len(turns) > 1 or exchange.status != 200:
             return turns
@@ -137,7 +149,12 @@ def check_case(chain: HopChain, case: Case, normalize: Normalize = normalize_exc
     """Fail unless ``case`` gives the same normalized result through ``chain`` and directly."""
     direct = run_case(chain.upstream_url, chain.upstream_headers, case)
     check_expectations(case, direct[-1])
-    through = run_case(chain.entry_url, chain.entry_headers, case)
+    verify = (
+        ssl.create_default_context(cafile=str(chain.entry_ca))
+        if chain.entry_ca is not None
+        else True
+    )
+    through = run_case(chain.entry_url, chain.entry_headers, case, verify)
     check_expectations(case, through[-1])
     expected = [normalize(turn) for turn in direct]
     actual = [normalize(turn) for turn in through]

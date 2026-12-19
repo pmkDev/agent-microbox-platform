@@ -3,6 +3,7 @@
 from collections.abc import Generator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 from amp_mock_model import create_app, serve
@@ -23,6 +24,8 @@ class HopChain:
     ``entry_url`` is where requests enter the chain (the upstream itself for zero hops).
     ``upstream_url`` is the upstream reached directly, for the comparison. Each side has
     its own headers, because hops may expect different credentials than the upstream.
+    ``entry_ca`` is a PEM CA file to verify an https entry against instead of the system's
+    CAs, for a hop that serves TLS with a test certificate (the forwarder).
     """
 
     entry_url: str
@@ -30,6 +33,7 @@ class HopChain:
     entry_headers: Mapping[str, str] = field(default_factory=default_headers)
     upstream_headers: Mapping[str, str] = field(default_factory=default_headers)
     name: str = ""
+    entry_ca: Path | None = None
 
 
 @contextmanager

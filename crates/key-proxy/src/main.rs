@@ -6,8 +6,6 @@
 //! unchanged. See the crate's README for configuration, log lines and exit codes.
 
 mod config;
-mod credential;
-mod log;
 mod proxy;
 mod usage;
 
@@ -15,6 +13,8 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 
+use amp_hop::credential::CredentialFile;
+use amp_hop::log;
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
@@ -22,7 +22,6 @@ use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
 
 use crate::config::Config;
-use crate::credential::CredentialFile;
 use crate::proxy::Proxy;
 
 /// Stopped by SIGTERM or SIGINT.
@@ -67,7 +66,7 @@ fn fail(code: u8, event: &str, reason: &str) -> ExitCode {
 }
 
 async fn serve(config: Config, credential: CredentialFile) -> ExitCode {
-    let client = match proxy::upstream_client() {
+    let client = match amp_hop::messages::client() {
         Ok(client) => client,
         Err(error) => return fail(EXIT_START_FAILED, "start_failed", &error.to_string()),
     };

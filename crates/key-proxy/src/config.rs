@@ -4,6 +4,7 @@ use std::fmt;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
+pub use amp_hop::credential::CredentialHeader;
 use hyper::Uri;
 use serde::Deserialize;
 
@@ -33,17 +34,6 @@ pub struct Credential {
     /// Mounted file holding the credential; re-read when it changes.
     pub file: PathBuf,
     pub header: CredentialHeader,
-}
-
-/// How the credential is sent to the upstream.
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
-pub enum CredentialHeader {
-    /// `x-api-key: <credential>`, for an API key.
-    #[serde(rename = "x-api-key")]
-    ApiKey,
-    /// `authorization: Bearer <credential>`, for a short-lived federated token.
-    #[serde(rename = "authorization")]
-    Bearer,
 }
 
 #[derive(Deserialize)]

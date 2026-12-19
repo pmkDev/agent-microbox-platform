@@ -45,7 +45,7 @@ impl Usage {
     pub fn for_response(path: &str, status: u16, content_type: &str) -> Self {
         if status != 200 {
             Self::None
-        } else if path == crate::proxy::COUNT_TOKENS {
+        } else if path == amp_hop::messages::COUNT_TOKENS {
             Self::CountTokens(Vec::new())
         } else if content_type.starts_with("text/event-stream") {
             Self::Sse(SseUsage::default())
