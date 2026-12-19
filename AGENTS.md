@@ -33,6 +33,7 @@ uv run --locked ruff format --check           # format check (ruff format to fix
 uv run --locked pyright                       # types (strict)
 uv run --locked pytest                        # T1 tests
 uv run --locked amp eval pii                  # PII eval against its committed baseline
+uv run --locked amp eval rag                  # RAG eval against its committed baseline
 
 # Rust
 cargo fmt --all --check                       # format check (cargo fmt to fix)

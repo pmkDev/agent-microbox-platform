@@ -14,7 +14,13 @@ from starlette.responses import JSONResponse, Response, StreamingResponse
 from starlette.routing import Route
 
 from amp_mock_model._json import as_list, as_object
-from amp_mock_model.fixtures import Fixture, ScriptedError, default_fixtures, fingerprint
+from amp_mock_model.fixtures import (
+    Fixture,
+    ScriptedError,
+    default_fixtures,
+    fingerprint,
+    match_pseudonymized,
+)
 from amp_mock_model.tokens import count_input_tokens, count_output_tokens
 
 DEFAULT_TEXT = "This is the mock model's default reply."
@@ -196,9 +202,8 @@ def create_app(
     ``authentication_error``. A streamed reply cuts text with ``split_text`` (by default
     one delta per word) and tool-call JSON with ``split_json`` (ten characters each).
     """
-    script = {
-        fingerprint(f.when): f for f in (default_fixtures() if fixtures is None else fixtures)
-    }
+    scripted = list(default_fixtures() if fixtures is None else fixtures)
+    script = {fingerprint(f.when): f for f in scripted}
 
     async def parse(request: Request, request_id: str) -> dict[str, Any] | Response:
         if api_key is not None:
@@ -225,7 +230,8 @@ def create_app(
         problem = _validate(body, needs_max_tokens=True)
         if problem is not None:
             return _invalid(problem, request_id)
-        fixture = script.get(fingerprint(_last_user_content(body)))
+        last = _last_user_content(body)
+        fixture = script.get(fingerprint(last)) or match_pseudonymized(last, scripted)
         if fixture is not None and fixture.error is not None:
             return _error(fixture.error, request_id)
         if fixture is not None and fixture.content is not None:

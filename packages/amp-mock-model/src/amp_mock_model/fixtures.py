@@ -4,10 +4,17 @@ A fixture names the content of a last user message (``when``) and either the con
 blocks of the reply or a scripted error. A request selects the fixture whose ``when`` has
 the same fingerprint as the request's last user message. The fingerprint ignores the
 difference between a string and a list of text blocks, and ``cache_control`` markers.
+
+A last user message that is plain text with pseudonyms in it (``[[PERSON_k7m2qx]]``, as
+the PII service writes them) also selects the text fixture it equals once every
+pseudonym stands for some words (:func:`match_pseudonymized`). Which words the PII
+service replaces depends on its detector and the session; the mock's reply does not.
 """
 
 import hashlib
 import json
+import re
+from collections.abc import Iterable
 from dataclasses import dataclass
 from importlib import resources
 from typing import Any
@@ -93,7 +100,44 @@ def fixtures_from_json(entries: list[Any]) -> list[Fixture]:
     return fixtures
 
 
+#: The packaged script: the conformance replies, then the RAG eval's replies (written by
+#: ``amp eval rag --write-mock-fixtures`` from the eval dataset in ``amp-eval``).
+SCRIPT_FILES = ("fixtures.json", "rag-fixtures.json")
+
+
 def default_fixtures() -> list[Fixture]:
     """The packaged script. Every reply in it is invented."""
-    text = resources.files("amp_mock_model").joinpath("fixtures.json").read_text()
-    return fixtures_from_json(json.loads(text))
+    package = resources.files("amp_mock_model")
+    fixtures: list[Fixture] = []
+    for name in SCRIPT_FILES:
+        fixtures.extend(fixtures_from_json(json.loads(package.joinpath(name).read_text())))
+    return fixtures
+
+
+#: A pseudonym as the PII service writes it: ``[[<ENTITY_TYPE>_<6 character tag>]]``.
+PSEUDONYM = re.compile(r"\[\[[A-Z][A-Z_]{0,31}_[23456789abcdefghjkmnpqrstuvwxyz]{6}\]\]")
+
+
+def _plain_text(content: Any) -> str | None:
+    if isinstance(content, str):
+        return content
+    blocks = _canonical_content(content)
+    if len(blocks) == 1 and isinstance(blocks[0], dict):
+        block: dict[str, Any] = blocks[0]  # pyright: ignore[reportUnknownVariableType]
+        if block.get("type") == "text" and isinstance(block.get("text"), str):
+            return block["text"]
+    return None
+
+
+def match_pseudonymized(content: Any, fixtures: Iterable[Fixture]) -> Fixture | None:
+    """The first text fixture that ``content`` equals with each pseudonym read as words."""
+    text = _plain_text(content)
+    if text is None or PSEUDONYM.search(text) is None:
+        return None
+    literal = [re.escape(part) for part in PSEUDONYM.split(text)]
+    pattern = re.compile(r"\S.*?".join(literal), re.DOTALL)
+    for fixture in fixtures:
+        when = _plain_text(fixture.when)
+        if when is not None and pattern.fullmatch(when) is not None:
+            return fixture
+    return None

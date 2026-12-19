@@ -9,7 +9,7 @@ import json
 from typing import Any
 
 import httpx
-from amp_mock_model import create_app, serve
+from amp_mock_model import DEFAULT_TEXT, Fixture, create_app, serve
 
 HEADERS = {"anthropic-version": "2023-06-01"}
 MODEL = "claude-haiku-5-5"
@@ -58,3 +58,33 @@ def test_split_functions_choose_the_streamed_deltas() -> None:
         {"type": "input_json_delta", "partial_json": '{"n'},
         {"type": "input_json_delta", "partial_json": 'ote": "ab"}'},
     ]
+
+
+def test_a_pseudonymized_question_gets_the_reply_scripted_for_the_clear_one() -> None:
+    # The PII service may replace any word it saw as PII in the session (a town, say)
+    # with a pseudonym. The mock reads each pseudonym as "some words" and matches the
+    # fixture of the clear text, so its replies do not depend on what was detected.
+    fixture = Fixture(
+        when="What does a pilot earn in Brightwater?",
+        content=[{"type": "text", "text": "The postings do not say."}],
+    )
+    with serve(create_app([fixture])) as url:
+        replaced = httpx.post(
+            f"{url}/v1/messages",
+            headers=HEADERS,
+            json=ask("What does a pilot earn in [[PERSON_k7m2qx]]?"),
+        )
+        two = httpx.post(
+            f"{url}/v1/messages",
+            headers=HEADERS,
+            json=ask("What does a [[PERSON_k7m2qx]] earn in [[LOCATION_abcdef]]?"),
+        )
+        other = httpx.post(
+            f"{url}/v1/messages",
+            headers=HEADERS,
+            json=ask("What does a pilot eat in [[X_k7m2qx]]?"),
+        )
+
+    assert replaced.json()["content"] == fixture.content
+    assert two.json()["content"] == fixture.content
+    assert other.json()["content"] == [{"type": "text", "text": DEFAULT_TEXT}]

@@ -1,0 +1,36 @@
+[project]
+name = "amp-rag-agent"
+version = "0.1.0"
+description = "The RAG agent: answers questions about the corpus with citations, through the PII service."
+license = "Apache-2.0"
+requires-python = ">=3.13"
+dependencies = [
+    "amp-common",
+    "amp-corpus",
+    "anthropic==2.21.0",
+    "httpx2>=2.18,<3",
+    "langfuse==5.3.0",
+    "opentelemetry-sdk>=1.45,<2",
+    "pg8000>=1.31.8,<2",
+    "starlette>=1.10,<2",
+    "uvicorn>=0.57,<1",
+]
+
+[project.scripts]
+amp-rag-agent = "amp_rag_agent.server:main"
+
+[tool.uv.sources]
+amp-common = { workspace = true }
+amp-corpus = { workspace = true }
+amp-mock-model = { workspace = true }
+amp-pii-service = { workspace = true }
+
+[build-system]
+requires = ["uv_build>=0.11.0,<0.15"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "amp-mock-model",
+    "amp-pii-service",
+]
