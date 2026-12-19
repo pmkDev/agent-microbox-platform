@@ -9,6 +9,8 @@ amp eval pii --write-baseline         # measure and write a new baseline, then c
 amp eval rag                          # compare with baselines/rag.json; exit 1 below it
 amp eval rag --write-baseline         # measure and write a new baseline, then commit it
 amp eval rag --write-mock-fixtures    # after a dataset change: the mock model's script
+amp eval rag --real --upstream URL --report-dir DIR   # the real-model eval (T3, in CI)
+amp-wif-token --credential-file FILE  # CI: keep the key proxy's federated token current
 ```
 
 It is a package of its own, not part of `amp-cli`, because it pulls in the PII service with Presidio and spaCy, which the run commands (`amp run`, `amp runs`, `amp kill`) do not need.
@@ -75,3 +77,11 @@ The baseline (`src/amp_eval/baselines/rag.json`) holds the four metrics, `k`, a 
 | refusal accuracy | 1.00 |
 
 The misses are the paraphrased questions: an English question about remote data pipeline jobs in Haselbrück finds one of its two German postings only at rank 5, and a German question for care jobs ("Pflege") in Eastholm finds one of four English postings, at rank 5, through the town alone.
+
+## `rag --real`
+
+The real-model eval (T3), run by `.github/workflows/evals.yml`: the RAG agent on Claude Haiku 5.5 and an LLM judge on Claude Sonnet 5.5 (groundedness and answer quality, structured output, a strict rubric), both through the PII service to `--upstream` (the key proxy in CI), under a hard cost ceiling (`--ceiling-usd`, default 1) checked from usage before every call. It compares with `src/amp_eval/baselines/rag-real.json`, separate from the mock baseline, with a tolerance per metric, writes a report directory, and records a complete run as a Langfuse dataset run when Langfuse keys are set. Exit codes: 0 pass, 1 below or off the baseline, 2 cannot run, 3 stopped at the cost ceiling.
+
+`amp-wif-token` is the token refresher: it exchanges the job's GitHub OIDC token for a short-lived Anthropic token by Workload Identity Federation and keeps the key proxy's credential file current, never printing the token.
+
+What runs where, the judge, the ceiling and the owner's one-time setup: [docs/evals.md](../../docs/evals.md). The T1 tests run all of it on the mock model with a fake clock and pricing table.

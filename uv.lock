@@ -89,6 +89,9 @@ dependencies = [
     { name = "amp-mock-model" },
     { name = "amp-pii-service" },
     { name = "amp-rag-agent" },
+    { name = "anthropic" },
+    { name = "httpx2" },
+    { name = "langfuse" },
 ]
 
 [package.metadata]
@@ -98,6 +101,9 @@ requires-dist = [
     { name = "amp-mock-model", editable = "packages/amp-mock-model" },
     { name = "amp-pii-service", editable = "packages/amp-pii-service" },
     { name = "amp-rag-agent", editable = "packages/amp-rag-agent" },
+    { name = "anthropic", specifier = "==2.21.0" },
+    { name = "httpx2", specifier = ">=2.18,<3" },
+    { name = "langfuse", specifier = "==5.3.0" },
 ]
 
 [[package]]
