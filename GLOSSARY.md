@@ -1,0 +1,16 @@
+# Glossary
+
+Terms from agent-microbox (box, runtime, agent, profile, project policy, placeholder, denial, event, base commit, workspace) keep the meaning they have in [agent-microbox's GLOSSARY.md](https://github.com/pmkDev/agent-microbox/blob/main/GLOSSARY.md).
+
+| Term | Meaning | Avoid |
+|---|---|---|
+| **AMP** | Agent Microbox Platform, this repository and the platform it sets up. | |
+| **Run** | One task executed by one agent in one sandbox, started through the sandbox service. Identified by a run id. | job (except the Kubernetes object) |
+| **Sandbox backend** | An implementation of the `SandboxBackend` interface (start, exec, collect, destroy): microVM through agent-microbox, or container through the Cloudflare Sandbox SDK. | |
+| **Full mode** | AMP with microVM boxes on a KVM host (k3s in WSL2). | |
+| **Lite mode** | AMP with containers on Cloudflare. Isolates less than full mode, and says so. | demo mode |
+| **Forwarder** | Container next to microbox in a run's pod. The box reaches it on loopback; it attaches the run id and the pod's identity and passes model calls to the PII service. | sidecar proxy (ambiguous) |
+| **PII service** | Pseudonymizes model requests and re-identifies responses. Holds the pseudonym mapping, which never leaves it. | PII gateway |
+| **Key proxy** | The only component that holds real model API keys. Injects them and reaches only the model API. | gateway |
+| **Agent definition** | Reviewed file in this repo naming an agent's image, profiles and secret source. Read from deployed config, never from request input. | |
+| **Evidence** | Proof artefacts in the repo (recordings, screenshots, event files, eval reports) under `docs/evidence/`. | |
