@@ -6,6 +6,8 @@
                  [--write-baseline [--tolerance T]]
     amp eval rag [--dataset FILE] [--baseline FILE] [--models-dir DIR]
                  [--write-baseline [--tolerance T]] [--write-mock-fixtures]
+    amp eval rag --real --upstream URL [--ceiling-usd USD] [--report-dir DIR]
+                 [--dataset FILE] [--baseline FILE] [--models-dir DIR] [--write-baseline]
 
 ``pii`` runs the PII service's detector, as deployed, over the labelled corpus and prints
 recall and precision per entity type and language next to the baseline. It exits 0 when
@@ -21,14 +23,26 @@ the baseline also names the dataset it was measured on. ``--write-mock-fixtures`
 the dataset's replies into the mock model's packaged script, so the deployed mock answers
 the eval questions too.
 
+``rag --real`` is the real-model eval (:mod:`amp_eval.real`): the agent's and the judge's
+calls go through the PII service to ``--upstream`` (in CI the key proxy in front of
+Anthropic), under a hard cost ceiling (``--ceiling-usd``, default 1). It compares with
+the real-model baseline (``baselines/rag-real.json``) and exits 0 when every metric holds
+(or the baseline is not measured yet), 1 below it or on a baseline measured on something
+else, 2 when it cannot run, and 3 when it stopped at the cost ceiling. ``--report-dir``
+receives ``report.json``, ``report.txt``, ``summary.md`` and ``baseline-candidate.json``.
+A complete run is recorded as a Langfuse dataset run when Langfuse keys are set
+(:mod:`amp_eval.dataset_runs`).
+
 The spaCy models are not downloaded here: ``amp-pii-models install`` puts them into
 ``--models-dir`` (default ``AMP_SPACY_MODELS_DIR`` or the user's cache).
 """
 
 import argparse
 import hashlib
+import os
 import sys
-from collections.abc import Sequence
+from collections.abc import Callable, Mapping, Sequence
+from datetime import UTC, datetime
 from importlib import resources
 from pathlib import Path
 from typing import TextIO
@@ -38,11 +52,15 @@ from amp_pii_service.detection import Detector, PresidioDetector
 from amp_pii_service.models import default_models_dir, pinned_models
 from amp_rag_agent.agent import DEFAULT_K
 
-from amp_eval import rag
+from amp_eval import rag, real
+from amp_eval.cost import PRICING, CostMeter, Price
+from amp_eval.dataset_runs import dataset_runs_from_env
+from amp_eval.judge import JUDGE_MODEL
 from amp_eval.pii import Baseline, BaselineError, compare, evaluate, measured, report
 
 EXIT_BELOW_BASELINE = 1
 EXIT_CANNOT_RUN = 2
+EXIT_COST_CEILING = 3
 DEFAULT_TOLERANCE = 0.01
 
 
@@ -89,6 +107,21 @@ def _parser() -> argparse.ArgumentParser:
         action="store_true",
         help="write the dataset's replies into the mock model's packaged script",
     )
+    evaluate_rag.add_argument(
+        "--real", action="store_true", help="the real-model eval, judged by an LLM judge"
+    )
+    evaluate_rag.add_argument(
+        "--upstream", default=None, help="with --real: the Messages API behind the PII service"
+    )
+    evaluate_rag.add_argument(
+        "--ceiling-usd",
+        type=float,
+        default=real.DEFAULT_CEILING_USD,
+        help=f"with --real: hard cost ceiling per run (default {real.DEFAULT_CEILING_USD})",
+    )
+    evaluate_rag.add_argument(
+        "--report-dir", type=Path, default=None, help="with --real: where the report goes"
+    )
     return parser
 
 
@@ -98,8 +131,14 @@ def main(
     detector: Detector | None = None,
     out: TextIO = sys.stdout,
     err: TextIO = sys.stderr,
+    pricing: Mapping[str, Price] = PRICING,
+    clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+    dataset_runs: real.DatasetRuns | None = None,
 ) -> int:
     args = _parser().parse_args(argv)
+    if args.dataset == "rag" and args.real:
+        runs = dataset_runs if dataset_runs is not None else dataset_runs_from_env(os.environ, err)
+        return _rag_real(args, detector, out, err, pricing, clock, runs)
     if args.dataset == "rag":
         return _rag(args, detector, out, err)
     corpus_bytes = (
@@ -251,6 +290,103 @@ def _rag(args: argparse.Namespace, detector: Detector | None, out: TextIO, err: 
             print(f"FAIL: {failure}", file=out)
         return EXIT_BELOW_BASELINE
     print(f"\n\nPASS: every metric is within {baseline.tolerance} of the baseline", file=out)
+    return 0
+
+
+def _rag_real(
+    args: argparse.Namespace,
+    detector: Detector | None,
+    out: TextIO,
+    err: TextIO,
+    pricing: Mapping[str, Price],
+    clock: Callable[[], datetime],
+    dataset_runs: real.DatasetRuns,
+) -> int:
+    if not args.upstream:
+        print("amp eval: --real needs --upstream URL (the key proxy in CI)", file=err)
+        return EXIT_CANNOT_RUN
+    missing = [m for m in (real.AGENT_MODEL, JUDGE_MODEL) if m not in pricing]
+    if missing:
+        print(f"amp eval: no price for {', '.join(missing)}: its cost cannot be bounded", file=err)
+        return EXIT_CANNOT_RUN
+    dataset_path: Path = (
+        args.dataset_file if args.dataset_file is not None else rag.default_dataset()
+    )
+    dataset_bytes = dataset_path.read_bytes()
+    dataset = rag.load_dataset(dataset_path)
+    corpus_bytes = corpus_file().read_bytes()
+    baseline_path: Path = (
+        args.baseline if args.baseline is not None else real.default_real_baseline()
+    )
+    baseline: real.RealBaseline | None = None
+    if baseline_path.is_file():
+        try:
+            baseline = real.RealBaseline.from_json(baseline_path.read_text(encoding="utf-8"))
+        except real.RealBaselineError as problem:
+            print(f"amp eval: {baseline_path}: {problem}", file=err)
+            return EXIT_CANNOT_RUN
+    elif not args.write_baseline:
+        print(
+            f"amp eval: no baseline at {baseline_path}; measure one with --write-baseline",
+            file=err,
+        )
+        return EXIT_CANNOT_RUN
+    if detector is None:
+        detector = _detector(args.models_dir, err)
+        if detector is None:
+            return EXIT_CANNOT_RUN
+    k = baseline.k if baseline is not None else DEFAULT_K
+    meter = CostMeter(ceiling_usd=args.ceiling_usd, pricing=pricing)
+    result = real.evaluate_real(
+        dataset,
+        loads(corpus_bytes.decode("utf-8")),
+        detector,
+        upstream_url=args.upstream,
+        meter=meter,
+        clock=clock,
+        k=k,
+    )
+    measured_on = real.Measured(
+        corpus_sha256=hashlib.sha256(corpus_bytes).hexdigest(),
+        dataset_sha256=hashlib.sha256(dataset_bytes).hexdigest(),
+    )
+    complete = result.stopped is None
+    candidate = real.candidate_baseline(result, measured_on, baseline) if complete else None
+    comparison: real.Comparison | None = None
+    if baseline is not None and not args.write_baseline:
+        comparison = real.compare(result, baseline, measured_on)
+    elif not complete:
+        comparison = real.Comparison("cost_ceiling", (str(result.stopped),), ())
+    shown = candidate if args.write_baseline else baseline
+    document = real.report_document(result, shown, comparison)
+    if args.report_dir is not None:
+        real.write_report(args.report_dir, document, candidate)
+    print(real.report_text(document), file=out, end="")
+    if not complete:
+        print(f"\nSTOPPED at the cost ceiling: {result.stopped}", file=out)
+        return EXIT_COST_CEILING
+    dataset_runs.record(real.dataset_run(document))
+    if args.write_baseline and candidate is not None:
+        baseline_path.write_text(candidate.to_json(), encoding="utf-8")
+        print(f"\nwrote the baseline to {baseline_path}", file=out)
+        return 0
+    if comparison is None:  # pragma: no cover - a complete run with a baseline is compared
+        return EXIT_CANNOT_RUN
+    for improvement in comparison.improvements:
+        print(f"\nabove baseline: {improvement}", file=out, end="")
+    if comparison.verdict == "no_baseline":
+        print(
+            "\n\nPASS: the real-model baseline is not measured yet; commit the measured "
+            "baseline-candidate.json as baselines/rag-real.json to start comparing",
+            file=out,
+        )
+        return 0
+    if comparison.failures:
+        print(file=out)
+        for failure in comparison.failures:
+            print(f"FAIL: {failure}", file=out)
+        return EXIT_BELOW_BASELINE
+    print("\n\nPASS: every metric is within its tolerance of the baseline", file=out)
     return 0
 
 
