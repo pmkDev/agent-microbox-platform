@@ -27,7 +27,8 @@ select = ["E", "W", "F", "I", "B", "UP", "S", "N", "SIM", "PT", "RUF"]
 "**/tests/**" = ["S101"]
 
 [tool.pyright]
-include = ["packages"]
+# crates/ holds the Python tests that drive the Rust hops through the conformance suite.
+include = ["packages", "crates"]
 pythonVersion = "3.13"
 typeCheckingMode = "strict"
 venvPath = "."
@@ -35,4 +36,4 @@ venv = ".venv"
 
 [tool.pytest.ini_options]
 addopts = ["--strict-markers", "--import-mode=importlib"]
-testpaths = ["packages"]
+testpaths = ["packages", "crates"]
