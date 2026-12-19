@@ -14,7 +14,8 @@ pub struct Config {
     /// Address to listen on, e.g. `0.0.0.0:8080`.
     pub listen: SocketAddr,
     pub upstream: Upstream,
-    pub credential: Credential,
+    /// None for an upstream that needs no credential (Ollama): then nothing is injected.
+    pub credential: Option<Credential>,
 }
 
 /// Where model calls are forwarded to.
@@ -41,7 +42,7 @@ pub struct Credential {
 struct RawConfig {
     listen: SocketAddr,
     upstream: RawUpstream,
-    credential: RawCredential,
+    credential: Option<RawCredential>,
 }
 
 #[derive(Deserialize)]
@@ -90,10 +91,10 @@ impl Config {
                 base: upstream_base(&raw.upstream.url)?,
                 count_tokens: raw.upstream.count_tokens,
             },
-            credential: Credential {
-                file: raw.credential.file,
-                header: raw.credential.header,
-            },
+            credential: raw.credential.map(|credential| Credential {
+                file: credential.file,
+                header: credential.header,
+            }),
         })
     }
 }

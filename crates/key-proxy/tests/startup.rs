@@ -88,6 +88,15 @@ fn an_invalid_configuration_fails_at_start() {
             "missing upstream",
             valid.replace("[upstream]", "[elsewhere]"),
         ),
+        // Without the table the proxy injects nothing; a table that is there is complete.
+        (
+            "credential without header",
+            valid.replace(r#"header = "x-api-key""#, ""),
+        ),
+        (
+            "credential without file",
+            valid.replace("file = ", "elsewhere = "),
+        ),
     ] {
         let (status, output) = run_to_exit(&dir, &broken);
         assert_eq!(status.code(), Some(EXIT_INVALID), "{name}: {output}");

@@ -22,12 +22,13 @@ use crate::usage::Usage;
 
 pub struct Proxy {
     upstream: Upstream,
-    credential: CredentialFile,
+    /// None when the upstream needs no credential: the request then carries none at all.
+    credential: Option<CredentialFile>,
     client: HopClient,
 }
 
 impl Proxy {
-    pub fn new(upstream: Upstream, credential: CredentialFile, client: HopClient) -> Self {
+    pub fn new(upstream: Upstream, credential: Option<CredentialFile>, client: HopClient) -> Self {
         Self {
             upstream,
             credential,
@@ -72,8 +73,10 @@ impl Proxy {
         *upstream_request.uri_mut() = uri;
         let headers = upstream_request.headers_mut();
         copy_request_headers(&parts.headers, headers);
-        let (name, value) = self.credential.header();
-        headers.insert(name, value);
+        if let Some(credential) = &self.credential {
+            let (name, value) = credential.header();
+            headers.insert(name, value);
+        }
 
         match self.client.request(upstream_request).await {
             Ok(response) => {

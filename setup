@@ -3,9 +3,10 @@
 #
 # Every step checks its target state first and reports [already done] when it is there,
 # so a second run changes nothing and a run after a failure repairs. Order (spec, Setup
-# and teardown): KVM, machine size, tools, mode; then the pinned tools, k3s, AMP's
-# images, namespaces, placeholder secrets, one `helmfile apply`, the smoke test with its
-# evidence, and the check that no real key is in the cluster.
+# and teardown): KVM, machine size, tools, mode, model upstream; then the pinned tools,
+# k3s, Ollama on the host (only with --upstream ollama), AMP's images, namespaces,
+# placeholder secrets, one `helmfile apply`, the smoke test with its evidence, and the
+# check that no real key is in the cluster.
 #
 # Full and lite mode deploy the same stack for now; the sandbox backend is still the fake
 # one. Nothing here needs or accepts a real API key.
@@ -14,13 +15,20 @@ set -euo pipefail
 AMP_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=deploy/lib.sh
 . "$AMP_ROOT/deploy/lib.sh"
+# shellcheck source=deploy/ollama.sh
+. "$AMP_ROOT/deploy/ollama.sh"
 
 usage() {
   cat <<'EOF'
-Usage: ./setup [--mode full|lite] [--non-interactive] [--allow-undersized] [--rerun-smoke]
+Usage: ./setup [--mode full|lite] [--upstream mock|ollama] [--non-interactive]
+               [--allow-undersized] [--rerun-smoke]
 
   --mode full|lite     Full mode needs KVM (microVMs); lite mode runs without it.
                        Default: the mode of the last run, else asked (full when KVM works).
+  --upstream mock|ollama
+                       The key proxy's model upstream: the mock model, or Ollama on this
+                       machine (needs an NVIDIA GPU). Default: the last run's, else asked
+                       when a GPU is here, else mock.
   --non-interactive    Ask nothing; take the default mode, never prompt for sudo.
   --allow-undersized   Continue on a machine below the minimum size, with a warning
                        (CI runners; this ticket's stack fits in 4 cores and 16 GB).
@@ -31,10 +39,13 @@ EOF
 mode=""
 allow_undersized=0
 rerun_smoke=0
+upstream=""
 while [ $# -gt 0 ]; do
   case $1 in
     --mode) mode=${2:-}; shift 2 ;;
     --mode=*) mode=${1#--mode=}; shift ;;
+    --upstream) upstream=${2:-}; shift 2 ;;
+    --upstream=*) upstream=${1#--upstream=}; shift ;;
     --non-interactive) AMP_NON_INTERACTIVE=1; shift ;;
     --allow-undersized) allow_undersized=1; shift ;;
     --rerun-smoke) rerun_smoke=1; shift ;;
@@ -43,6 +54,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 case $mode in "" | full | lite) ;; *) usage >&2; exit 2 ;; esac
+case $upstream in "" | mock | ollama) ;; *) usage >&2; exit 2 ;; esac
 
 # Proposed minimums (spec, Modes, platforms and machine); block 1 measures and corrects them.
 FULL_CORES=8 FULL_RAM_GB=32 FULL_RAM_GB_WSL=24 FULL_DISK_GB=150
@@ -172,6 +184,10 @@ else
 fi
 amp_info "Both modes deploy the same platform for now; the sandbox backend is still the fake one."
 
+# --- 4b. Model upstream -----------------------------------------------------------------
+amp_step "Model upstream: the mock model, or Ollama on an NVIDIA GPU"
+amp_upstream_choose "$upstream"
+
 # --- 5. Pinned tools --------------------------------------------------------------------
 amp_step "Pinned tools: helm, helmfile, helm-diff"
 amp_install_tools
@@ -212,6 +228,12 @@ for _ in $(seq 60); do amp_kubectl get --raw /readyz >/dev/null 2>&1 && break; s
 amp_kubectl wait --for=condition=Ready node --all --timeout=180s >/dev/null ||
   amp_die "the k3s node did not become Ready" "Look: sudo journalctl -u k3s"
 amp_look "KUBECONFIG=$AMP_KUBECONFIG k3s kubectl get nodes"
+
+# --- 6b. The upstream on the host -------------------------------------------------------
+# Ollama runs on the host, outside k3s, listening only on k3s's pod-network bridge, which
+# exists once k3s runs its first pod: so this comes after the node is Ready.
+amp_step "Model upstream: $AMP_UPSTREAM"
+amp_upstream_configure
 
 # --- 7. Images --------------------------------------------------------------------------
 # AMP's images, built from this checkout and imported into k3s (no registry). The tag is
@@ -297,7 +319,8 @@ api_values="$AMP_STATE_DIR/helmfile-values.yaml"
   amp_kubectl get service kubernetes --namespace default \
     --output go-template='    - {address: "{{.spec.clusterIP}}", port: {{(index .spec.ports 0).port}}}{{"\n"}}'
 } >"$api_values"
-helmfile_args=(--file "$AMP_HELMFILE" --state-values-set "images.tag=$image_tag" --state-values-file "$api_values")
+helmfile_args=(--file "$AMP_HELMFILE" --state-values-set "images.tag=$image_tag" --state-values-file "$api_values"
+  --state-values-file "$AMP_UPSTREAM_VALUES")
 # A release whose last upgrade failed has no diff, but is not deployed: sync it.
 not_deployed=$(helm list --all-namespaces --filter '^amp-' --failed --pending --short 2>/dev/null || true)
 set +e
@@ -324,15 +347,23 @@ amp_look "KUBECONFIG=$AMP_KUBECONFIG k3s kubectl get pods --namespace amp" \
   "  curl -s localhost:8081/ask -d '{\"session\": \"chat-1\", \"question\": \"Wie hoch ist das Gehalt für" \
   "  die Stelle Projektleiter:in Tiefbau (m/w/d) bei Kranichsand Logistik AG in Ostwaldenau?\"}'" \
   "  (the mock model answers the RAG eval's questions, packages/amp-eval/src/amp_eval/datasets/rag.json)"
+if [ "$AMP_UPSTREAM" = ollama ]; then
+  amp_info "The key proxy's upstream is Ollama on this machine ($OLLAMA_MODEL); the mock model" \
+    "runs but nothing reaches it."
+fi
 
 # --- 11. Smoke test ---------------------------------------------------------------------
 # Scenario (c), the PII round trip, run by `amp run pii-round-trip` in a run pod with the
 # forwarder's identity, through PII service and key proxy to the mock model.
-amp_step "Smoke test: scenario (c), PII round trip, against the mock model"
+amp_step "Smoke test: $([ "$AMP_UPSTREAM" = ollama ] && echo "one model call to Ollama" ||
+  echo "scenario (c), PII round trip, against the mock model")"
 evidence="$AMP_ROOT/docs/evidence/setup/smoke-pii-round-trip.json"
 fingerprint="$mode $(amp_k3s_version) $image_tag $(git -C "$AMP_ROOT" ls-files -z --cached --others --exclude-standard -- deploy |
   sort -z | xargs -0 sha256sum | sha256sum | cut -c1-16)"
-if [ "$rerun_smoke" = 0 ] && [ "$(cat "$AMP_STATE_DIR/smoke-passed" 2>/dev/null)" = "$fingerprint" ] &&
+if [ "$AMP_UPSTREAM" = ollama ]; then
+  # The PII round trip reads the mock's echo; through Ollama one model call proves the path.
+  amp_ollama_smoke
+elif [ "$rerun_smoke" = 0 ] && [ "$(cat "$AMP_STATE_DIR/smoke-passed" 2>/dev/null)" = "$fingerprint" ] &&
   [ -s "$evidence" ]; then
   amp_already "passed for this deployment; evidence in ${evidence#"$AMP_ROOT"/}"
 else
@@ -364,7 +395,9 @@ EOF
   printf '%s\n' "$fingerprint" >"$AMP_STATE_DIR/smoke-passed"
   amp_did "passed; evidence in ${evidence#"$AMP_ROOT"/}"
 fi
-amp_look "KUBECONFIG=$AMP_KUBECONFIG $AMP_TOOLS_DIR/bin/helm test amp-smoke --namespace amp-runs --logs"
+if [ "$AMP_UPSTREAM" = mock ]; then
+  amp_look "KUBECONFIG=$AMP_KUBECONFIG $AMP_TOOLS_DIR/bin/helm test amp-smoke --namespace amp-runs --logs"
+fi
 
 # --- 12. No real key --------------------------------------------------------------------
 amp_step "No real key in the cluster"

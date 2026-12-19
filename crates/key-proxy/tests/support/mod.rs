@@ -176,6 +176,20 @@ header = "{header}"
     )
 }
 
+/// The config for an upstream that needs no credential, such as Ollama: no `[credential]`
+/// table, and `count_tokens` off.
+pub fn config_without_credential(upstream_url: &str) -> String {
+    format!(
+        r#"listen = "127.0.0.1:0"
+
+[upstream]
+name = "ollama"
+url = "{upstream_url}"
+count_tokens = false
+"#
+    )
+}
+
 /// Runs the binary on `config_toml` to completion and returns its exit status and log lines.
 pub fn run_to_exit(dir: &Path, config_toml: &str) -> (ExitStatus, String) {
     let config_path = dir.join("config.toml");

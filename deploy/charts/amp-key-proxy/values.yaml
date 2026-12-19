@@ -27,6 +27,9 @@ upstream:
 # passes through Helm values or release records. ./setup creates it with a dummy value;
 # a real value is injected at deploy time, only here, and never on a developer machine.
 credential:
+  # false for an upstream that needs no credential (Ollama): then the pod mounts no Secret
+  # and the proxy injects nothing.
+  enabled: true
   secretName: amp-model-credential
   secretKey: credential
   # x-api-key for an API key; authorization (Bearer) for a federated token.
