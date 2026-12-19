@@ -13,4 +13,8 @@ Terms from agent-microbox (box, runtime, agent, profile, project policy, placeho
 | **PII service** | Pseudonymizes model requests and re-identifies responses. Holds the pseudonym mapping, which never leaves it. | PII gateway |
 | **Key proxy** | The only component that holds real model API keys. Injects them and reaches only the model API. | gateway |
 | **Agent definition** | Reviewed file in this repo naming an agent's image, profiles and secret source. Read from deployed config, never from request input. | |
+| **Upstream** | What the key proxy forwards model calls to: the mock model, Ollama, or Anthropic. | backend (taken by sandbox backend) |
+| **Mock model** | Deterministic Messages API server with scripted replies; the default upstream locally and in CI. | fake LLM |
+| **Scenario** | One entry of the fixed catalog: (a) forbidden host, (b) key hunt, (c) PII round trip, (d) coding task. Run by `amp run`, the smoke test, CI and the live demo. | demo case |
+| **T1, T2, T3** | AMP's test layers: T1 needs nothing, T2 needs KVM or Docker and a local k3s, T3 needs real Claude through federated credentials. | L1-L3 (agent-microbox's layers) |
 | **Evidence** | Proof artefacts in the repo (recordings, screenshots, event files, eval reports) under `docs/evidence/`. | |
