@@ -1,0 +1,14 @@
+[project]
+name = "amp-corpus"
+version = "0.1.0"
+description = "The invented corpus: job postings in German and English with labelled, planted PII."
+license = "Apache-2.0"
+requires-python = ">=3.13"
+dependencies = []
+
+[project.scripts]
+amp-corpus-generate = "amp_corpus.generate:main"
+
+[build-system]
+requires = ["uv_build>=0.11.0,<0.15"]
+build-backend = "uv_build"

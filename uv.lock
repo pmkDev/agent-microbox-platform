@@ -11,6 +11,8 @@ members = [
     "amp-cli",
     "amp-common",
     "amp-conformance",
+    "amp-corpus",
+    "amp-eval",
     "amp-exporter",
     "amp-mock-model",
     "amp-pii-service",
@@ -35,8 +37,17 @@ dependencies = [
     { name = "httpx2" },
 ]
 
+[package.optional-dependencies]
+eval = [
+    { name = "amp-eval" },
+]
+
 [package.metadata]
-requires-dist = [{ name = "httpx2", specifier = ">=2.18,<3" }]
+requires-dist = [
+    { name = "amp-eval", marker = "extra == 'eval'", editable = "packages/amp-eval" },
+    { name = "httpx2", specifier = ">=2.18,<3" },
+]
+provides-extras = ["eval"]
 
 [[package]]
 name = "amp-common"
@@ -60,6 +71,26 @@ requires-dist = [
     { name = "httpx", specifier = ">=0.29,<1" },
     { name = "pytest", specifier = ">=9.2,<10" },
     { name = "uvicorn", specifier = ">=0.57,<1" },
+]
+
+[[package]]
+name = "amp-corpus"
+version = "0.1.0"
+source = { editable = "packages/amp-corpus" }
+
+[[package]]
+name = "amp-eval"
+version = "0.1.0"
+source = { editable = "packages/amp-eval" }
+dependencies = [
+    { name = "amp-corpus" },
+    { name = "amp-pii-service" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "amp-corpus", editable = "packages/amp-corpus" },
+    { name = "amp-pii-service", editable = "packages/amp-pii-service" },
 ]
 
 [[package]]

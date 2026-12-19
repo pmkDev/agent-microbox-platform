@@ -1,0 +1,67 @@
+{
+  "dataset": "pii",
+  "corpus_sha256": "c0f6213f1cdbf9e2ae2deacce1be839b61ad4a2dc82a2501b510e2a6d9d33365",
+  "tolerance": 0.01,
+  "models": [
+    "en_core_web_lg-3.8.0",
+    "de_core_news_md-3.8.0"
+  ],
+  "metrics": {
+    "PERSON": {
+      "de": {
+        "recall": 0.8834,
+        "precision": 0.7461
+      },
+      "en": {
+        "recall": 0.96,
+        "precision": 0.6531
+      },
+      "all": {
+        "recall": 0.9256,
+        "precision": 0.6899
+      }
+    },
+    "EMAIL_ADDRESS": {
+      "de": {
+        "recall": 0.9054,
+        "precision": 1.0
+      },
+      "en": {
+        "recall": 0.9189,
+        "precision": 1.0
+      },
+      "all": {
+        "recall": 0.9122,
+        "precision": 1.0
+      }
+    },
+    "PHONE_NUMBER": {
+      "de": {
+        "recall": 1.0,
+        "precision": 0.9012
+      },
+      "en": {
+        "recall": 1.0,
+        "precision": 1.0
+      },
+      "all": {
+        "recall": 1.0,
+        "precision": 0.938
+      }
+    },
+    "IBAN_CODE": {
+      "de": {
+        "recall": 1.0,
+        "precision": 1.0
+      },
+      "en": {
+        "recall": 1.0,
+        "precision": 1.0
+      },
+      "all": {
+        "recall": 1.0,
+        "precision": 1.0
+      }
+    }
+  }
+}
