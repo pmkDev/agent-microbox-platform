@@ -20,6 +20,7 @@ from amp_pii_service.app import create_app
 from amp_pii_service.auth import CallerKind, TokenReviewVerifier
 from amp_pii_service.detection import PresidioDetector
 from amp_pii_service.mapping import InMemoryMappingStore, MappingStore, RedisMappingStore
+from amp_pii_service.streaming import STREAM_MODES
 
 _SERVICE_ACCOUNT = Path("/var/run/secrets/kubernetes.io/serviceaccount")
 
@@ -67,6 +68,12 @@ def parser() -> argparse.ArgumentParser:
         default=[],
         help="service-account user name of the RAG agent (repeatable)",
     )
+    p.add_argument(
+        "--stream-mode",
+        choices=STREAM_MODES,
+        default="true-streaming",
+        help="re-identify streamed answers while they stream, or buffer and replay them",
+    )
     p.add_argument("--limit-key", type=_limit, default=Limit(per_second=10, burst=100))
     p.add_argument("--limit-session", type=_limit, default=Limit(per_second=2, burst=30))
     p.add_argument("--limit-visitor", type=_limit, default=Limit(per_second=0.2, burst=10))
@@ -111,6 +118,7 @@ def build(argv: Sequence[str] | None = None) -> tuple[Any, argparse.Namespace, C
         ),
         registry=registry,
         logger=JsonLogger(service="pii"),
+        stream_mode=args.stream_mode,
     )
     return app, args, registry
 

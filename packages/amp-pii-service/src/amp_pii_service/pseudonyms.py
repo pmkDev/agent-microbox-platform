@@ -13,11 +13,13 @@ A pseudonym is ``[[<ENTITY_TYPE>_<tag>]]``, for example ``[[PERSON_k7m2qx]]``:
   encoder uses, which matters for streamed tool-call JSON (``input_json_delta``).
 - Every pseudonym starts with ``[[`` and is at most :data:`MAX_LENGTH` characters long.
   A streaming re-identifier only has to hold back a suffix that starts with ``[`` and is
-  shorter than that, and it can release it as soon as it stops matching :data:`PATTERN`.
+  shorter than that, and it can release it as soon as it stops matching :data:`PATTERN`
+  (:func:`could_become_pseudonym`).
 """
 
 import re
 import secrets
+import string
 
 TAG_ALPHABET = "23456789abcdefghjkmnpqrstuvwxyz"
 TAG_LENGTH = 6
@@ -36,3 +38,37 @@ def new_pseudonym(entity_type: str) -> str:
         raise ValueError(f"not a valid entity type for a pseudonym: {entity_type!r}")
     tag = "".join(secrets.choice(TAG_ALPHABET) for _ in range(TAG_LENGTH))
     return f"[[{entity_type}_{tag}]]"
+
+
+_ENTITY_CHARACTERS = frozenset(string.ascii_uppercase + "_")
+
+
+def could_become_pseudonym(text: str) -> bool:
+    """Whether more characters after ``text`` could make it a pseudonym.
+
+    True for every proper prefix of a pseudonym (``""``, ``"["``, ``"[[PERS"``, ...),
+    false for a whole pseudonym and for anything no continuation can turn into one.
+    """
+    if len(text) >= MAX_LENGTH or not "[[".startswith(text[:2]):
+        return False
+    body = text[2:]
+    run = 0
+    while run < len(body) and body[run] in _ENTITY_CHARACTERS:
+        run += 1
+    # The entity type and, once the tag begins, the "_" that separates them.
+    entity, rest = body[:run], body[run:]
+    if entity.startswith("_"):
+        return False
+    if not rest:
+        return len(entity) <= MAX_ENTITY_TYPE_LENGTH or (
+            len(entity) == MAX_ENTITY_TYPE_LENGTH + 1 and entity.endswith("_")
+        )
+    if not entity.endswith("_") or not 2 <= len(entity) <= MAX_ENTITY_TYPE_LENGTH + 1:
+        return False
+    tag = 0
+    while tag < len(rest) and rest[tag] in TAG_ALPHABET:
+        tag += 1
+    closing = rest[tag:]
+    if tag < TAG_LENGTH:
+        return not closing
+    return tag == TAG_LENGTH and closing in ("", "]")

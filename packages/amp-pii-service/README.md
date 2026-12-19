@@ -7,7 +7,8 @@ amp-pii-models install /opt/amp/spacy-models        # once, at image build
 amp-pii-service --upstream http://key-proxy:8080 \
   --forwarder-account system:serviceaccount:amp-runs:forwarder \
   --rag-agent-account system:serviceaccount:amp:rag-agent \
-  --redis-url redis://pii-redis:6379/0
+  --redis-url redis://pii-redis:6379/0 \
+  --stream-mode true-streaming                        # the default; or buffered
 ```
 
 ## Behaviour
@@ -17,10 +18,23 @@ amp-pii-service --upstream http://key-proxy:8080 \
 1. **Authentication.** `Authorization: Bearer <service-account token>`. The token is checked with the Kubernetes TokenReview API for the audience `amp-pii-service` (`--audience`), and its user must be one of the configured forwarder or RAG agent service accounts. Anything else gets `401 authentication_error` and nothing is forwarded.
 2. **Session.** A forwarder names its run with `X-Run-Id`; the RAG agent names its chat session with `X-Amp-Session`. Missing or malformed (not 1-128 characters of `[A-Za-z0-9._:-]`) gets `400`. The mapping is keyed by caller kind, caller identity and session id, so no caller can reach another caller's mapping.
 3. **Limits.** Token buckets per key (the caller's identity), per session and per visitor (`X-Amp-Visitor`, honoured only from the RAG agent). A hit gets `429 rate_limit_error` with `retry-after`. Defaults: key 10/s burst 100, session 2/s burst 30, visitor 0.2/s burst 10 (`--limit-key PER_SECOND:BURST`, ...). Buckets are per replica.
-4. **Streaming.** `stream: true` gets `501 api_error` for now. Streaming re-identification is the next ticket.
-5. **Pseudonymization.** PII is detected in the system prompt, every text block, tool results, tool-call inputs (every string, at any depth) and documents with a plain text source, and replaced with the session's pseudonyms. Every value the session already knows is also replaced wherever else it occurs as a whole word, so a name found once is caught later where the detector alone would miss it. Image blocks pass unscanned (no OCR). Thinking blocks pass unchanged in both directions, because the API checks their signature; a pseudonym in a thinking block stays a pseudonym. Any other content block, and a document without a plain text source, gets `400 invalid_request_error` and is not forwarded.
-6. **Forwarding.** Only `anthropic-version`, `anthropic-beta`, `accept`, `user-agent` and `content-type` go to the upstream. The caller's token and the session headers do not. An unreachable upstream gets `502 api_error`.
-7. **Re-identification.** In the JSON answer, every pseudonym the session knows is replaced by its value in text blocks, tool-call inputs and an error's message. The status passes through, with `request-id`, `retry-after`, `cache-control` and `anthropic-ratelimit-*`.
+4. **Pseudonymization.** PII is detected in the system prompt, every text block, tool results, tool-call inputs (every string, at any depth) and documents with a plain text source, and replaced with the session's pseudonyms. Every value the session already knows is also replaced wherever else it occurs as a whole word, so a name found once is caught later where the detector alone would miss it. Image blocks pass unscanned (no OCR). Thinking blocks pass unchanged in both directions, because the API checks their signature; a pseudonym in a thinking block stays a pseudonym. Any other content block, and a document without a plain text source, gets `400 invalid_request_error` and is not forwarded.
+5. **Forwarding.** Only `anthropic-version`, `anthropic-beta`, `accept`, `user-agent` and `content-type` go to the upstream. The caller's token and the session headers do not. An unreachable upstream gets `502 api_error`.
+6. **Re-identification.** In the JSON answer, every pseudonym the session knows is replaced by its value in text blocks, tool-call inputs and an error's message. The status passes through, with `request-id`, `retry-after`, `cache-control` and `anthropic-ratelimit-*`. A streamed answer (`200` with `text/event-stream`) is re-identified as described under [Streaming](#streaming); any other answer to a `stream: true` request (an error) is JSON and handled as above.
+
+## Streaming
+
+`--stream-mode` chooses how a streamed answer is re-identified. Both modes give the client the same final message; the conformance suite runs in both.
+
+**`true-streaming` (the default).** Events go to the client as they arrive. Each text and tool-use content block has a hold-back buffer: of what a delta brings, everything goes out at once except a suffix that starts with `[` and could still become a pseudonym (`pseudonyms.could_become_pseudonym`: a proper prefix of the pseudonym grammar, so shorter than 43 characters). That suffix waits for the next delta and is released as soon as it cannot become one. A complete pseudonym the session knows goes out as its value. What is still held at the block's end goes out in one more delta right before `content_block_stop`; a delta whose text is held back entirely is not sent.
+
+- `text_delta`: the text is matched as it is.
+- `input_json_delta`: the partial JSON is lexed across deltas, and only string values are matched (object keys stay, as in JSON answers), on their decoded characters: an escape sequence such as `\u005b` neither hides a pseudonym nor is cut in half. The value goes in JSON-escaped (`"`, `\`, control characters), so the partial JSON stays valid.
+- Everything else passes unchanged and in place: `message_start`, `ping`, `content_block_start` and `content_block_stop`, `message_delta` with its usage, thinking and signature deltas. An `error` event's message is re-identified.
+
+**`buffered`.** The whole stream is read first. The final message is re-identified like a JSON answer, then the events are replayed with each text or tool-use block's deltas replaced by one delta that carries its whole content. The client sees nothing until the upstream has finished.
+
+If the upstream's stream breaks off, the status is already sent; the stream ends with an `error` event of type `api_error`.
 
 ## Pseudonyms
 
@@ -66,13 +80,15 @@ Metrics on `--metrics-port` (default 9090), in their own registry:
 | Metric | Labels |
 |---|---|
 | `amp_pii_detections_total` | `entity_type`, `language` |
-| `amp_pii_refusals_total` | `reason`: `unauthenticated`, `no_session`, `limit_key`, `limit_session`, `limit_visitor`, `streaming`, `unsupported_content` |
+| `amp_pii_refusals_total` | `reason`: `unauthenticated`, `no_session`, `limit_key`, `limit_session`, `limit_visitor`, `unsupported_content` |
 
 ## Tests
 
 `uv run pytest packages/amp-pii-service` (T1). The `detector` fixture installs the pinned models into `AMP_SPACY_MODELS_DIR` or `~/.cache/amp-pii-service/spacy-models` on first use, so the first run downloads about 450 MB from GitHub. Every test uses the deployed detector.
 
-- `test_conformance.py`: the hop conformance suite (non-streaming cases) through PII service -> key proxy (the Rust binary, built with cargo) -> mock model.
+- `test_conformance.py`: the hop conformance suite, streaming cases included, through PII service -> key proxy (the Rust binary, built with cargo) -> mock model, in both stream modes.
+- `test_streaming.py`: streaming re-identification through the same chain, with the mock echoing the pseudonymized request in deltas cut where the test says: a pseudonym split across two and across many single-character deltas, inside tool-call JSON with values that need escaping, brackets that are no pseudonym, the first text before the upstream finishes, error events, and the same final message in both modes over random split points.
+- `test_pseudonyms.py`: which text the format lets a streaming re-identifier hold back.
 - `test_pseudonymization.py`: planted PII never reaches the upstream (read from what the mock received), the response is re-identified, pseudonyms are stable per session and differ across sessions, the TTL, refused content.
 - `test_access.py`: `401` for unauthenticated callers, sessions, limits per key, session and visitor, logs without PII or tokens, detection counters.
 - `test_mapping_store.py`: the store contract for the in-memory and the Redis store (against fakeredis).
