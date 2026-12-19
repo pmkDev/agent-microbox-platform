@@ -61,6 +61,8 @@ The RAG agent ([`amp-rag-agent`](../amp-rag-agent/README.md)) as deployed, over 
 
 On the mock model, retrieval is measured as it is; citations and refusals measure what the agent does with what a model answers, not a model's judgement. Four unanswerable questions are traps for the agent's guard: the mock invents a quote, cites a posting that does not exist, cites a real posting it was not given, or answers without a citation. The agent must refuse all four. The real-model eval (T3) is where the model's own judgement is measured.
 
+The eval ingests the corpus into the in-memory vector store; `evaluate(..., store=...)` takes another. On pgvector it gives the same result, question by question (`test_the_committed_dataset_gives_the_same_result_on_pgvector`, see [`amp-rag-agent`](../amp-rag-agent/README.md#pgvector)).
+
 The dataset has 40 questions: 30 answerable (German and English, six asking across languages, seven with two to four gold postings, six paraphrased without the exact title) and 10 unanswerable. It was written from the corpus's structured fields and reviewed; the answerable questions name title, company and town or a reference number, except the paraphrased ones, which is where retrieval misses.
 
 The baseline (`src/amp_eval/baselines/rag.json`) holds the four metrics, `k`, a tolerance (0.01, absolute) and the SHA-256 of the corpus and of the dataset; on any other corpus or dataset the eval fails, and the change moves the baseline in the same pull request. Exit codes as for `pii`. Everything is deterministic, so one question more or less moves a metric by 0.025 to 0.033, beyond the tolerance.

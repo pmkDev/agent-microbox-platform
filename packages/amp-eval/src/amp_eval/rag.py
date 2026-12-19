@@ -42,7 +42,7 @@ from amp_pii_service.detection import Detector
 from amp_pii_service.mapping import InMemoryMappingStore
 from amp_rag_agent.agent import DEFAULT_K, Answer, RagAgent
 from amp_rag_agent.answer import ANSWER_TOOL_NAME
-from amp_rag_agent.retrieval import Retriever
+from amp_rag_agent.retrieval import Retriever, VectorStore
 from amp_rag_agent.tracing import NullTracer
 
 METRICS = ("recall_at_k", "mrr", "citation_validity", "refusal_accuracy")
@@ -184,9 +184,18 @@ async def _ask_all(agent: RagAgent, dataset: RagDataset) -> list[Answer]:
 
 
 def evaluate(
-    dataset: RagDataset, postings: Sequence[Posting], detector: Detector, *, k: int = DEFAULT_K
+    dataset: RagDataset,
+    postings: Sequence[Posting],
+    detector: Detector,
+    *,
+    k: int = DEFAULT_K,
+    store: VectorStore | None = None,
 ) -> RagResult:
-    """Run every question through the RAG agent, the PII service and the scripted mock."""
+    """Run every question through the RAG agent, the PII service and the scripted mock.
+
+    The postings are ingested into ``store`` (in process memory by default; pgvector
+    gives the same result, which a test holds).
+    """
     mock = create_mock_app(mock_fixtures(dataset))
     with serve_asgi(mock) as mock_url:
         pii = create_pii_app(
@@ -200,7 +209,7 @@ def evaluate(
             agent = RagAgent.through_pii_service(
                 pii_url,
                 token=lambda: _EVAL_TOKEN,
-                retriever=Retriever.over(postings),
+                retriever=Retriever.over(postings, store=store),
                 tracer=NullTracer(),
                 model=_MODEL,
                 k=k,

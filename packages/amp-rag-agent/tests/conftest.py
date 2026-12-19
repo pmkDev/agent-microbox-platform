@@ -23,7 +23,7 @@ from amp_pii_service.testing import RAG_AGENT_TOKEN, Recorder, recording, static
 from amp_rag_agent.agent import RagAgent
 from amp_rag_agent.app import create_app
 from amp_rag_agent.retrieval import Retriever
-from amp_rag_agent.testing import Platform, RecordingTracer, ServePlatform
+from amp_rag_agent.testing import Platform, RecordingTracer, ServePlatform, pgvector_dsn
 from amp_rag_agent.tracing import Tracer
 
 REPOSITORY = Path(__file__).resolve().parents[3]
@@ -35,6 +35,13 @@ def detector() -> Detector:
     models_dir = default_models_dir()
     install(models_dir)
     return PresidioDetector(models_dir)
+
+
+@pytest.fixture(scope="session")
+def pgvector() -> Iterator[str]:
+    """The DSN of a Postgres with pgvector (see ``amp_rag_agent.testing.pgvector_dsn``)."""
+    with pgvector_dsn() as dsn:
+        yield dsn
 
 
 @pytest.fixture(scope="session")
