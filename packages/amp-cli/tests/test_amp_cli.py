@@ -147,3 +147,12 @@ def test_amp_without_a_reachable_service_fails_cleanly() -> None:
 
     assert code == 1
     assert "cannot reach the sandbox service" in err.getvalue()
+
+
+def test_amp_eval_runs_the_eval_without_the_sandbox_service(tmp_path: Path) -> None:
+    out, err = io.StringIO(), io.StringIO()
+
+    code = main(["eval", "pii", "--models-dir", str(tmp_path / "no-models")], out=out, err=err)
+
+    assert code == 2  # it reached `amp eval pii`, which needs the spaCy models
+    assert "amp-pii-models install" in err.getvalue()

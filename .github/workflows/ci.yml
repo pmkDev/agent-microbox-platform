@@ -1,4 +1,4 @@
-# T1: format, lint, tests and supply-chain checks on every push and pull request.
+# T1: format, lint, tests, evals and supply-chain checks on every push and pull request.
 # Needs nothing: no KVM, no cluster, no real model.
 name: ci
 
@@ -69,8 +69,18 @@ jobs:
       - name: Types
         run: uv run --locked pyright
 
+      # The pinned spaCy models (amp-pii-service's spacy-models.env), each wheel checked
+      # against its SHA-256. The PII service's tests and the PII eval load them.
+      - name: spaCy models
+        run: uv run --locked amp-pii-models install
+
       - name: T1 tests
         run: uv run --locked pytest
+
+      # The PII detector over the invented corpus: recall and precision per entity type
+      # and language must hold the committed baseline (packages/amp-eval).
+      - name: PII eval
+        run: uv run --locked amp eval pii
 
   shellcheck:
     runs-on: ubuntu-latest
