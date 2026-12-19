@@ -6,9 +6,6 @@ members = ["packages/*"]
 [dependency-groups]
 dev = [
     "amp-common",
-    "amp-cli",
-    "amp-sandbox",
-    "amp-sandbox-service",
     "pip-audit==2.10.1",
     "pyright==1.1.414",
     "pytest==9.2.0",
@@ -17,9 +14,6 @@ dev = [
 
 [tool.uv.sources]
 amp-common = { workspace = true }
-amp-cli = { workspace = true }
-amp-sandbox = { workspace = true }
-amp-sandbox-service = { workspace = true }
 
 [tool.ruff]
 line-length = 100

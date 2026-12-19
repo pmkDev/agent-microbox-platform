@@ -1,0 +1,23 @@
+"""Deterministic Messages API server with scripted replies.
+
+The mock model is AMP's default upstream locally and in CI. It speaks a subset of the
+Anthropic Messages API wire format: ``POST /v1/messages`` (plain and SSE streaming, with
+text and tool use), ``POST /v1/messages/count_tokens`` and Anthropic's error responses.
+A reply is selected by a fingerprint of the last user message; every reply is invented.
+"""
+
+from amp_mock_model.app import DEFAULT_TEXT, create_app
+from amp_mock_model.fixtures import Fixture, ScriptedError, default_fixtures, fingerprint
+from amp_mock_model.server import serve
+from amp_mock_model.tokens import count_tokens
+
+__all__ = [
+    "DEFAULT_TEXT",
+    "Fixture",
+    "ScriptedError",
+    "count_tokens",
+    "create_app",
+    "default_fixtures",
+    "fingerprint",
+    "serve",
+]
