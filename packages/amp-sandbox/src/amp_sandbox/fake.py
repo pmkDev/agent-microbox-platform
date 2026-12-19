@@ -1,0 +1,343 @@
+"""A fake SandboxBackend for T1: real processes and git, simulated isolation.
+
+Each sandbox is a temporary directory. ``start`` checks out the workspace at the
+base commit, with git's own data kept outside the agent's directory, as
+agent-microbox keeps its baseline. ``exec`` runs the task with ``/bin/sh -c`` as a
+child process with a scrubbed environment: the model key is the dummy, and every
+HTTP(S) proxy variable points at a deny-all proxy owned by the sandbox, which
+answers 403 and records a ``denial`` event, as microbox's runtime denies a host
+without an allow rule. ``collect`` returns ``git diff --binary`` against the base commit
+and an event file in agent-microbox's schema.
+
+It is not a security boundary: the process runs on this host as this user, and a
+task that ignores the proxy variables is not stopped. It simulates the boundary's
+observable behaviour for well-behaved tools, which is what the contract suite needs.
+"""
+
+import contextlib
+import json
+import os
+import shutil
+import signal
+import socketserver
+import subprocess
+import tempfile
+import threading
+import time
+import uuid
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from pathlib import Path
+
+from amp_sandbox.backend import (
+    DUMMY_MODEL_KEY,
+    EVENT_SCHEMA_VERSION,
+    BackendError,
+    DenialCounts,
+    ExecResult,
+    RunOutputs,
+    RunRequest,
+    RunStatus,
+    RunSummary,
+    SandboxGoneError,
+    SandboxId,
+)
+
+
+def _now(precision: str = "milli") -> str:
+    timespec = "microseconds" if precision == "micro" else "milliseconds"
+    return datetime.now(UTC).isoformat(timespec=timespec).replace("+00:00", "Z")
+
+
+class _DenyAllProxy(socketserver.ThreadingTCPServer):
+    """An HTTP proxy on loopback that refuses every request and reports the host."""
+
+    daemon_threads = True
+
+    def __init__(self, on_denial: "_DenialSink") -> None:
+        self.on_denial = on_denial
+        super().__init__(("127.0.0.1", 0), _DenyHandler)
+
+    @property
+    def url(self) -> str:
+        host, port = self.server_address[:2]
+        return f"http://{host!s}:{port!s}"
+
+
+class _DenialSink:
+    def __init__(self, box: "_Sandbox") -> None:
+        self._box = box
+
+    def __call__(self, host: str) -> None:
+        self._box.record_denial(host)
+
+
+class _DenyHandler(socketserver.StreamRequestHandler):
+    def handle(self) -> None:
+        proxy = self.server
+        assert isinstance(proxy, _DenyAllProxy)  # noqa: S101 - only _DenyAllProxy uses it
+        self.connection.settimeout(5)
+        try:
+            request_line = self.rfile.readline(8192).decode("latin-1")
+        except (TimeoutError, OSError):
+            return
+        host = _requested_host(request_line)
+        if host:
+            proxy.on_denial(host)
+        self.wfile.write(
+            b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        )
+
+
+def _requested_host(request_line: str) -> str | None:
+    """The host of ``CONNECT host:port`` or of an absolute-form ``GET http://host/``."""
+    parts = request_line.split()
+    if len(parts) != 3:
+        return None
+    method, target, _ = parts
+    if method == "CONNECT":
+        authority = target
+    elif "://" in target:
+        authority = target.split("://", 1)[1].split("/", 1)[0].rsplit("@", 1)[-1]
+    else:
+        return None
+    if authority.startswith("["):
+        return authority[1:].split("]", 1)[0] or None
+    return authority.rsplit(":", 1)[0] if ":" in authority else authority or None
+
+
+@dataclass
+class _Sandbox:
+    request: RunRequest
+    root: Path
+    started: float
+    events: list[dict[str, object]] = field(default_factory=lambda: [])
+    exec_result: ExecResult | None = None
+    lock: threading.Lock = field(default_factory=threading.Lock)
+    process: subprocess.Popen[bytes] | None = None
+    destroyed: bool = False
+
+    @property
+    def workspace(self) -> Path:
+        return self.root / "workspace"
+
+    @property
+    def git_dir(self) -> Path:
+        return self.root / "baseline.git"
+
+    def record_denial(self, host: str) -> None:
+        self.record("denial", kind="dns", destination=host, observed_at=_now(precision="micro"))
+
+    def denial_counts(self) -> DenialCounts:
+        with self.lock:
+            kinds = [e.get("kind") for e in self.events if e["type"] == "denial"]
+        return DenialCounts(dns=kinds.count("dns"), tcp=kinds.count("tcp"), secret_violation=0)
+
+    def record(self, event_type: str, **fields: object) -> None:
+        with self.lock:
+            self.events.append(
+                {
+                    "schema_version": EVENT_SCHEMA_VERSION,
+                    "run_id": self.request.run_id,
+                    "ts": _now(),
+                    "type": event_type,
+                    **fields,
+                }
+            )
+
+
+def _kill_group(process: subprocess.Popen[bytes]) -> None:
+    """Kill the task and everything it started, and reap it."""
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        os.killpg(process.pid, signal.SIGKILL)
+    process.wait()
+
+
+_PROXY_VARIABLES = ("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY")
+
+
+class FakeBackend:
+    """A SandboxBackend made of temporary directories and child processes."""
+
+    def __init__(self, *, model_credential: str, wall_clock_limit_s: float) -> None:
+        # Held the way the key proxy holds it: never given to a sandbox.
+        self._model_credential = model_credential
+        self._wall_clock_limit_s = wall_clock_limit_s
+        self._sandboxes: dict[SandboxId, _Sandbox] = {}
+        self._lock = threading.Lock()
+
+    def start(self, request: RunRequest) -> SandboxId:
+        sandbox_id = SandboxId(f"fake-{uuid.uuid4().hex}")
+        root = Path(tempfile.mkdtemp(prefix="amp-fake-sandbox-"))
+        box = _Sandbox(request=request, root=root, started=time.monotonic())
+        try:
+            self._check_out(box)
+        except BackendError:
+            shutil.rmtree(root, ignore_errors=True)
+            raise
+        box.record(
+            "run_started",
+            policy={
+                "profiles": list(request.agent.profiles),
+                "project_policy": {"commit": request.base_commit},
+                "egress_allow": [],
+                "tls_interception": False,
+                "secrets": [],
+            },
+            image=request.agent.image,
+        )
+        with self._lock:
+            self._sandboxes[sandbox_id] = box
+        return sandbox_id
+
+    def exec(self, sandbox: SandboxId) -> ExecResult:
+        box = self._get(sandbox)
+        proxy = _DenyAllProxy(_DenialSink(box))
+        threading.Thread(target=proxy.serve_forever, daemon=True).start()
+        home = box.root / "home"
+        home.mkdir(exist_ok=True)
+        env = {
+            "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+            "HOME": str(home),
+            "ANTHROPIC_API_KEY": DUMMY_MODEL_KEY,
+            **{name: proxy.url for name in _PROXY_VARIABLES},
+        }
+        try:
+            with box.lock:
+                if box.destroyed:
+                    raise SandboxGoneError(f"sandbox {sandbox} was destroyed")
+                box.process = subprocess.Popen(  # noqa: S603 - the task runs in the sandbox
+                    ["/bin/sh", "-c", box.request.task],
+                    cwd=box.workspace,
+                    env=env,
+                    start_new_session=True,
+                )
+            process = box.process
+            try:
+                exit_code: int | None = process.wait(timeout=self._wall_clock_limit_s)
+                limit_reached = False
+            except subprocess.TimeoutExpired:
+                _kill_group(process)
+                exit_code, limit_reached = None, True
+        finally:
+            proxy.shutdown()
+            proxy.server_close()
+        if box.destroyed:
+            raise SandboxGoneError(f"sandbox {sandbox} was destroyed during exec")
+        if limit_reached:
+            box.record(
+                "limit_reached", limit="wall_clock", limit_ms=int(self._wall_clock_limit_s * 1000)
+            )
+        box.exec_result = ExecResult(exit_code=exit_code, limit_reached=limit_reached)
+        return box.exec_result
+
+    def collect(self, sandbox: SandboxId) -> RunOutputs:
+        box = self._get(sandbox)
+        result = box.exec_result
+        if result is None:
+            raise BackendError(f"sandbox {sandbox} has not run its task")
+        patch = b""
+        if result.limit_reached:
+            status = RunStatus.LIMIT_REACHED
+            error = f"wall-clock limit of {int(self._wall_clock_limit_s * 1000)} ms reached"
+        elif result.exit_code != 0:
+            status = RunStatus.AGENT_FAILED
+            error = f"the agent exited with code {result.exit_code}"
+        else:
+            status, error = RunStatus.SUCCESS, None
+            # Like microbox: a patch is collected only after the agent exited 0.
+            patch = self._diff(box)
+        summary = RunSummary(
+            run_id=box.request.run_id,
+            status=status,
+            error=error,
+            duration_ms=int((time.monotonic() - box.started) * 1000),
+            denials=box.denial_counts(),
+        )
+        finished = summary.to_json()
+        del finished["schema_version"], finished["run_id"]
+        if error is None:
+            del finished["error"]
+        box.record("run_finished", **finished)
+        with box.lock:
+            events = b"".join(json.dumps(event).encode() + b"\n" for event in box.events)
+        return RunOutputs(patch=patch, events=events, summary=summary)
+
+    def destroy(self, sandbox: SandboxId) -> None:
+        with self._lock:
+            box = self._sandboxes.pop(sandbox, None)
+        if box is None:
+            return
+        with box.lock:
+            box.destroyed = True
+            process = box.process
+        if process is not None:
+            _kill_group(process)
+        shutil.rmtree(box.root, ignore_errors=True)
+
+    def live(self) -> frozenset[SandboxId]:
+        with self._lock:
+            return frozenset(self._sandboxes)
+
+    def _get(self, sandbox: SandboxId) -> _Sandbox:
+        with self._lock:
+            box = self._sandboxes.get(sandbox)
+        if box is None:
+            raise SandboxGoneError(f"sandbox {sandbox} does not exist")
+        return box
+
+    def _check_out(self, box: _Sandbox) -> None:
+        box.workspace.mkdir()
+        self._git(
+            box,
+            "clone",
+            "--quiet",
+            "--no-checkout",
+            f"--separate-git-dir={box.git_dir}",
+            "--",
+            box.request.workspace_repository,
+            str(box.workspace),
+            use_git_dir=False,
+        )
+        (box.workspace / ".git").unlink()
+        self._git(box, "checkout", "--quiet", "--detach", box.request.base_commit)
+
+    def _diff(self, box: _Sandbox) -> bytes:
+        """``git diff --binary`` of everything in the workspace against the base commit."""
+        self._git(box, "add", "--all", "--force", "--", ".")
+        return self._git(
+            box,
+            "diff",
+            "--cached",
+            "--binary",
+            "--no-ext-diff",
+            "--no-textconv",
+            box.request.base_commit,
+        )
+
+    def _git(self, box: _Sandbox, *args: str, use_git_dir: bool = True) -> bytes:
+        location = (
+            ["--git-dir", str(box.git_dir), "--work-tree", str(box.workspace)]
+            if use_git_dir
+            else []
+        )
+        env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "GIT_CONFIG_NOSYSTEM": "1"}
+        env["HOME"] = str(box.root)
+        done = subprocess.run(  # noqa: S603 - fixed git arguments
+            [  # noqa: S607
+                "git",
+                "-c",
+                "core.hooksPath=/dev/null",
+                "-c",
+                "protocol.ext.allow=never",
+                *location,
+                *args,
+            ],
+            cwd=box.root,
+            env=env,
+            capture_output=True,
+            check=False,
+        )
+        if done.returncode != 0:
+            raise BackendError(f"git {args[0]} failed: {done.stderr.decode(errors='replace')}")
+        return done.stdout

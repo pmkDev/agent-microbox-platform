@@ -1,0 +1,1 @@
+{"schema_version":1,"run_id":"20261219T194014Z-93a8701295285488","status":"image_rejected","exit_code":9,"events_file":".microbox-runs/20261219T194014Z-93a8701295285488.jsonl","patch_file":null,"error":"--dev-image is refused when the CI environment variable is set (INV-02)"}

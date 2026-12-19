@@ -1,0 +1,149 @@
+"""`amp run`, `amp runs` and `amp kill` against the sandbox service with the fake backend."""
+
+import io
+import json
+import subprocess
+import threading
+import time
+from collections.abc import Iterator
+from pathlib import Path
+
+import pytest
+from amp_cli.main import main
+from amp_sandbox.fake import FakeBackend
+from amp_sandbox_service.app import create_app
+from amp_sandbox_service.storage import InMemoryObjectStore
+from starlette.testclient import TestClient
+
+AGENTS_TOML = """
+[agents.claude-code]
+image = "microbox-claude"
+profiles = ["amp-host-service"]
+secret_source = "key-proxy"
+"""
+
+
+def git(cwd: Path, *args: str) -> str:
+    done = subprocess.run(  # noqa: S603
+        ["git", "-c", "core.hooksPath=/dev/null", *args],  # noqa: S607
+        cwd=cwd,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return done.stdout.strip()
+
+
+@pytest.fixture
+def workspace(tmp_path: Path) -> list[str]:
+    repo = tmp_path / "workspace"
+    repo.mkdir()
+    git(repo, "init", "--quiet", "--initial-branch=main")
+    (repo / "README.md").write_text("hello\n")
+    git(repo, "add", "README.md")
+    git(repo, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "base")
+    return ["--workspace", repo.as_uri(), "--base", git(repo, "rev-parse", "HEAD")]
+
+
+@pytest.fixture
+def backend() -> FakeBackend:
+    return FakeBackend(model_credential="dummy-planted-credential-0000", wall_clock_limit_s=30)
+
+
+@pytest.fixture
+def client(tmp_path: Path, backend: FakeBackend) -> Iterator[TestClient]:
+    agents = tmp_path / "agents.toml"
+    agents.write_text(AGENTS_TOML)
+    app = create_app(agents_file=agents, backend=backend, store=InMemoryObjectStore())
+    with TestClient(app) as client:
+        yield client
+
+
+class Amp:
+    def __init__(self, client: TestClient) -> None:
+        self.client = client
+
+    def __call__(self, *argv: str) -> tuple[int, str, str]:
+        out, err = io.StringIO(), io.StringIO()
+        code = main(list(argv), client=self.client, out=out, err=err)
+        return code, out.getvalue(), err.getvalue()
+
+
+@pytest.fixture
+def amp(client: TestClient) -> Amp:
+    return Amp(client)
+
+
+def test_amp_run_waits_for_the_run_and_exits_with_its_exit_code(
+    amp: Amp, workspace: list[str]
+) -> None:
+    code, out, _ = amp("run", "--agent", "claude-code", *workspace, "--task", "echo x > x.txt")
+
+    assert code == 0
+    run = json.loads(out)
+    assert run["status"] == "success"
+    assert run["outputs"]["patch"].endswith("/patch.diff")
+
+
+def test_amp_run_reports_a_failed_agent_by_its_exit_code(amp: Amp, workspace: list[str]) -> None:
+    code, out, _ = amp("run", "--agent", "claude-code", *workspace, "--task", "exit 4")
+
+    assert code == 7
+    assert json.loads(out)["status"] == "agent_failed"
+
+
+def test_amp_run_no_wait_prints_the_run_id(amp: Amp, workspace: list[str]) -> None:
+    code, out, _ = amp("run", "--no-wait", "--agent", "claude-code", *workspace, "--task", "true")
+
+    assert code == 0
+    assert json.loads(out)["status"] == "running"
+
+
+def test_amp_run_shows_why_the_service_refused_the_run(amp: Amp, workspace: list[str]) -> None:
+    code, _, err = amp("run", "--agent", "not-deployed", *workspace, "--task", "true")
+
+    assert code == 2
+    assert "unknown agent definition" in err
+
+
+def test_amp_runs_lists_runs_with_their_status(amp: Amp, workspace: list[str]) -> None:
+    _, first, _ = amp("run", "--agent", "claude-code", *workspace, "--task", "true")
+
+    code, out, _ = amp("runs")
+
+    assert code == 0
+    run_id = json.loads(first)["run_id"]
+    assert any(line.split()[:2] == [run_id, "success"] for line in out.splitlines())
+
+
+def test_amp_kill_ends_a_running_run(amp: Amp, backend: FakeBackend, workspace: list[str]) -> None:
+    results: list[tuple[int, str, str]] = []
+    waiting = threading.Thread(
+        target=lambda: results.append(
+            amp("run", "--agent", "claude-code", *workspace, "--task", "sleep 60")
+        )
+    )
+    waiting.start()
+    deadline = time.monotonic() + 10
+    while not backend.live() and time.monotonic() < deadline:
+        time.sleep(0.05)
+
+    code, out, _ = amp("kill")
+
+    assert code == 0
+    assert "killed 1 run" in out
+    waiting.join(timeout=20)
+    assert results, "amp run did not return after amp kill"
+    run_code, run_out, _ = results[0]
+    assert run_code == 1
+    assert json.loads(run_out)["status"] == "killed"
+    assert backend.live() == frozenset()
+
+
+def test_amp_without_a_reachable_service_fails_cleanly() -> None:
+    err = io.StringIO()
+
+    code = main(["--url", "http://127.0.0.1:9", "runs"], out=io.StringIO(), err=err)
+
+    assert code == 1
+    assert "cannot reach the sandbox service" in err.getvalue()

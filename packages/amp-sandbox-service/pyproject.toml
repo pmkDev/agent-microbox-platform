@@ -1,0 +1,21 @@
+[project]
+name = "amp-sandbox-service"
+version = "0.1.0"
+description = "The sandbox service: POST /runs and GET /runs/<id> over a SandboxBackend."
+license = "Apache-2.0"
+requires-python = ">=3.13"
+dependencies = [
+    "amp-sandbox",
+    "starlette>=1.10,<2",
+    "uvicorn>=0.57,<1",
+]
+
+[project.scripts]
+amp-sandbox-service = "amp_sandbox_service.server:main"
+
+[tool.uv.sources]
+amp-sandbox = { workspace = true }
+
+[build-system]
+requires = ["uv_build>=0.11.0,<0.15"]
+build-backend = "uv_build"
