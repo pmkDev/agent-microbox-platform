@@ -26,6 +26,10 @@ spec:
             - --wall-clock-limit={{ .Values.wallClockLimitSeconds }}
             - --agents=/etc/amp-sandbox/agents.toml
             - --store-dir=/var/lib/amp-sandbox/runs
+            {{- if eq .Values.backend "container" }}
+            - --worker-url=http://{{ required "worker.address is set by ./setup --mode lite" .Values.worker.address }}:{{ .Values.worker.port }}
+            - --worker-token-file=/var/run/secrets/amp/worker/token
+            {{- end }}
           ports:
             - {name: http, containerPort: {{ .Values.port }}}
           readinessProbe:
@@ -38,6 +42,9 @@ spec:
             # Run outputs; MinIO replaces this directory with the monitoring block.
             - {name: runs, mountPath: /var/lib/amp-sandbox/runs}
             - {name: tmp, mountPath: /tmp}
+            {{- if eq .Values.backend "container" }}
+            - {name: worker-token, mountPath: /var/run/secrets/amp/worker, readOnly: true}
+            {{- end }}
       volumes:
         - name: agents
           configMap:
@@ -46,3 +53,9 @@ spec:
           emptyDir: {sizeLimit: 1Gi}
         - name: tmp
           emptyDir: {sizeLimit: 64Mi}
+        {{- if eq .Values.backend "container" }}
+        - name: worker-token
+          secret:
+            secretName: {{ .Values.worker.tokenSecret }}
+            defaultMode: 0400
+        {{- end }}

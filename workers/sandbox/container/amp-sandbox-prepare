@@ -1,0 +1,25 @@
+#!/bin/sh
+# amp-sandbox-prepare <base commit> < workspace.bundle
+#
+# Run by the Worker as root, once, before the agent's first command: trust the Cloudflare
+# CA, then check out the workspace at the base commit from the git bundle on stdin. Git's
+# data stays in /opt/amp (root only, outside the agent's directory), as agent-microbox
+# keeps its baseline, so the agent can neither read nor rewrite the history the patch is
+# taken against.
+set -eu
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+base=$1
+ca=/etc/cloudflare/certs/cloudflare-containers-ca.crt
+[ -s "$ca" ] || { echo "amp-sandbox-prepare: no Cloudflare CA at $ca" >&2; exit 3; }
+update-ca-certificates >/dev/null
+umask 077
+git_dir=/opt/amp/baseline.git
+g() { git -c core.hooksPath=/dev/null -c protocol.allow=never -c protocol.file.allow=always \
+  --git-dir="$git_dir" --work-tree=/workspace "$@"; }
+cat >/opt/amp/workspace.bundle
+git init --quiet --bare "$git_dir"
+g config core.bare false
+g fetch --quiet --no-tags /opt/amp/workspace.bundle "refs/amp/base:refs/amp/base"
+rm -f /opt/amp/workspace.bundle
+g -c advice.detachedHead=false checkout --quiet --detach "$base"
+chown -R agent:agent /workspace

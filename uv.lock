@@ -35,6 +35,7 @@ name = "amp-cli"
 version = "0.1.0"
 source = { editable = "packages/amp-cli" }
 dependencies = [
+    { name = "amp-sandbox" },
     { name = "httpx2" },
 ]
 
@@ -46,6 +47,7 @@ eval = [
 [package.metadata]
 requires-dist = [
     { name = "amp-eval", marker = "extra == 'eval'", editable = "packages/amp-eval" },
+    { name = "amp-sandbox", editable = "packages/amp-sandbox" },
     { name = "httpx2", specifier = ">=2.18,<3" },
 ]
 provides-extras = ["eval"]

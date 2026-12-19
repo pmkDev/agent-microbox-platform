@@ -1,0 +1,21 @@
+{
+  "name": "amp-sandbox-worker",
+  "private": true,
+  "description": "The container SandboxBackend: a Worker that runs each run in its own Cloudflare Sandbox SDK 1.0 container with deny-by-default egress.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "engines": {
+    "node": ">=22.19.0 <23"
+  },
+  "scripts": {
+    "check": "tsc --noEmit --project tsconfig.json && tsc --noEmit --project test/tsconfig.json",
+    "test": "node --test --test-reporter=spec 'test/*.test.ts'",
+    "dev": "wrangler dev"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "5.20261208.1",
+    "@types/node": "22.20.8",
+    "typescript": "6.0.3",
+    "wrangler": "4.173.1"
+  }
+}

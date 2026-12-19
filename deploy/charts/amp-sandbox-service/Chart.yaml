@@ -1,6 +1,6 @@
 apiVersion: v2
 name: amp-sandbox-service
-description: "The sandbox service: POST /runs and GET /runs/<id>, cluster-internal (fake backend for now)."
+description: "The sandbox service: POST /runs and GET /runs/<id>, cluster-internal (fake or container backend)."
 type: application
 version: 0.1.0
 appVersion: "0.1.0"

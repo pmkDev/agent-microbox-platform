@@ -1,0 +1,14 @@
+#!/bin/sh
+# amp-sandbox-diff <base commit>
+#
+# Run by the Worker as root after the agent exited 0 and every agent process is gone:
+# `git diff --binary` of everything in the workspace against the base commit. External
+# diff drivers and text conversion are off, and the repository configuration is root's,
+# so nothing the agent wrote runs here.
+set -eu
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+base=$1
+g() { git -c core.hooksPath=/dev/null -c core.fsmonitor=false --git-dir=/opt/amp/baseline.git \
+  --work-tree=/workspace "$@"; }
+g add --all --force -- .
+g diff --cached --binary --no-ext-diff --no-textconv "$base"

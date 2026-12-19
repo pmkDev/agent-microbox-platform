@@ -11,6 +11,8 @@ set -euo pipefail
 AMP_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=deploy/lib.sh
 . "$AMP_ROOT/deploy/lib.sh"
+# shellcheck source=deploy/lite.sh
+. "$AMP_ROOT/deploy/lite.sh"
 
 case ${1:-} in
   "") ;;
@@ -24,6 +26,16 @@ ours=0
 # What should be gone but is not; checked at the end.
 left=()
 k3s_uninstall=/usr/local/bin/k3s-uninstall.sh
+
+# --- 0. Lite mode's Worker --------------------------------------------------------------
+# First: wrangler dev, its sandbox containers and the mock model it forwards to run outside
+# k3s, and their pid file is in the state directory.
+amp_step "Container backend: the Worker under wrangler dev, its sandboxes, its model upstream"
+if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
+  amp_lite_down
+else
+  amp_already "docker is not running, so nothing of lite mode is"
+fi
 
 # --- 1. The cluster ---------------------------------------------------------------------
 if [ "$ours" = 1 ]; then
@@ -124,7 +136,13 @@ fi
 # --- 4. Nothing left --------------------------------------------------------------------
 amp_step "Nothing left"
 [ -e "$AMP_STATE_DIR" ] && left+=("$AMP_STATE_DIR")
+if pgrep -f "$AMP_LITE_WORKER_DIR/node_modules/.bin/wrangler dev" >/dev/null 2>&1; then
+  left+=("wrangler dev of workers/sandbox")
+fi
 if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
+  docker inspect "$AMP_LITE_MODEL_CONTAINER" >/dev/null 2>&1 && left+=("docker container $AMP_LITE_MODEL_CONTAINER")
+  [ -n "$(docker ps --all --quiet --filter name=-amp-sandbox-RunSandbox-)" ] &&
+    left+=("sandbox containers of wrangler dev")
   while IFS= read -r ref; do
     [ -n "$ref" ] && left+=("docker image $ref")
   done < <(docker image ls --format '{{.Repository}}:{{.Tag}}' 'localhost/amp/*')

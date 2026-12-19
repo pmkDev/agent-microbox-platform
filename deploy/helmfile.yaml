@@ -18,6 +18,9 @@ environments:
           tag: ""
         kubeApiServer:
           endpoints: []
+        sandbox:
+          backend: fake
+          workerAddress: ""
 
 ---
 repositories:
@@ -74,6 +77,7 @@ releases:
     needs: [amp/amp-base]
     values:
       - values/images.yaml.gotmpl
+      - values/sandbox-service.yaml.gotmpl
 
   - name: amp-exporter
     namespace: amp

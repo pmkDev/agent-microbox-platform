@@ -8,8 +8,18 @@ image:
   pullPolicy: Never
 
 port: 8080
+# fake (T1 stand-in) or container (lite mode: the Worker in workers/sandbox, which ./setup
+# runs under wrangler dev on the node). The microVM backend joins for full mode later.
 backend: fake
 wallClockLimitSeconds: 1800
+
+# The container backend's Worker. ./setup --mode lite sets these (deploy/lite.sh).
+worker:
+  # The node address the Worker listens on (k3s's cni0 bridge, reachable only from pods).
+  address: ""
+  port: 8787
+  # A Secret in the release namespace holding the token the Worker expects, under `token`.
+  tokenSecret: amp-sandbox-worker-token
 
 resources:
   requests: {cpu: 50m, memory: 64Mi}

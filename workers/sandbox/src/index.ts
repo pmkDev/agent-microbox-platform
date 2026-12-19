@@ -1,0 +1,452 @@
+// The container SandboxBackend (spec, Components; ADR-0003, ADR-0009): one container per
+// run, started by a RunSandbox Durable Object with Cloudflare Sandbox SDK 1.0's Container
+// API and `enableInternet: false`. Only HTTP on port 80 and HTTPS on port 443 leave a
+// container, and only through the outbound handlers installed here:
+//
+//   - one handler per allowed host; the only allowed host is the model host, whose
+//     handler injects the Worker's credential (ModelOutbound);
+//   - every other host, HTTP and HTTPS, reaches DeniedOutbound, which records a denial
+//     event and fails the request.
+//
+// The Python ContainerBackend (packages/amp-sandbox, amp_sandbox.container) drives it
+// through the HTTP API below; docs/container-backend.md describes both.
+
+import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
+
+import {
+  type EventRecord,
+  type ExecOutcome,
+  type RunSummary,
+  denial,
+  egressAllowed,
+  event,
+  limitReached,
+  runFinished,
+  summarize,
+  toJsonl,
+} from "./events.ts";
+import { forwardToModel } from "./model.ts";
+import {
+  MAX_BODY_BYTES,
+  MAX_WALL_CLOCK_LIMIT_MS,
+  ProtocolError,
+  SANDBOX_ID,
+  type StartRequest,
+  authorized,
+  newSandboxId,
+  parseAgentImages,
+  parseExecRequest,
+  parseStartRequest,
+  toBase64,
+} from "./protocol.ts";
+
+export interface Env {
+  SANDBOX: DurableObjectNamespace<RunSandbox>;
+  REGISTRY: DurableObjectNamespace<Registry>;
+  /** Bearer token the sandbox service sends. A secret; a dummy locally. */
+  API_TOKEN: string;
+  /** The model credential the model handler injects. A secret; a dummy locally. */
+  MODEL_CREDENTIAL: string;
+  /** The host the agent calls for the model (its ANTHROPIC_BASE_URL). */
+  MODEL_HOST: string;
+  /** Where the model handler forwards to: the mock model locally, Anthropic in the demo. */
+  MODEL_UPSTREAM: string;
+  /** JSON: agent definition image name -> container image (a key of `containers.images`). */
+  AGENT_IMAGES: string;
+}
+
+interface SandboxProps {
+  sandbox: string;
+}
+
+const CA_PATH = "/etc/cloudflare/certs/cloudflare-containers-ca.crt";
+const DUMMY_MODEL_KEY = "dummy-secret-0000";
+const AGENT_USER = "agent";
+const WORKSPACE = "/workspace";
+const MAX_PATCH_BYTES = 16 * 1024 * 1024;
+// A container without a request for longer than the longest run plus this is stopped.
+const INACTIVITY_MARGIN_MS = 10 * 60 * 1000;
+
+// The environment of every agent command. exec() inherits nothing from start(). The image
+// trusts the Cloudflare CA system-wide once amp-sandbox-prepare ran; Node reads only this.
+function agentEnvironment(env: Env): Record<string, string> {
+  return {
+    HOME: "/home/agent",
+    PATH: "/usr/local/bin:/usr/bin:/bin",
+    LANG: "C.UTF-8",
+    ANTHROPIC_API_KEY: DUMMY_MODEL_KEY,
+    ANTHROPIC_BASE_URL: `https://${env.MODEL_HOST}`,
+    NODE_EXTRA_CA_CERTS: CA_PATH,
+  };
+}
+
+// --- Outbound handlers --------------------------------------------------------------------
+
+/** The model host's handler: the key proxy's role inside the Worker. */
+export class ModelOutbound extends WorkerEntrypoint<Env, SandboxProps> {
+  override async fetch(request: Request): Promise<Response> {
+    const forward = await forwardToModel(request, this.env.MODEL_UPSTREAM, this.env.MODEL_CREDENTIAL);
+    if ("refusal" in forward) return forward.refusal;
+    await this.env.SANDBOX.getByName(this.ctx.props.sandbox).allow(request.url);
+    return fetch(forward.request);
+  }
+}
+
+/** Every host without a handler: record a denial and fail the request. */
+export class DeniedOutbound extends WorkerEntrypoint<Env, SandboxProps> {
+  override async fetch(request: Request): Promise<Response> {
+    const url = new URL(request.url);
+    await this.env.SANDBOX.getByName(this.ctx.props.sandbox).deny(url.href);
+    return blocked(url.hostname);
+  }
+}
+
+// A handler can only answer with an HTTP response, and a client treats a 403 as a
+// completed request. The answer is cut short instead: the client reads the reason, then
+// the transfer fails (curl exits 18), so no tool mistakes it for the host's answer.
+function blocked(host: string): Response {
+  const reason = new TextEncoder().encode(`amp: ${host} is blocked: it has no outbound handler\n`);
+  const { readable, writable } = new FixedLengthStream(reason.length + 1);
+  const writer = writable.getWriter();
+  void writer
+    .write(reason)
+    .then(() => writer.abort(new Error("blocked")))
+    .catch(() => undefined);
+  return new Response(readable, { status: 403, headers: { "content-type": "text/plain" } });
+}
+
+// --- One sandbox ----------------------------------------------------------------------------
+
+interface Meta {
+  sandbox: string;
+  runId: string;
+  baseCommit: string;
+  task: string;
+  containerImage: string;
+  startedAt: number;
+}
+
+interface ExecRecord extends ExecOutcome {
+  wallClockLimitMs: number;
+}
+
+export type Result<T> = { ok: true; value: T } | { ok: false; error: "gone" | "conflict" | "start_failed"; message: string };
+
+export interface Outputs {
+  patch: string;
+  events: string;
+  summary: RunSummary;
+}
+
+interface SandboxState extends DurableObjectState {
+  readonly exports: Cloudflare.Exports & {
+    readonly ModelOutbound: LoopbackForExport<typeof ModelOutbound>;
+    readonly DeniedOutbound: LoopbackForExport<typeof DeniedOutbound>;
+  };
+}
+
+/** One run's container, its events and outcome. Named by the sandbox id. */
+export class RunSandbox extends DurableObject<Env> {
+  readonly #container: Container;
+  readonly #exports: SandboxState["exports"];
+
+  constructor(ctx: SandboxState, env: Env) {
+    super(ctx, env);
+    if (ctx.container === undefined) throw new Error("the container binding is not configured");
+    this.#container = ctx.container;
+    this.#exports = ctx.exports;
+  }
+
+  async start(sandbox: string, request: StartRequest, containerImage: string): Promise<Result<null>> {
+    if (this.#meta() !== undefined || this.#container.running) {
+      return { ok: false, error: "conflict", message: `sandbox ${sandbox} exists` };
+    }
+    const image = this.#container.images[containerImage];
+    if (image === undefined) {
+      return { ok: false, error: "start_failed", message: `no container image ${containerImage}` };
+    }
+    const meta: Meta = {
+      sandbox,
+      runId: request.runId,
+      baseCommit: request.baseCommit,
+      task: request.task,
+      containerImage,
+      startedAt: Date.now(),
+    };
+    this.ctx.storage.kv.put("meta", meta);
+    try {
+      this.#container.start({
+        image,
+        enableInternet: false,
+        labels: { "amp-sandbox": sandbox },
+      });
+      // Before any command runs: one handler per allowed host, then everything else.
+      const props = { props: { sandbox } };
+      await this.#container.interceptOutboundHttps(this.env.MODEL_HOST, this.#exports.ModelOutbound(props));
+      await this.#container.interceptOutboundHttps("*", this.#exports.DeniedOutbound(props));
+      await this.#container.interceptAllOutboundHttp(this.#exports.DeniedOutbound(props));
+      await this.#container.setInactivityTimeout(MAX_WALL_CLOCK_LIMIT_MS + INACTIVITY_MARGIN_MS);
+      const prepared = await this.#run(["/usr/local/bin/amp-sandbox-prepare", request.baseCommit], "root", "/", {}, request.bundle);
+      if (prepared.exitCode !== 0) {
+        throw new Error(`the workspace could not be prepared: ${prepared.stderr.slice(-2000)}`);
+      }
+    } catch (cause) {
+      await this.destroy();
+      return { ok: false, error: "start_failed", message: describe(cause) };
+    }
+    this.record(
+      event(request.runId, "run_started", new Date(), {
+        policy: {
+          profiles: request.agent.profiles,
+          project_policy: { commit: request.baseCommit },
+          egress_allow: [this.env.MODEL_HOST],
+          tls_interception: true,
+          secrets: [],
+        },
+        image: request.agent.image,
+        backend: "container",
+        container_image: containerImage,
+      }),
+    );
+    return { ok: true, value: null };
+  }
+
+  async exec(wallClockLimitMs: number): Promise<Result<ExecOutcome>> {
+    const meta = this.#meta();
+    if (meta === undefined || !this.#container.running) return gone(this.ctx.id.name);
+    if (this.ctx.storage.kv.get("exec") !== undefined) {
+      return { ok: false, error: "conflict", message: "the task already ran" };
+    }
+    this.ctx.storage.kv.put("exec", "running");
+    const abort = new AbortController();
+    let limitHit = false;
+    const timer = setTimeout(() => {
+      limitHit = true;
+      abort.abort();
+    }, wallClockLimitMs);
+    let exitCode: number | null = null;
+    try {
+      const process = await this.#container.exec(["/bin/sh", "-c", meta.task], {
+        cwd: WORKSPACE,
+        user: AGENT_USER,
+        env: agentEnvironment(this.env),
+        stdout: "ignore",
+        stderr: "ignore",
+        signal: abort.signal,
+      });
+      const code = await process.exitCode.catch(() => null);
+      exitCode = limitHit ? null : code;
+    } catch (cause) {
+      if (!limitHit && this.#meta() === undefined) return gone(meta.sandbox);
+      if (!limitHit) throw cause;
+    } finally {
+      clearTimeout(timer);
+    }
+    if (this.#meta() === undefined || !this.#container.running) return gone(meta.sandbox);
+    // Whatever the agent left running stops now, so nothing changes the workspace or
+    // reaches a handler after the run.
+    await this.#run(["/bin/sh", "-c", "kill -KILL -1 2>/dev/null; exit 0"], AGENT_USER, "/", {}).catch(() => undefined);
+    const outcome: ExecRecord = { exitCode, limitReached: limitHit, wallClockLimitMs };
+    if (limitHit) this.record(limitReached(meta.runId, wallClockLimitMs, new Date()));
+    this.ctx.storage.kv.put("exec", outcome);
+    return { ok: true, value: { exitCode, limitReached: limitHit } };
+  }
+
+  async collect(): Promise<Result<Outputs>> {
+    const meta = this.#meta();
+    if (meta === undefined || !this.#container.running) return gone(this.ctx.id.name);
+    const outcome = this.ctx.storage.kv.get<ExecRecord | "running">("exec");
+    if (outcome === undefined || outcome === "running") {
+      return { ok: false, error: "conflict", message: "the task has not run" };
+    }
+    let patch: Uint8Array = new Uint8Array();
+    if (!outcome.limitReached && outcome.exitCode === 0) {
+      // Like microbox: a patch is collected only after the agent exited 0.
+      const diff = await this.#run(["/usr/local/bin/amp-sandbox-diff", meta.baseCommit], "root", "/", {});
+      if (diff.exitCode !== 0) throw new Error(`the patch could not be collected: ${diff.stderr.slice(-2000)}`);
+      if (diff.stdout.length > MAX_PATCH_BYTES) throw new Error("the patch is larger than 16 MiB");
+      patch = diff.stdout;
+    }
+    let summary = this.ctx.storage.kv.get<RunSummary>("summary");
+    if (summary === undefined) {
+      summary = summarize(meta.runId, this.#events(), outcome, Date.now() - meta.startedAt, outcome.wallClockLimitMs);
+      this.record(runFinished(summary, new Date()));
+      this.ctx.storage.kv.put("summary", summary);
+    }
+    return { ok: true, value: { patch: toBase64(patch), events: toJsonl(this.#events()), summary } };
+  }
+
+  /** Stop the container and forget the run. Idempotent; safe while exec runs. */
+  async destroy(): Promise<void> {
+    this.ctx.storage.kv.delete("meta");
+    try {
+      if (this.#container.running) await this.#container.destroy();
+    } finally {
+      await this.ctx.storage.deleteAll();
+    }
+  }
+
+  alive(): boolean {
+    return this.#meta() !== undefined && this.#container.running;
+  }
+
+  /** An event from an outbound handler or this object; dropped once the run is gone. */
+  record(record: EventRecord): void {
+    const meta = this.#meta();
+    if (meta === undefined) return;
+    const sequence = (this.ctx.storage.kv.get<number>("sequence") ?? 0) + 1;
+    this.ctx.storage.kv.put("sequence", sequence);
+    this.ctx.storage.kv.put(`event:${String(sequence).padStart(8, "0")}`, { ...record, run_id: meta.runId });
+  }
+
+  allow(href: string): void {
+    const meta = this.#meta();
+    if (meta !== undefined) this.record(egressAllowed(meta.runId, new URL(href), new Date()));
+  }
+
+  deny(href: string): void {
+    const meta = this.#meta();
+    if (meta !== undefined) this.record(denial(meta.runId, new URL(href), new Date()));
+  }
+
+  #meta(): Meta | undefined {
+    return this.ctx.storage.kv.get<Meta>("meta");
+  }
+
+  #events(): EventRecord[] {
+    return Array.from(this.ctx.storage.kv.list<EventRecord>({ prefix: "event:" }), ([, record]) => record);
+  }
+
+  async #run(
+    argv: string[],
+    user: string,
+    cwd: string,
+    env: Record<string, string>,
+    stdin?: Uint8Array,
+  ): Promise<{ exitCode: number; stdout: Uint8Array; stderr: string }> {
+    const process = await this.#container.exec(argv, {
+      cwd,
+      user,
+      env: { PATH: "/usr/local/bin:/usr/bin:/bin", ...env },
+      ...(stdin === undefined ? {} : { stdin: new Blob([stdin]).stream() }),
+    });
+    const output = await process.output();
+    return { exitCode: output.exitCode, stdout: new Uint8Array(output.stdout), stderr: new TextDecoder().decode(output.stderr) };
+  }
+}
+
+function gone(sandbox: string | undefined): { ok: false; error: "gone"; message: string } {
+  return { ok: false, error: "gone", message: `sandbox ${sandbox ?? "(unknown)"} does not exist` };
+}
+
+// --- The list of sandboxes ------------------------------------------------------------------
+
+/** Which sandboxes exist, so `live()` and `amp kill` reach every one. A single instance. */
+export class Registry extends DurableObject<Env> {
+  add(sandbox: string): void {
+    this.ctx.storage.kv.put(sandbox, true);
+  }
+
+  remove(sandbox: string): void {
+    this.ctx.storage.kv.delete(sandbox);
+  }
+
+  list(): string[] {
+    return Array.from(this.ctx.storage.kv.list(), ([sandbox]) => sandbox);
+  }
+}
+
+// --- HTTP API -------------------------------------------------------------------------------
+
+const ROUTE = /^\/v1\/sandboxes(?:\/([^/]+)(?:\/(exec|outputs))?)?$/;
+
+export default {
+  async fetch(request: Request, env: Env): Promise<Response> {
+    const url = new URL(request.url);
+    if (url.pathname === "/healthz" && request.method === "GET") return Response.json({ ok: true });
+    if (!authorized(request.headers.get("authorization"), env.API_TOKEN)) {
+      return Response.json({ error: "unauthorized" }, { status: 401 });
+    }
+    const match = ROUTE.exec(url.pathname);
+    if (match === null) return Response.json({ error: "not found" }, { status: 404 });
+    const [, sandbox, resource] = match;
+    if (sandbox !== undefined && !SANDBOX_ID.test(sandbox)) {
+      return Response.json({ error: "not a sandbox id" }, { status: 404 });
+    }
+    const registry = env.REGISTRY.getByName("registry");
+    try {
+      if (sandbox === undefined && request.method === "POST") return await start(request, env, registry);
+      if (sandbox === undefined && request.method === "GET") return Response.json({ sandboxes: await live(env, registry) });
+      if (sandbox === undefined) return methodNotAllowed();
+      const stub = env.SANDBOX.getByName(sandbox);
+      if (resource === "exec" && request.method === "POST") {
+        const { wallClockLimitMs } = parseExecRequest(await body(request));
+        return answer(await stub.exec(wallClockLimitMs), (outcome) => ({
+          exit_code: outcome.exitCode,
+          limit_reached: outcome.limitReached,
+        }));
+      }
+      if (resource === "outputs" && request.method === "GET") return answer(await stub.collect(), (outputs) => outputs);
+      if (resource === undefined && request.method === "DELETE") {
+        await stub.destroy();
+        await registry.remove(sandbox);
+        return new Response(null, { status: 204 });
+      }
+      return methodNotAllowed();
+    } catch (cause) {
+      if (cause instanceof ProtocolError) return Response.json({ error: cause.message }, { status: cause.status });
+      console.error({ event: "amp-sandbox.request.failed", path: url.pathname, error: describe(cause) });
+      return Response.json({ error: "the sandbox request failed" }, { status: 500 });
+    }
+  },
+} satisfies ExportedHandler<Env>;
+
+async function start(request: Request, env: Env, registry: DurableObjectStub<Registry>): Promise<Response> {
+  const parsed = parseStartRequest(await body(request));
+  const containerImage = parseAgentImages(env.AGENT_IMAGES).get(parsed.agent.image);
+  if (containerImage === undefined) {
+    throw new ProtocolError(422, `no container image for agent image ${parsed.agent.image}`);
+  }
+  const sandbox = newSandboxId();
+  // Registered first, so a sandbox is never alive without being listed.
+  await registry.add(sandbox);
+  const started = await env.SANDBOX.getByName(sandbox).start(sandbox, parsed, containerImage);
+  if (!started.ok) {
+    await registry.remove(sandbox);
+    return Response.json({ error: started.error, message: started.message }, { status: started.error === "conflict" ? 409 : 422 });
+  }
+  return Response.json({ sandbox }, { status: 201 });
+}
+
+async function live(env: Env, registry: DurableObjectStub<Registry>): Promise<string[]> {
+  const sandboxes: string[] = [];
+  for (const sandbox of await registry.list()) {
+    if (await env.SANDBOX.getByName(sandbox).alive()) sandboxes.push(sandbox);
+    else await registry.remove(sandbox);
+  }
+  return sandboxes;
+}
+
+function answer<T>(result: Result<T>, render: (value: T) => unknown): Response {
+  if (result.ok) return Response.json(render(result.value));
+  const status = result.error === "gone" ? 410 : result.error === "conflict" ? 409 : 422;
+  return Response.json({ error: result.error, message: result.message }, { status });
+}
+
+async function body(request: Request): Promise<unknown> {
+  const length = Number(request.headers.get("content-length") ?? "0");
+  if (length > MAX_BODY_BYTES) throw new ProtocolError(413, "the body is too large");
+  try {
+    return JSON.parse(await request.text()) as unknown;
+  } catch {
+    throw new ProtocolError(400, "the body is not JSON");
+  }
+}
+
+function methodNotAllowed(): Response {
+  return Response.json({ error: "method not allowed" }, { status: 405 });
+}
+
+function describe(cause: unknown): string {
+  return cause instanceof Error ? cause.message : String(cause);
+}

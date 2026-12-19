@@ -1,4 +1,4 @@
-# The sandbox service image (fake backend for now).
+# The sandbox service image (fake or container backend).
 # Python on Debian slim, non-root, no bytecode written at run time, so it runs on a
 # read-only root filesystem (mount an emptyDir at /tmp). Build from the repository root:
 #
@@ -23,11 +23,20 @@ COPY packages ./packages
 RUN uv sync --locked --no-dev --no-editable --package amp-sandbox-service
 
 FROM docker.io/library/python:3.13.18-slim-trixie@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7
+# git: the backends check out workspaces (the container backend bundles the base commit
+# for the Worker). Debian's package from the pinned base's release.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends git \
+    && rm -rf /var/lib/apt/lists/*
 COPY --from=build /opt/amp/venv /opt/amp/venv
 ENV PATH=/opt/amp/venv/bin:$PATH \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     HOME=/tmp
+# The scenario workspace (amp_sandbox.scenario_workspace), at its pinned commit; owned by
+# the service's user, so git reads it without a safe.directory exception.
+RUN python -m amp_sandbox.scenario_workspace /opt/amp/scenario-workspace \
+    && chown -R 65532:65532 /opt/amp/scenario-workspace
 # Numeric, so Kubernetes can verify runAsNonRoot; the same UID as the Rust images.
 USER 65532:65532
 EXPOSE 8080

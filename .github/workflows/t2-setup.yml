@@ -41,14 +41,20 @@ jobs:
           sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
           df -h /
 
+      # Lite mode runs the container backend's Worker under wrangler dev, which needs Node 22.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: workers/sandbox/.node-version
+
       # Lite mode: the hosted runner's /dev/kvm is not open to the runner user, and full
-      # mode deploys the same stack until the microVM backend lands. The runner is smaller
+      # mode has no microVM backend yet. Lite mode deploys the container backend and its
+      # smoke test adds scenarios (a), (b) and (d). The runner is smaller
       # than AMP's proposed minimum, which this stack does not need yet.
       - name: ./setup
         run: ./setup --non-interactive --mode lite --allow-undersized 2>&1 | tee "$RUNNER_TEMP/setup-1.log"
 
       - name: Smoke test evidence
-        run: cat docs/evidence/setup/smoke-pii-round-trip.json
+        run: cat docs/evidence/setup/smoke-*.json
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
@@ -59,6 +65,7 @@ jobs:
             docs/evidence/setup/
             ${{ runner.temp }}/setup-1.log
             ${{ env.AMP_STATE_DIR }}/*.log
+            ${{ env.AMP_STATE_DIR }}/lite/*.log
 
       - name: A second ./setup changes nothing
         run: |
@@ -116,6 +123,12 @@ jobs:
           done
           if systemctl list-unit-files k3s.service | grep -q k3s; then
             echo "::error::left behind: the k3s unit"; left=1
+          fi
+          if pgrep -f 'workers/sandbox/node_modules/.bin/wrangler dev'; then
+            echo "::error::left behind: wrangler dev"; left=1
+          fi
+          if [ -n "$(docker ps --all --quiet --filter name=-amp-sandbox-RunSandbox- --filter name=amp-lite-model)" ]; then
+            echo "::error::left behind: lite mode's containers"; left=1
           fi
           if [ -n "$(docker image ls --quiet 'localhost/amp/*')" ]; then
             echo "::error::left behind: AMP images in docker"; left=1

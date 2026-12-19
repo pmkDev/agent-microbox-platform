@@ -4,7 +4,8 @@
   ``workspace_repository``, ``base_commit`` and ``task`` starts a run and answers
   202 with its run id. Any other field, and an agent given as anything but a name,
   is refused with 422: a caller can never supply or extend an agent definition.
-- ``GET /runs`` lists runs, ``GET /runs/<id>`` shows one.
+- ``GET /runs`` lists runs, ``GET /runs/<id>`` shows one, and
+  ``GET /runs/<id>/outputs/<patch|events|summary>`` serves one of its stored outputs.
 - ``POST /kill`` ends every running run and destroys every sandbox of the backend.
 
 Each run goes through the SandboxBackend (start, exec, collect, destroy) on a
@@ -36,7 +37,7 @@ from amp_sandbox.run import open_sandbox
 from starlette.applications import Starlette
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
-from starlette.responses import JSONResponse
+from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
 from amp_sandbox_service.agents import load_agent_definitions
@@ -47,6 +48,11 @@ KILLED = "killed"
 _REQUEST_FIELDS = ("agent", "workspace_repository", "base_commit", "task")
 _MAX_FIELD_BYTES = 64 * 1024
 _MAX_BODY_BYTES = 4 * _MAX_FIELD_BYTES
+_OUTPUT_TYPES = {
+    "patch": "text/x-diff",
+    "events": "application/jsonl",
+    "summary": "application/json",
+}
 
 
 class RequestRefusedError(Exception):
@@ -148,6 +154,13 @@ class _Runs:
         with self._lock:
             run = self._runs.get(run_id)
             return None if run is None else run.view()
+
+    def output(self, run_id: str, name: str) -> bytes | None:
+        """A stored output of a run, or ``None`` when there is no such run or output."""
+        with self._lock:
+            run = self._runs.get(run_id)
+            key = None if run is None else run.outputs.get(name)
+        return None if key is None else self._store.get(key)
 
     def kill(self) -> dict[str, object]:
         """End every running run and destroy every sandbox the backend has."""
@@ -252,6 +265,15 @@ def create_app(
             return _error(404, "no such run")
         return JSONResponse(view)
 
+    async def get_output(request: Request) -> Response:
+        name = str(request.path_params["name"])
+        if name not in _OUTPUT_TYPES:
+            return _error(404, "no such output")
+        data = runs.output(str(request.path_params["run_id"]), name)
+        if data is None:
+            return _error(404, "no such run or output")
+        return Response(data, media_type=_OUTPUT_TYPES[name])
+
     async def kill(_: Request) -> JSONResponse:
         return JSONResponse(await run_in_threadpool(runs.kill))
 
@@ -267,6 +289,7 @@ def create_app(
             Route("/runs", post_run, methods=["POST"]),
             Route("/runs", list_runs, methods=["GET"]),
             Route("/runs/{run_id}", get_run, methods=["GET"]),
+            Route("/runs/{run_id}/outputs/{name}", get_output, methods=["GET"]),
             Route("/kill", kill, methods=["POST"]),
         ],
         lifespan=lifespan,

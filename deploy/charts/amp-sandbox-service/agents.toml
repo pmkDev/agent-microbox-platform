@@ -6,3 +6,11 @@
 image = "microbox-claude"
 profiles = ["amp-host-service"]
 secret_source = "key-proxy"
+
+# The scenarios' scripted agents (amp run forbidden-host | key-hunt | coding-task): shell
+# scripts as the task, no model credential of their own. In lite mode the Worker runs them
+# in its sandbox image (workers/sandbox, AGENT_IMAGES).
+[agents.scripted]
+image = "scripted"
+profiles = ["offline"]
+secret_source = "worker"

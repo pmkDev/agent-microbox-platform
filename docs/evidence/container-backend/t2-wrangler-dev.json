@@ -1,0 +1,82 @@
+{
+  "evidence": "T2: the SandboxBackend contract suite and the egress test against the container backend under local wrangler dev (Docker 29.9.3, wrangler 4.173.1, Linux x86_64)",
+  "command": "uv run --locked pytest -v packages/amp-sandbox/tests/t2_container_backend.py",
+  "recorded_at": "2026-12-19T23:51:27Z",
+  "passed": 16,
+  "failed": 2,
+  "failures_explained": "docs/limits.md#lite-mode-limits: wrangler dev's egress sidecar exempts the Docker bridge network and intercepts UDP only on port 53",
+  "tests": [
+    {
+      "test": "TestContainerBackend::test_the_event_file_comes_back",
+      "result": "passed"
+    },
+    {
+      "test": "TestContainerBackend::test_the_output_is_a_patch_against_the_base_commit",
+      "result": "passed"
+    },
+    {
+      "test": "TestContainerBackend::test_a_forbidden_host_is_blocked_and_reported_as_a_denial_event",
+      "result": "passed"
+    },
+    {
+      "test": "TestContainerBackend::test_the_agent_sees_only_a_dummy_key",
+      "result": "passed"
+    },
+    {
+      "test": "TestContainerBackend::test_the_sandbox_is_destroyed_after_the_run_ends[success]",
+      "result": "passed"
+    },
+    {
+      "test": "TestContainerBackend::test_the_sandbox_is_destroyed_after_the_run_ends[failure]",
+      "result": "passed"
+    },
+    {
+      "test": "TestContainerBackend::test_a_failed_agent_keeps_no_patch_and_reports_its_exit_code",
+      "result": "passed"
+    },
+    {
+      "test": "TestContainerBackend::test_the_sandbox_is_destroyed_after_a_limit",
+      "result": "passed"
+    },
+    {
+      "test": "TestContainerBackend::test_the_sandbox_is_destroyed_after_an_exception",
+      "result": "passed"
+    },
+    {
+      "test": "TestContainerBackend::test_a_start_that_fails_leaves_no_sandbox",
+      "result": "passed"
+    },
+    {
+      "test": "TestContainerBackend::test_destroy_during_exec_ends_the_task",
+      "result": "passed"
+    },
+    {
+      "test": "TestEgress::test_a_forbidden_host_is_blocked_over_http_and_https",
+      "result": "passed"
+    },
+    {
+      "test": "TestEgress::test_the_allowed_host_works_and_carries_only_the_worker_credential",
+      "result": "passed"
+    },
+    {
+      "test": "TestEgress::test_the_exporter_reads_the_event_file_and_summary",
+      "result": "passed"
+    },
+    {
+      "test": "TestEgress::test_a_non_http_port_on_a_public_address_is_blocked",
+      "result": "passed"
+    },
+    {
+      "test": "TestEgress::test_dns_answers_no_real_address",
+      "result": "passed"
+    },
+    {
+      "test": "TestEgress::test_services_on_the_docker_host_are_not_reachable",
+      "result": "failed"
+    },
+    {
+      "test": "TestEgress::test_udp_does_not_leave_the_sandbox",
+      "result": "failed"
+    }
+  ]
+}

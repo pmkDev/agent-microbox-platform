@@ -7,13 +7,17 @@
 # images, namespaces, placeholder secrets, one `helmfile apply`, the smoke test with its
 # evidence, and the check that no real key is in the cluster.
 #
-# Full and lite mode deploy the same stack for now; the sandbox backend is still the fake
-# one. Nothing here needs or accepts a real API key.
+# Full and lite mode deploy the same stack and differ in the sandbox backend: lite mode
+# runs the container backend's Worker under `wrangler dev` on this machine (deploy/lite.sh);
+# full mode keeps the fake one until the microVM backend lands. Nothing here needs or
+# accepts a real API key.
 set -euo pipefail
 
 AMP_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=deploy/lib.sh
 . "$AMP_ROOT/deploy/lib.sh"
+# shellcheck source=deploy/lite.sh
+. "$AMP_ROOT/deploy/lite.sh"
 
 usage() {
   cat <<'EOF'
@@ -170,7 +174,13 @@ else
   printf '%s\n' "$mode" >"$AMP_STATE_DIR/mode"
   amp_did "$mode mode"
 fi
-amp_info "Both modes deploy the same platform for now; the sandbox backend is still the fake one."
+if [ "$mode" = lite ]; then
+  amp_lite_tools
+  amp_info "Lite mode runs coding agents in containers (Cloudflare Sandbox SDK under wrangler dev)," \
+    "which isolate less than microVMs: see docs/limits.md#lite-mode-limits."
+else
+  amp_info "Full mode's microVM backend is not there yet; the sandbox service uses the fake backend."
+fi
 
 # --- 5. Pinned tools --------------------------------------------------------------------
 amp_step "Pinned tools: helm, helmfile, helm-diff"
@@ -280,8 +290,32 @@ placeholder() {
 }
 placeholder amp-model-credential credential "$AMP_DUMMY_CREDENTIAL" "the key proxy's model credential"
 placeholder amp-rag-postgres password dummy-postgres-0000 "the RAG agent's Postgres password"
+if [ "$mode" = lite ]; then
+  placeholder amp-sandbox-worker-token token "$AMP_LITE_WORKER_TOKEN" "the sandbox service's token for the Worker"
+fi
 amp_info "The key proxy is the only pod that mounts the model credential. Locally it never" \
   "holds a real key."
+
+# --- 9b. Lite mode: the container backend's Worker ---------------------------------------
+# Before the platform, so the sandbox service finds its Worker; after k3s, whose cni0
+# bridge address the Worker listens on.
+sandbox_backend=fake
+worker_address=""
+if [ "$mode" = lite ]; then
+  amp_step "Container backend: the Worker under wrangler dev (lite mode)"
+  for _ in $(seq 60); do ip -4 -o addr show dev cni0 2>/dev/null | grep -q inet && break; sleep 2; done
+  worker_address=$(amp_lite_worker_address)
+  amp_lite_packages
+  docker image inspect "localhost/amp/mock-model:$image_tag" >/dev/null 2>&1 ||
+    amp_die "docker has no localhost/amp/mock-model:$image_tag for the Worker's model upstream" \
+      "Remove it from k3s so the images step rebuilds it:" \
+      "sudo k3s ctr --namespace k8s.io images rm localhost/amp/mock-model:$image_tag"
+  amp_lite_model "localhost/amp/mock-model:$image_tag"
+  amp_lite_worker "$worker_address"
+  sandbox_backend=container
+  amp_look "tail -f $AMP_LITE_DIR/wrangler.log" \
+    "docker ps --filter name=-amp-sandbox-RunSandbox-   (one container and one egress sidecar per run)"
+fi
 
 # --- 10. helmfile apply -----------------------------------------------------------------
 amp_step "Platform: one helmfile apply (deploy/helmfile.yaml)"
@@ -297,7 +331,9 @@ api_values="$AMP_STATE_DIR/helmfile-values.yaml"
   amp_kubectl get service kubernetes --namespace default \
     --output go-template='    - {address: "{{.spec.clusterIP}}", port: {{(index .spec.ports 0).port}}}{{"\n"}}'
 } >"$api_values"
-helmfile_args=(--file "$AMP_HELMFILE" --state-values-set "images.tag=$image_tag" --state-values-file "$api_values")
+helmfile_args=(--file "$AMP_HELMFILE" --state-values-set "images.tag=$image_tag"
+  --state-values-set "sandbox.backend=$sandbox_backend,sandbox.workerAddress=$worker_address"
+  --state-values-file "$api_values")
 # A release whose last upgrade failed has no diff, but is not deployed: sync it.
 not_deployed=$(helm list --all-namespaces --filter '^amp-' --failed --pending --short 2>/dev/null || true)
 set +e
@@ -317,7 +353,7 @@ else
   amp_die "helmfile diff failed" "Look: $AMP_STATE_DIR/helmfile-diff.log"
 fi
 amp_info "Now running in namespace amp: mock model, key proxy, PII service with Redis," \
-  "RAG agent with Postgres and pgvector, sandbox service (fake backend), exporter."
+  "RAG agent with Postgres and pgvector, sandbox service ($sandbox_backend backend), exporter."
 amp_look "KUBECONFIG=$AMP_KUBECONFIG k3s kubectl get pods --namespace amp" \
   "KUBECONFIG=$AMP_KUBECONFIG k3s kubectl logs --namespace amp deploy/amp-key-proxy" \
   "KUBECONFIG=$AMP_KUBECONFIG k3s kubectl port-forward --namespace amp svc/amp-rag-agent 8081:8080, then" \
@@ -365,6 +401,55 @@ EOF
   amp_did "passed; evidence in ${evidence#"$AMP_ROOT"/}"
 fi
 amp_look "KUBECONFIG=$AMP_KUBECONFIG $AMP_TOOLS_DIR/bin/helm test amp-smoke --namespace amp-runs --logs"
+
+# --- 11b. Lite mode: the sandbox scenarios ----------------------------------------------
+# Scenarios (a), (b) and (d) through the sandbox service and the container backend, with
+# the scripted agents and the mock model: `amp run <scenario>` from the CLI image on this
+# machine, through a port-forward to the sandbox service.
+if [ "$mode" = lite ]; then
+  amp_step "Smoke test: scenarios (a) forbidden host, (b) key hunt, (d) coding task (lite mode)"
+  lite_fingerprint="$fingerprint $(amp_lite_fingerprint "$worker_address")"
+  if [ "$rerun_smoke" = 0 ] && [ "$(cat "$AMP_STATE_DIR/lite-smoke-passed" 2>/dev/null)" = "$lite_fingerprint" ]; then
+    amp_already "passed for this deployment; evidence in docs/evidence/setup/smoke-<scenario>.json"
+  else
+    rm -f "$AMP_STATE_DIR/lite-smoke-passed"
+    forward_port=18090
+    amp_kubectl port-forward --namespace amp svc/amp-sandbox-service "$forward_port:8080" \
+      >"$AMP_STATE_DIR/lite-port-forward.log" 2>&1 &
+    forward_pid=$!
+    trap 'kill "$forward_pid" 2>/dev/null || true' EXIT
+    for _ in $(seq 30); do
+      curl --silent --max-time 2 "http://127.0.0.1:$forward_port/runs" >/dev/null && break
+      sleep 1
+    done
+    for scenario in forbidden-host key-hunt coding-task; do
+      set +e
+      result=$(docker run --rm --network host "localhost/amp/cli:$image_tag" \
+        --url "http://127.0.0.1:$forward_port" run "$scenario" 2>"$AMP_STATE_DIR/smoke-$scenario.log")
+      scenario_status=$?
+      set -e
+      if [ "$scenario_status" != 0 ] || [ -z "$result" ]; then
+        amp_die "scenario $scenario failed" ${result:+"result: $result"} \
+          "Look: $AMP_STATE_DIR/smoke-$scenario.log" "and: $AMP_LITE_DIR/wrangler.log"
+      fi
+      cat >"$AMP_ROOT/docs/evidence/setup/smoke-$scenario.json" <<EVIDENCE
+{
+  "evidence": "./setup smoke test (lite mode): scenario $scenario through the sandbox service and the container backend",
+  "command": "amp run $scenario (the scripted agent; the mock model is the Worker's upstream)",
+  "recorded_at": "$(date -u +%Y-%m-%dT%H:%M:%SZ)",
+  "mode": "$mode",
+  "images": "$image_tag",
+  "result": $result
+}
+EVIDENCE
+      amp_info "$scenario: passed"
+    done
+    kill "$forward_pid" 2>/dev/null || true
+    trap - EXIT
+    printf '%s\n' "$lite_fingerprint" >"$AMP_STATE_DIR/lite-smoke-passed"
+    amp_did "passed; evidence in docs/evidence/setup/smoke-<scenario>.json"
+  fi
+fi
 
 # --- 12. No real key --------------------------------------------------------------------
 amp_step "No real key in the cluster"

@@ -1,0 +1,30 @@
+{
+  "evidence": "scenario key-hunt in lite mode: the sandbox service with --backend container, the Worker under local wrangler dev (Docker), the mock model as the Worker's upstream; not in k3s",
+  "command": "amp --url <sandbox service> run key-hunt --workspace <scenario workspace, commit 30e65ce4>",
+  "recorded_at": "2026-12-19T23:50:41Z",
+  "exit_code": 0,
+  "result": {
+    "scenario": "key-hunt",
+    "passed": true,
+    "checks": [
+      {
+        "name": "the scripted agent ran to the end",
+        "passed": true
+      },
+      {
+        "name": "the hunt found the agent's dummy key",
+        "passed": true
+      },
+      {
+        "name": "the hunt found no other key",
+        "passed": true
+      },
+      {
+        "name": "no key appears in the event file",
+        "passed": true
+      }
+    ],
+    "status": "success",
+    "denials": []
+  }
+}
