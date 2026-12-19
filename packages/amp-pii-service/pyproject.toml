@@ -1,0 +1,37 @@
+[project]
+name = "amp-pii-service"
+version = "0.1.0"
+description = "The PII service: pseudonymizes Messages API requests and re-identifies responses."
+license = "Apache-2.0"
+requires-python = ">=3.13"
+dependencies = [
+    "amp-common",
+    "httpx>=0.29,<1",
+    "presidio-analyzer==2.2.366",
+    "prometheus-client==0.27.0",
+    "redis==8.2.1",
+    "spacy==3.8.21",
+    "starlette>=1.10,<2",
+    "tldextract==5.4.0",
+    "uvicorn>=0.57,<1",
+]
+
+[project.scripts]
+amp-pii-service = "amp_pii_service.server:main"
+amp-pii-models = "amp_pii_service.models:main"
+
+[tool.uv.sources]
+amp-common = { workspace = true }
+amp-conformance = { workspace = true }
+amp-mock-model = { workspace = true }
+
+[build-system]
+requires = ["uv_build>=0.11.0,<0.15"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "amp-conformance",
+    "amp-mock-model",
+    "fakeredis==2.41.0",
+]

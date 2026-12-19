@@ -11,6 +11,8 @@ Terms from agent-microbox (box, runtime, agent, profile, project policy, placeho
 | **Lite mode** | AMP with containers on Cloudflare. Isolates less than full mode, and says so. | demo mode |
 | **Forwarder** | Container next to microbox in a run's pod. The box reaches it on loopback; it attaches the run id and the pod's identity and passes model calls to the PII service. | sidecar proxy (ambiguous) |
 | **PII service** | Pseudonymizes model requests and re-identifies responses. Holds the pseudonym mapping, which never leaves it. | PII gateway |
+| **Pseudonym** | What the PII service puts in place of a detected value, `[[<ENTITY_TYPE>_<tag>]]`, e.g. `[[PERSON_k7m2qx]]`. Stable within a session, different across sessions. | placeholder (taken by agent-microbox) |
+| **Session** | The scope of a pseudonym mapping: a run id for a boxed agent, a chat session for the RAG agent. Expires after a TTL without use. | |
 | **Key proxy** | The only component that holds real model API keys. Injects them and reaches only the model API. | gateway |
 | **Agent definition** | Reviewed file in this repo naming an agent's image, profiles and secret source. Read from deployed config, never from request input. | |
 | **Upstream** | What the key proxy forwards model calls to: the mock model, Ollama, or Anthropic. | backend (taken by sandbox backend) |
