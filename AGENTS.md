@@ -55,7 +55,7 @@ uv run --locked pip-audit --strict --disable-pip --require-hashes \
   --requirement /tmp/amp-requirements.txt     # known vulnerabilities in uv.lock
 ```
 
-CI (`.github/workflows/ci.yml`) runs all of these on every push and pull request; `.github/workflows/t2-setup.yml` runs `./setup` and `./teardown` on a GitHub-hosted runner. The image scan joins once images are published.
+CI (`.github/workflows/ci.yml`) runs all of these except the platform lines on every push and pull request; `.github/workflows/t2-setup.yml` runs `./setup` and `./teardown` on a GitHub-hosted runner. The image scan joins once images are published.
 
 ## Pins
 

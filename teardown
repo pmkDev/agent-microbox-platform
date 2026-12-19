@@ -58,7 +58,7 @@ else
       amp_install_tools >/dev/null
       helmfile --file "$AMP_HELMFILE" destroy >"$AMP_STATE_DIR/helmfile-destroy.log" 2>&1 ||
         amp_die "helmfile destroy failed" "Look: $AMP_STATE_DIR/helmfile-destroy.log"
-      amp_did "Helm releases destroyed: $releases"
+      amp_did "Helm releases destroyed: ${releases% }"
     else
       amp_already "no AMP Helm release"
     fi

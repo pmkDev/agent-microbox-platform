@@ -51,11 +51,14 @@ jobs:
         run: cat docs/evidence/setup/smoke-pii-round-trip.json
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
         with:
           name: setup-evidence
+          if-no-files-found: ignore
           path: |
             docs/evidence/setup/
             ${{ runner.temp }}/setup-1.log
+            ${{ env.AMP_STATE_DIR }}/*.log
 
       - name: A second ./setup changes nothing
         run: |
@@ -118,3 +121,13 @@ jobs:
             echo "::error::left behind: AMP images in docker"; left=1
           fi
           exit "$left"
+
+      # On failure: what the cluster looked like, while it still exists.
+      - name: Cluster state
+        if: failure()
+        run: |
+          export KUBECONFIG="$AMP_STATE_DIR/kubeconfig"
+          k3s kubectl get pods,events --all-namespaces || true
+          k3s kubectl describe pods --namespace amp || true
+          k3s kubectl describe pods --namespace amp-runs || true
+          tail -n 100 "$AMP_STATE_DIR"/*.log || true

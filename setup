@@ -224,6 +224,7 @@ images=(
   "pii-service packages/amp-pii-service/Dockerfile"
   "sandbox-service packages/amp-sandbox-service/Dockerfile"
   "exporter packages/amp-exporter/Dockerfile"
+  "rag-agent packages/amp-rag-agent/Dockerfile"
   "cli packages/amp-cli/Dockerfile"
 )
 source_digest() {
@@ -263,18 +264,24 @@ else
 fi
 
 # --- 9. Placeholder secrets -------------------------------------------------------------
-# The key proxy's credential, a dummy. Created here, not by Helm, so no credential ever
-# passes through Helm values or release records; an existing Secret is never overwritten.
+# Created here, not by Helm, so no secret value ever passes through Helm values or release
+# records; an existing Secret is never overwritten (a real value is injected at deploy
+# time, never on a developer machine).
 amp_step "Placeholder secrets"
-if amp_kubectl get secret --namespace amp amp-model-credential >/dev/null 2>&1; then
-  amp_already "Secret amp/amp-model-credential"
-else
-  amp_kubectl create secret generic amp-model-credential --namespace amp \
-    --from-literal=credential="$AMP_DUMMY_CREDENTIAL" >/dev/null
-  amp_kubectl label secret amp-model-credential --namespace amp app.kubernetes.io/part-of=amp >/dev/null
-  amp_did "Secret amp/amp-model-credential with the dummy $AMP_DUMMY_CREDENTIAL"
-fi
-amp_info "The key proxy is the only pod that mounts it. Locally it never holds a real key."
+# placeholder <name> <key> <dummy value> <what it is>
+placeholder() {
+  if amp_kubectl get secret --namespace amp "$1" >/dev/null 2>&1; then
+    amp_already "Secret amp/$1 ($4)"
+  else
+    amp_kubectl create secret generic "$1" --namespace amp --from-literal="$2=$3" >/dev/null
+    amp_kubectl label secret "$1" --namespace amp app.kubernetes.io/part-of=amp >/dev/null
+    amp_did "Secret amp/$1 ($4) with the dummy $3"
+  fi
+}
+placeholder amp-model-credential credential "$AMP_DUMMY_CREDENTIAL" "the key proxy's model credential"
+placeholder amp-rag-postgres password dummy-postgres-0000 "the RAG agent's Postgres password"
+amp_info "The key proxy is the only pod that mounts the model credential. Locally it never" \
+  "holds a real key."
 
 # --- 10. helmfile apply -----------------------------------------------------------------
 amp_step "Platform: one helmfile apply (deploy/helmfile.yaml)"
@@ -310,9 +317,13 @@ else
   amp_die "helmfile diff failed" "Look: $AMP_STATE_DIR/helmfile-diff.log"
 fi
 amp_info "Now running in namespace amp: mock model, key proxy, PII service with Redis," \
-  "sandbox service (fake backend), exporter."
+  "RAG agent with Postgres and pgvector, sandbox service (fake backend), exporter."
 amp_look "KUBECONFIG=$AMP_KUBECONFIG k3s kubectl get pods --namespace amp" \
-  "KUBECONFIG=$AMP_KUBECONFIG k3s kubectl logs --namespace amp deploy/amp-key-proxy"
+  "KUBECONFIG=$AMP_KUBECONFIG k3s kubectl logs --namespace amp deploy/amp-key-proxy" \
+  "KUBECONFIG=$AMP_KUBECONFIG k3s kubectl port-forward --namespace amp svc/amp-rag-agent 8081:8080, then" \
+  "  curl -s localhost:8081/ask -d '{\"session\": \"chat-1\", \"question\": \"Wie hoch ist das Gehalt für" \
+  "  die Stelle Projektleiter:in Tiefbau (m/w/d) bei Kranichsand Logistik AG in Ostwaldenau?\"}'" \
+  "  (the mock model answers the RAG eval's questions, packages/amp-eval/src/amp_eval/datasets/rag.json)"
 
 # --- 11. Smoke test ---------------------------------------------------------------------
 # Scenario (c), the PII round trip, run by `amp run pii-round-trip` in a run pod with the

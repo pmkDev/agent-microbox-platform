@@ -6,7 +6,9 @@
 #   run pod (amp-runs)    -> PII service only
 #   PII service           -> key proxy, its Redis, the API server; not the mock, not out
 #   key proxy             -> its upstream (the mock) only
-#   anything else         -> nothing (not the PII service, the key proxy, Redis or out)
+#   RAG agent             -> the PII service and its Postgres; not the key proxy, not out
+#   anything else         -> nothing (not the PII service, the key proxy, Redis, Postgres
+#                            or out)
 #
 # A probe pod never becomes Ready, so it never joins the Service of the labels it wears. It
 # waits before it probes: k3s's policy controller filters a new pod's traffic only once
@@ -23,6 +25,7 @@ pii=amp-pii-service.amp.svc:8080
 key_proxy=amp-key-proxy.amp.svc:8080
 mock=amp-mock-model.amp.svc:8080
 redis=amp-pii-redis.amp.svc:6379
+postgres=amp-rag-postgres.amp.svc:5432
 # Outside the cluster: a public resolver's HTTPS port.
 outside=1.1.1.1:443
 failures=0
@@ -109,15 +112,18 @@ EOF
 }
 
 probe probe-run-pod amp-runs app.kubernetes.io/component=run \
-  "$pii=open" "$key_proxy=closed" "$mock=closed" "$redis=closed" "$outside=closed"
+  "$pii=open" "$key_proxy=closed" "$mock=closed" "$redis=closed" "$postgres=closed" "$outside=closed"
 probe probe-runs-unlabelled amp-runs app.kubernetes.io/component=other \
   "$pii=closed" "$key_proxy=closed"
 probe probe-as-pii-service amp app.kubernetes.io/name=amp-pii-service,app.kubernetes.io/instance=amp-pii-service \
   "$key_proxy=open" "$redis=open" "$api=open" "$mock=closed" "$outside=closed"
 probe probe-as-key-proxy amp app.kubernetes.io/name=amp-key-proxy,app.kubernetes.io/instance=amp-key-proxy \
   "$mock=open" "$pii=closed" "$redis=closed" "$api=closed" "$outside=closed"
+probe probe-as-rag-agent amp app.kubernetes.io/name=amp-rag-agent,app.kubernetes.io/instance=amp-rag-agent \
+  "$pii=open" "$postgres=open" "$key_proxy=closed" "$mock=closed" "$redis=closed" "$outside=closed"
 probe probe-stranger amp app.kubernetes.io/name=stranger \
-  "$pii=closed" "$key_proxy=closed" "$mock=closed" "$redis=closed" "$api=closed" "$outside=closed"
+  "$pii=closed" "$key_proxy=closed" "$mock=closed" "$redis=closed" "$postgres=closed" "$api=closed" \
+  "$outside=closed"
 
 if [ "$failures" -gt 0 ]; then
   echo "FAILED: $failures probe(s) saw another network than the spec's" >&2

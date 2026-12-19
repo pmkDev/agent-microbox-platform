@@ -7,9 +7,9 @@
 #     --state-values-file <kube-api-server endpoints>
 #
 # One chart per AMP service (deploy/charts/), one release each: a service is upgraded,
-# diffed and rolled back on its own, and adding one (the RAG agent next) is one more chart
-# and one more release. Third-party charts are pinned by version (Renovate's helmfile
-# manager); their images are pinned by digest in the chart.
+# diffed and rolled back on its own, and adding one is one more chart and one more
+# release. Third-party charts (Redis, Postgres with pgvector) are pinned by version
+# (Renovate's helmfile manager); their images are pinned by digest.
 
 environments:
   default:
@@ -79,6 +79,21 @@ releases:
     namespace: amp
     chart: ./charts/amp-exporter
     needs: [amp/amp-base]
+    values:
+      - values/images.yaml.gotmpl
+
+  - name: amp-rag-postgres
+    namespace: amp
+    chart: cloudpirates/postgres
+    version: 0.24.1
+    needs: [amp/amp-base]
+    values:
+      - values/rag-postgres.yaml
+
+  - name: amp-rag-agent
+    namespace: amp
+    chart: ./charts/amp-rag-agent
+    needs: [amp/amp-base, amp/amp-rag-postgres]
     values:
       - values/images.yaml.gotmpl
 
