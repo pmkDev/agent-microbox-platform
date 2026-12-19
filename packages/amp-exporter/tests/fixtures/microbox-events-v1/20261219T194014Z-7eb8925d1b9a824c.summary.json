@@ -1,0 +1,1 @@
+{"schema_version":1,"run_id":"20261219T194014Z-7eb8925d1b9a824c","status":"preflight_failed","exit_code":3,"events_file":".microbox-runs/20261219T194014Z-7eb8925d1b9a824c.jsonl","patch_file":null,"error":"KVM is not available: /dev/kvm does not exist. microbox needs hardware virtualization and has no fallback mode (ADR-0007)"}

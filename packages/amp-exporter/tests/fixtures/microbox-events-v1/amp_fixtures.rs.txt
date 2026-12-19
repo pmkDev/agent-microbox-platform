@@ -1,0 +1,100 @@
+//! Throwaway generator (not committed): writes event files and run summaries for AMP's exporter
+//! fixtures through the main seam `run()`, with the fake runtime fed the committed, verbatim
+//! microsandbox 0.8.4 runtime-log lines in `tests/fixtures/runtime-log/microsandbox-0.8.4/`.
+
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod support;
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use microbox::{HostEnv, RunOutcome, SecretViolation, run};
+use support::{ExecMode, FakeRuntime, Script, TempDir, kvm_present, request};
+
+fn out_dir() -> PathBuf {
+    PathBuf::from(std::env::var("AMP_FIXTURE_OUT").expect("AMP_FIXTURE_OUT"))
+}
+
+fn log_lines(names: &[&str]) -> Vec<String> {
+    let base = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures/runtime-log/microsandbox-0.8.4");
+    names
+        .iter()
+        .flat_map(|n| {
+            std::fs::read_to_string(base.join(n))
+                .unwrap()
+                .lines()
+                .filter(|l| !l.trim().is_empty())
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+fn save(name: &str, outcome: &RunOutcome) {
+    let out = out_dir();
+    std::fs::create_dir_all(&out).unwrap();
+    std::fs::copy(
+        outcome.events_file.as_ref().unwrap(),
+        out.join(format!("{name}.jsonl")),
+    )
+    .unwrap();
+    std::fs::write(
+        out.join(format!("{name}.summary.json")),
+        format!("{}\n", outcome.summary_json()),
+    )
+    .unwrap();
+}
+
+#[test]
+#[ignore = "fixture generator, run explicitly"]
+fn egress_and_secret_violation() {
+    let dir = TempDir::new("amp-egress");
+    let mut req = request(&dir, kvm_present(&dir));
+    req.policy.profiles = vec!["llm-anthropic".to_owned()];
+    req.secrets.env = HostEnv::from_vars([("CLAUDE_CODE_OAUTH_TOKEN", "dummy-secret-0000")]);
+    let runtime = FakeRuntime::new(Script {
+        runtime_log: Ok(log_lines(&[
+            "icmp-relay-disabled.log",
+            "dns-denied.log",
+            "tcp-denied.log",
+            "tls-denied.log",
+            "tls-intercept-allowed.log",
+        ])),
+        // As the adapter reports the line in secret-violation.log.
+        secret_violations: vec![SecretViolation {
+            secret: "CLAUDE_CODE_OAUTH_TOKEN".to_owned(),
+            destination: "example.net".to_owned(),
+            observed_at: "2026-12-02T10:13:07.524797Z".to_owned(),
+        }],
+        ..Script::default()
+    });
+    save("egress-and-secret-violation", &run(req, &runtime));
+}
+
+#[test]
+#[ignore = "fixture generator, run explicitly"]
+fn agent_failed() {
+    let dir = TempDir::new("amp-agent-failed");
+    let runtime = FakeRuntime::new(Script {
+        runtime_log: Ok(log_lines(&["dns-denied.log"])),
+        exec_exit_code: Ok(1),
+        ..Script::default()
+    });
+    save("agent-failed", &run(request(&dir, kvm_present(&dir)), &runtime));
+}
+
+#[test]
+#[ignore = "fixture generator, run explicitly"]
+fn limit_reached() {
+    let dir = TempDir::new("amp-limit");
+    let mut req = request(&dir, kvm_present(&dir));
+    req.limits.wall_clock = Duration::from_millis(300);
+    let runtime = FakeRuntime::new(Script {
+        runtime_log: Ok(log_lines(&["tcp-denied.log"])),
+        exec_mode: ExecMode::HangUntilDestroyed,
+        ..Script::default()
+    });
+    save("limit-reached", &run(req, &runtime));
+}
