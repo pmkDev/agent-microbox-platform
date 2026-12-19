@@ -13,6 +13,10 @@ For every call, in this order:
 5. The JSON answer is re-identified and returned with the upstream's status. An event
    stream is re-identified while it streams, or buffered and replayed
    (:mod:`amp_pii_service.streaming`).
+
+``POST /amp/v1/pseudonymize`` takes steps 1 to 3 too and gives the RAG agent texts for
+its traces in pseudonymized form, with the session's pseudonyms and counts per entity
+type; nothing goes upstream.
 """
 
 import hashlib
@@ -32,14 +36,19 @@ from starlette.responses import JSONResponse, Response, StreamingResponse
 from starlette.routing import Route
 
 from amp_pii_service.auth import Caller, Verifier
-from amp_pii_service.detection import Detector
+from amp_pii_service.detection import Detector, Finding
 from amp_pii_service.mapping import MappingStore
 from amp_pii_service.messages import UnsupportedContentError
 from amp_pii_service.pseudonymize import pseudonymize_request, reidentify_response
+from amp_pii_service.pseudonyms import PATTERN
 from amp_pii_service.streaming import StreamMode, reidentify_stream
 
 MESSAGES = "/v1/messages"
 COUNT_TOKENS = "/v1/messages/count_tokens"
+#: Not a Messages API path: the RAG agent's texts in pseudonymized form, for its traces.
+PSEUDONYMIZE = "/amp/v1/pseudonymize"
+MAX_TEXTS = 64
+MAX_TEXT_LENGTH = 100_000
 
 #: Request headers passed to the upstream. Everything else, credentials and the session
 #: headers among them, stays here.
@@ -116,7 +125,8 @@ def create_app(
             return None
         return await verifier.verify(token.strip())
 
-    async def handle(request: Request) -> Response:
+    async def admit(request: Request) -> tuple[Caller, str] | Response:
+        """Authentication, the session and the limits: the caller and its session key."""
         log_fields: dict[str, object] = {}
         request.state.log_fields = log_fields
         caller = await authenticate(request)
@@ -150,6 +160,23 @@ def create_app(
                     f"the {refusal.dimension} limit of the PII service is reached",
                     headers={"retry-after": retry_after},
                 )
+        return caller, key
+
+    def count(findings: list[Finding], log_fields: dict[str, object]) -> None:
+        counts: dict[str, int] = {}
+        for finding in findings:
+            metrics.detections.labels(
+                entity_type=finding.entity_type, language=finding.language
+            ).inc()
+            counts[finding.entity_type] = counts.get(finding.entity_type, 0) + 1
+        log_fields["detections"] = counts
+
+    async def handle(request: Request) -> Response:
+        admitted = await admit(request)
+        if isinstance(admitted, Response):
+            return admitted
+        _, key = admitted
+        log_fields: dict[str, object] = request.state.log_fields
         try:
             body = json.loads(await request.body())
         except ValueError:
@@ -162,13 +189,7 @@ def create_app(
         except UnsupportedContentError as problem:
             metrics.refusals.labels(reason="unsupported_content").inc()
             return _error(400, "invalid_request_error", str(problem))
-        counts: dict[str, int] = {}
-        for finding in findings:
-            metrics.detections.labels(
-                entity_type=finding.entity_type, language=finding.language
-            ).inc()
-            counts[finding.entity_type] = counts.get(finding.entity_type, 0) + 1
-        log_fields["detections"] = counts
+        count(findings, log_fields)
         headers = {
             name: request.headers[name]
             for name in _FORWARDED_REQUEST_HEADERS
@@ -233,6 +254,46 @@ def create_app(
         finally:
             await answer.aclose()
 
+    async def pseudonymize_texts(request: Request) -> Response:
+        admitted = await admit(request)
+        if isinstance(admitted, Response):
+            return admitted
+        caller, key = admitted
+        if caller.kind != "rag-agent":
+            return _error(
+                403, "permission_error", f"{PSEUDONYMIZE}: only for the RAG agent's traces"
+            )
+        try:
+            body = json.loads(await request.body())
+        except ValueError:
+            body = None
+        texts = cast(dict[str, Any], body).get("texts") if isinstance(body, dict) else None
+        if (
+            not isinstance(texts, list)
+            or len(cast(list[Any], texts)) > MAX_TEXTS
+            or not all(
+                isinstance(t, str) and len(t) <= MAX_TEXT_LENGTH for t in cast(list[Any], texts)
+            )
+        ):
+            return _error(
+                400,
+                "invalid_request_error",
+                f'the body must be {{"texts": [...]}} with at most {MAX_TEXTS} strings '
+                f"of at most {MAX_TEXT_LENGTH} characters",
+            )
+        texts = cast(list[str], texts)
+        wrapped = {
+            "messages": [{"role": "user", "content": [{"type": "text", "text": t} for t in texts]}]
+        }
+        pseudonymized, findings = await pseudonymize_request(wrapped, key, detector, store)
+        count(findings, request.state.log_fields)
+        result = [block["text"] for block in pseudonymized["messages"][0]["content"]]
+        counts: dict[str, int] = {}
+        for text in result:
+            for match in PATTERN.finditer(text):
+                counts[match.group(1)] = counts.get(match.group(1), 0) + 1
+        return JSONResponse({"texts": result, "counts": counts})
+
     async def not_found(request: Request) -> Response:
         return _error(404, "not_found_error", f"{request.url.path}: not served by the PII service")
 
@@ -240,6 +301,7 @@ def create_app(
         routes=[
             Route(MESSAGES, handle, methods=["POST"]),
             Route(COUNT_TOKENS, handle, methods=["POST"]),
+            Route(PSEUDONYMIZE, pseudonymize_texts, methods=["POST"]),
             Route("/{path:path}", not_found, methods=["GET", "POST", "PUT", "DELETE", "PATCH"]),
         ]
     )

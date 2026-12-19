@@ -6,9 +6,12 @@ Eval runs (spec, Testing Decisions, seam 4): a dataset goes in, metrics come out
 amp-pii-models install                # once: the pinned spaCy models, SHA-256 checked
 amp eval pii                          # compare with baselines/pii.json; exit 1 below it
 amp eval pii --write-baseline         # measure and write a new baseline, then commit it
+amp eval rag                          # compare with baselines/rag.json; exit 1 below it
+amp eval rag --write-baseline         # measure and write a new baseline, then commit it
+amp eval rag --write-mock-fixtures    # after a dataset change: the mock model's script
 ```
 
-It is a package of its own, not part of `amp-cli`, because it pulls in the PII service with Presidio and spaCy, which the run commands (`amp run`, `amp runs`, `amp kill`) do not need. The RAG agent's evals (retrieval, citations, refusal) join it as further datasets.
+It is a package of its own, not part of `amp-cli`, because it pulls in the PII service with Presidio and spaCy, which the run commands (`amp run`, `amp runs`, `amp kill`) do not need.
 
 ## `pii`
 
@@ -44,3 +47,29 @@ What the detector gets wrong, on this corpus:
 - **Obfuscated e-mail addresses** (`name (at) domain`) are never found. They are all of the e-mail misses.
 - **Place, company and product names as people.** Most false positives are invented cities (`Ashford Vale`, `Thistlebury`), company names (`Kranichsand`, `Lindgrünau`), tools (`Xero`, `Canva`, `Sage`), German nouns (`Datenpipelines`) and German words at the start of a sentence (`Schick deine Unterlagen ...`, `Du`). They cost little, since a false positive is re-identified in the answer, but they make English `PERSON` precision the lowest number in the table.
 - **German salary ranges as phone numbers.** `70.000–81.000` passes as a valid German number; about one German posting with a salary in ten loses its salary range to a pseudonym.
+
+## `rag`
+
+The RAG agent ([`amp-rag-agent`](../amp-rag-agent/README.md)) as deployed, over the committed corpus, with its model calls going through the real PII service (the pinned spaCy models) to the mock model. Each question of `src/amp_eval/datasets/rag.json` is answerable (it names the gold postings that answer it) or unanswerable, and holds the reply the mock gives the way a model would: an answer with citations (posting id and quote), or a refusal. The mock's script is made from the dataset; the same replies ship in the mock model's packaged script (`rag-fixtures.json`, written by `--write-mock-fixtures`), so the deployed mock answers the eval questions too, and a test checks the two agree.
+
+- **recall_at_k**: over answerable questions, the share of gold postings in the top `k` (5) the agent retrieves.
+- **mrr**: over answerable questions, the mean reciprocal rank of the first gold posting in the top `k` (0 when none is there).
+- **citation_validity**: over answerable questions, the citations that hold (the posting was given to the model and contains the quote) over all the mock proposed. A gold posting that retrieval missed makes its citation fail.
+- **refusal_accuracy**: over all questions, the share where the agent refused exactly when the question is unanswerable. A missed gold posting makes the agent refuse an answerable question.
+
+On the mock model, retrieval is measured as it is; citations and refusals measure what the agent does with what a model answers, not a model's judgement. Four unanswerable questions are traps for the agent's guard: the mock invents a quote, cites a posting that does not exist, cites a real posting it was not given, or answers without a citation. The agent must refuse all four. The real-model eval (T3) is where the model's own judgement is measured.
+
+The dataset has 40 questions: 30 answerable (German and English, six asking across languages, seven with two to four gold postings, six paraphrased without the exact title) and 10 unanswerable. It was written from the corpus's structured fields and reviewed; the answerable questions name title, company and town or a reference number, except the paraphrased ones, which is where retrieval misses.
+
+The baseline (`src/amp_eval/baselines/rag.json`) holds the four metrics, `k`, a tolerance (0.01, absolute) and the SHA-256 of the corpus and of the dataset; on any other corpus or dataset the eval fails, and the change moves the baseline in the same pull request. Exit codes as for `pii`. Everything is deterministic, so one question more or less moves a metric by 0.025 to 0.033, beyond the tolerance.
+
+### Current numbers
+
+| Metric | Value |
+|---|---|
+| recall@5 | 0.96 |
+| MRR | 0.95 |
+| citation validity | 0.90 |
+| refusal accuracy | 1.00 |
+
+The misses are the paraphrased questions: an English question about remote data pipeline jobs in Haselbrück finds one of its two German postings only at rank 5, and a German question for care jobs ("Pflege") in Eastholm finds one of four English postings, at rank 5, through the town alone.

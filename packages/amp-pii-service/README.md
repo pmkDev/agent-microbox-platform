@@ -13,7 +13,7 @@ amp-pii-service --upstream http://key-proxy:8080 \
 
 ## Behaviour
 
-`POST /v1/messages` and `POST /v1/messages/count_tokens`, query string included. Every other path gets a Messages API `404 not_found_error`. For each call, in this order:
+`POST /v1/messages` and `POST /v1/messages/count_tokens`, query string included, plus `POST /amp/v1/pseudonymize` for the RAG agent's traces ([below](#texts-for-the-rag-agents-traces)). Every other path gets a Messages API `404 not_found_error`. For each call, in this order:
 
 1. **Authentication.** `Authorization: Bearer <service-account token>`. The token is checked with the Kubernetes TokenReview API for the audience `amp-pii-service` (`--audience`), and its user must be one of the configured forwarder or RAG agent service accounts. Anything else gets `401 authentication_error` and nothing is forwarded.
 2. **Session.** A forwarder names its run with `X-Run-Id`; the RAG agent names its chat session with `X-Amp-Session`. Missing or malformed (not 1-128 characters of `[A-Za-z0-9._:-]`) gets `400`. The mapping is keyed by caller kind, caller identity and session id, so no caller can reach another caller's mapping.
@@ -21,6 +21,10 @@ amp-pii-service --upstream http://key-proxy:8080 \
 4. **Pseudonymization.** PII is detected in the system prompt, every text block, tool results, tool-call inputs (every string, at any depth) and documents with a plain text source, and replaced with the session's pseudonyms. Every value the session already knows is also replaced wherever else it occurs as a whole word, so a name found once is caught later where the detector alone would miss it. Image blocks pass unscanned (no OCR). Thinking blocks pass unchanged in both directions, because the API checks their signature; a pseudonym in a thinking block stays a pseudonym. Any other content block, and a document without a plain text source, gets `400 invalid_request_error` and is not forwarded.
 5. **Forwarding.** Only `anthropic-version`, `anthropic-beta`, `accept`, `user-agent` and `content-type` go to the upstream. The caller's token and the session headers do not. An unreachable upstream gets `502 api_error`.
 6. **Re-identification.** In the JSON answer, every pseudonym the session knows is replaced by its value in text blocks, tool-call inputs and an error's message. The status passes through, with `request-id`, `retry-after`, `cache-control` and `anthropic-ratelimit-*`. A streamed answer (`200` with `text/event-stream`) is re-identified as described under [Streaming](#streaming); any other answer to a `stream: true` request (an error) is JSON and handled as above.
+
+## Texts for the RAG agent's traces
+
+`POST /amp/v1/pseudonymize` (not a Messages API path) returns texts the way the model saw them: `{"texts": ["...", ...]}` (at most 64 strings of at most 100,000 characters) in, `{"texts": [...], "counts": {"PERSON": 2, ...}}` out, the texts pseudonymized with the session's pseudonyms and the pseudonyms counted per entity type. The RAG agent sends its question, answer and quotes here in the same session as its model call and traces only what comes back, because it never sees what the model saw. Steps 1 to 3 above apply (authentication, session, limits); only the RAG agent may use it (a forwarder gets `403 permission_error`). Nothing goes to the upstream. The detections count in `amp_pii_detections_total` as for a model call.
 
 ## Streaming
 
@@ -93,5 +97,6 @@ Metrics on `--metrics-port` (default 9090), in their own registry:
 - `test_access.py`: `401` for unauthenticated callers, sessions, limits per key, session and visitor, logs without PII or tokens, detection counters.
 - `test_mapping_store.py`: the store contract for the in-memory and the Redis store (against fakeredis).
 - `test_token_review.py`: the TokenReview verifier against a fake API server.
+- `test_pseudonymize_endpoint.py`: texts for traces come back with the pseudonyms the model saw in the same session, never with the planted values; only the RAG agent may ask.
 
 The HTTP framework is Starlette, like the other AMP services, not FastAPI as the spec's component list says: the service proxies arbitrary Messages API JSON and needs no request models.
