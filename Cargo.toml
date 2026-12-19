@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/amp-secret"]
+members = ["crates/amp-secret", "crates/key-proxy"]
 
 [workspace.package]
 version = "0.1.0"

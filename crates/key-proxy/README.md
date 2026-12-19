@@ -1,0 +1,67 @@
+# key-proxy
+
+The only AMP component that holds the model credential ([ADR-0002](../../docs/adr/0002-model-path-forwarder-pii-service-key-proxy.md), [ADR-0005](../../docs/adr/0005-rust-for-credential-path-components.md)). It accepts the Messages API, swaps the caller's authentication for its own credential, and streams the upstream's answer back unchanged.
+
+```sh
+key-proxy --config /etc/key-proxy/config.toml
+```
+
+## Behaviour
+
+- Forwards only `POST /v1/messages` and, with `count_tokens = true`, `POST /v1/messages/count_tokens`, query string included (Claude Code sends `?beta=true`). Any other path gets a Messages API `404 not_found_error`; another method on those paths gets `405 invalid_request_error`. Neither is forwarded.
+- Passes upstream only `content-type`, `accept`, `user-agent`, `anthropic-version` and `anthropic-beta`. Every other request header is dropped, credential headers among them (`authorization`, `x-api-key`, `proxy-authorization`, `cookie`, any vendor's own). Then it adds its credential.
+- Reads the credential from `credential.file` at start, and again whenever the file changes (another inode, size, mtime or ctime). A Kubernetes Secret volume's `..data` swap counts as a change. If the file is missing, empty or malformed at start, the proxy does not start. If a later version is unusable, it keeps the last good credential and logs `credential_reload_failed`. The file holds one token of visible ASCII; surrounding whitespace is ignored.
+- Passes the response through frame by frame as it arrives: status, body and headers. It drops hop-by-hop headers and `set-cookie`. Upstream errors pass through unchanged. If the upstream cannot be reached, the caller gets `502 api_error`.
+- Holds the credential in `amp_secret::Secret`, which never prints and is wiped on drop. Copies that hyper makes for the outgoing header are marked sensitive but are not wiped.
+
+## Configuration
+
+TOML. Every key is required, and unknown keys are errors.
+
+```toml
+listen = "0.0.0.0:8080"
+
+[upstream]
+name = "anthropic"                    # in log lines
+url = "https://api.anthropic.com"     # http or https; no query, no userinfo
+count_tokens = true                   # whether the upstream supports count_tokens
+
+[credential]
+file = "/run/secrets/model-credential"
+header = "x-api-key"                  # x-api-key: <credential>, for an API key
+# header = "authorization"            # authorization: Bearer <credential>, for a federated token
+```
+
+For https, rustls checks the upstream against the system's CA certificates (the image ships them). The connection uses HTTP/1.1 and prefers post-quantum key exchange.
+
+## Log lines
+
+Log lines go to stderr, one JSON object per line. They never contain headers, bodies or the credential.
+
+| `event` | Fields |
+|---|---|
+| `listening` | `addr`, `upstream` |
+| `request` | `method`, `path`, `status`, `latency_ms` (until the body ended), `upstream`, `input_tokens`, `output_tokens`. A refused request has `upstream: null` and no token counts; a count is `null` when the response did not report it. |
+| `credential_reloaded` | none |
+| `credential_reload_failed` | `reason`: `unreadable`, `empty` or `malformed` |
+| `invalid_config`, `invalid_credential`, `start_failed` | `reason` |
+| `stopped` | none |
+
+Token counts are read from the response as it passes. For a stream, that is `message_start` and `message_delta`; for JSON, the top-level `usage`, or `input_tokens` from `count_tokens`. Nothing more than the current SSE line of those events, or the `usage` object, is kept.
+
+## Exit codes
+
+| Code | Meaning |
+|---|---|
+| 0 | Stopped by SIGTERM or SIGINT |
+| 1 | Could not start: the listen address is unavailable, there are no CA certificates, or signal handlers cannot be installed |
+| 2 | Invalid command line, configuration or credential file |
+
+## Image
+
+Build `Dockerfile` from the repository root: `docker build -f crates/key-proxy/Dockerfile .`. The image is based on `gcr.io/distroless/cc-debian13:nonroot` and runs as UID 65532. It has no shell or package manager and writes nothing to disk, so run it with a read-only root filesystem and mount the configuration and the credential read-only.
+
+## Tests
+
+- `cargo test -p key-proxy` runs the named security tests against the real binary: credentials, allowlist, rotation, streaming, logs and fail-closed start.
+- `uv run pytest crates/key-proxy` builds the binary with cargo and runs the hop conformance suite through key proxy -> mock model. The mock requires the proxy's dummy credential, and the caller presents another one.
