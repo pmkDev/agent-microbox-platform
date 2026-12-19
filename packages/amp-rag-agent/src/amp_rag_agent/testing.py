@@ -1,13 +1,22 @@
-"""Test support for the RAG agent (T1): a recording tracer and scripted model replies.
+"""Test support for the RAG agent (T1): a recording tracer, scripted model replies and a
+Postgres with pgvector for the vector store contract.
 
 Nothing here is used by the agent itself.
 """
 
 import json
-from collections.abc import Callable, Mapping
+import os
+import re
+import shutil
+import subprocess
+import time
+from collections.abc import Callable, Generator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
+import pytest
 from amp_pii_service.testing import Recorder
 
 from amp_rag_agent.tracing import Json, Observation, ObservationKind
@@ -114,3 +123,69 @@ def answer_tool(
             },
         }
     ]
+
+
+#: A Postgres with pgvector to test against, as a DSN; CI sets it to its service container.
+PGVECTOR_DSN_VARIABLE = "AMP_TEST_PGVECTOR_DSN"
+#: Set to ``1`` where the pgvector tests must run (CI): no Postgres is then a failure.
+REQUIRE_PGVECTOR_VARIABLE = "AMP_REQUIRE_PGVECTOR"
+#: The workflow whose python job pins the pgvector image by digest (one pin, Renovate's).
+CI_WORKFLOW = Path(__file__).resolve().parents[4] / ".github" / "workflows" / "ci.yml"
+_PGVECTOR_IMAGE = re.compile(r"image:\s*(pgvector/pgvector:\S+@sha256:[0-9a-f]{64})")
+_DUMMY_PASSWORD = "dummy-secret-0000"  # noqa: S105
+
+
+def pgvector_image() -> str:
+    """The pgvector image of CI's service container, by tag and digest."""
+    found = _PGVECTOR_IMAGE.search(CI_WORKFLOW.read_text(encoding="utf-8"))
+    if found is None:
+        raise RuntimeError(f"{CI_WORKFLOW}: no pgvector/pgvector image pinned by digest")
+    return found.group(1)
+
+
+@contextmanager
+def pgvector_dsn(environment: Mapping[str, str] = os.environ) -> Generator[str]:
+    """A DSN of a Postgres with pgvector, for as long as the context lasts.
+
+    :data:`PGVECTOR_DSN_VARIABLE` if set; otherwise the pinned image, started with Docker
+    and removed afterwards. Without either the pgvector tests are skipped, unless
+    :data:`REQUIRE_PGVECTOR_VARIABLE` is ``1``: then they fail.
+    """
+    configured = environment.get(PGVECTOR_DSN_VARIABLE)
+    if configured:
+        yield configured
+        return
+    docker = shutil.which("docker")
+    available = docker is not None and _run(docker, "info").returncode == 0
+    if docker is None or not available:
+        reason = f"no Docker daemon and no {PGVECTOR_DSN_VARIABLE} for the pgvector tests"
+        if environment.get(REQUIRE_PGVECTOR_VARIABLE) == "1":
+            pytest.fail(f"{reason}, and {REQUIRE_PGVECTOR_VARIABLE}=1 requires them")
+        pytest.skip(reason)
+    started = _run(
+        docker, "run", "--detach", "--rm", "--publish", "127.0.0.1::5432",
+        "--env", "POSTGRES_USER=amp", "--env", f"POSTGRES_PASSWORD={_DUMMY_PASSWORD}",
+        "--env", "POSTGRES_DB=amp", pgvector_image(),
+    )  # fmt: skip
+    if started.returncode != 0:
+        pytest.fail(f"cannot start {pgvector_image()}: {started.stderr.strip()}")
+    container = started.stdout.strip()
+    try:
+        port = _run(docker, "port", container, "5432/tcp").stdout.split(":")[-1].strip()
+        _wait_for_postgres(docker, container)
+        yield f"postgresql://amp:{_DUMMY_PASSWORD}@127.0.0.1:{port}/amp"
+    finally:
+        _run(docker, "rm", "--force", container)
+
+
+def _run(*command: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(command, capture_output=True, text=True, check=False, timeout=300)  # noqa: S603
+
+
+def _wait_for_postgres(docker: str, container: str, timeout: float = 90.0) -> None:
+    # Over TCP: while the image initializes the database, Postgres listens on its socket only.
+    deadline = time.monotonic() + timeout
+    while _run(docker, "exec", container, "pg_isready", "-h", "127.0.0.1", "-U", "amp").returncode:
+        if time.monotonic() > deadline:
+            pytest.fail(f"{pgvector_image()} did not become ready in {timeout:.0f} s")
+        time.sleep(0.5)

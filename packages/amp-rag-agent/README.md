@@ -47,7 +47,18 @@ For each question:
 - **BM25** over the folded words of each posting (case and accents folded, a short German and English stop-word list): reference numbers, companies, towns.
 - **A hashed character n-gram embedding** (`HashingEmbedder`, 1024 dimensions): every word as `<word>` and its 3-, 4- and 5-grams, hashed with BLAKE2b into a dimension and a sign, counts dampened with `log1p`, scaled to unit length. German compounds and inflections share most of their n-grams (`Softwareentwickler`, `Entwickler:in`).
 
-The vector store is an interface (`VectorStore`: `upsert`, `nearest` by cosine similarity, `len`) with one contract suite. `InMemoryVectorStore` is the T1 store; pgvector in deployment is the same contract, still to be written with the deployment (open point below). `ingest` embeds every posting into a store.
+The vector store is an interface (`VectorStore`: `upsert`, `nearest` by cosine similarity, `len`) with one contract suite that runs against both implementations. `InMemoryVectorStore` searches exhaustively in process memory; `PgVectorStore` (below) is the deployed one. `ingest` embeds every posting into a store; the agent does that at start, so the table always holds the corpus it serves.
+
+### pgvector
+
+With `AMP_RAG_PGVECTOR_DSN` set (`postgresql://user:password@host:5432/database`, optionally `?sslmode=verify-full`; in the cluster from a Kubernetes Secret), the agent keeps the posting vectors in Postgres; without it, in process memory. The DSN holds a password: errors about it never repeat it.
+
+- **Schema**, created idempotently when the store opens, under an advisory lock so two agents starting at once do not race: `CREATE EXTENSION IF NOT EXISTS vector`, a table `rag_posting_vectors (posting_id text PRIMARY KEY, embedding vector(1024) NOT NULL)` and its index. A table of other dimensions is refused (`ValueError`), not silently mixed. Upserting a posting again replaces its vector (`ON CONFLICT DO UPDATE`).
+- **Cosine distance** (`<=>`, `vector_cosine_ops`); the score is `1 - distance`, the in-memory store's dot product of unit vectors. Ties are broken by posting id in both. A query vector of zeros (a question of stop words only) has a NaN distance in pgvector, so the store ranks every posting at 0 by id, as the dot product does.
+- **HNSW, not IVFFlat.** IVFFlat clusters the rows it is built on, so built on an empty table at schema creation its lists are meaningless until it is rebuilt after loading; HNSW needs no training, takes inserts as they come and has the better speed-recall trade-off. Its cost (slower builds, more memory) does not matter at this size. An HNSW scan returns at most `hnsw.ef_search` rows (default 40) and the retriever asks for 50 candidates, so the store raises `ef_search` to `k` for each query. At 200 postings, Postgres's planner scans the table sequentially anyway, which is exact; the index is for a larger corpus, where results become approximate.
+- **One connection**, used by one call at a time; when Postgres drops it (a restart, an idle timeout), the call reconnects and runs again. The agent retrieves in a worker thread (`asyncio.to_thread`) so the event loop does not wait for Postgres.
+
+The RAG eval gives the same result on both stores, question by question: `test_the_committed_dataset_gives_the_same_result_on_pgvector` (in `amp-eval`) runs the committed dataset on each and compares the retrieved postings, citations, refusals and metrics, and the metrics with the committed baseline. Vectors are `float4` in pgvector and `float` in memory; on this corpus the difference changes no ranking.
 
 **Why no neural embedding model.** The T1 gate must run offline, deterministically and without an API key. A small multilingual model (such as `intfloat/multilingual-e5-small`, MIT) would need a download from Hugging Face, which this repository's build environment cannot reach and which would make every CI run depend on it, plus a runtime (PyTorch, or ONNX Runtime and tokenizers) that is far larger than the rest of the agent. The hashing embedding needs no file, no network and no randomness: the same text gives the same vector everywhere. It is weak on its own and honest about it. On the eval dataset (30 answerable questions, k=5):
 
@@ -80,14 +91,18 @@ Cost uses the list price per million tokens (`agent.PRICES`): Claude Haiku 5.5 a
 | `httpx2` | >=2.18,<3 | BSD-3-Clause | The `pseudonymize` call; already used by `amp-cli` and the Anthropic SDK. |
 | `starlette`, `uvicorn` | as the other services | BSD-3-Clause | The HTTP service. Starlette, like the other AMP services, not FastAPI as the spec's component list says: there is one route and no need for request models. |
 
+| `pg8000` | >=1.31.8,<2 (1.31.8 locked) | BSD-3-Clause | The Postgres driver for the pgvector store. Pure Python and synchronous, like `VectorStore`: no C extension in the agent, and no event loop to run inside a synchronous call. `asyncpg` (Apache-2.0) is asynchronous only and compiled; `psycopg` is LGPL-3.0. Vectors go over as pgvector's text form, so no pgvector client package is needed. Brings `scramp` (MIT-0, SCRAM authentication), `asn1crypto` (MIT) and `python-dateutil` (BSD-3-Clause) with `tzdata` (Apache-2.0). |
+
 Transitive packages released less than three days before they were locked were held at the release before (OpenTelemetry 1.46.1, `jiter` 0.19.0, `protobuf` 7.37.0).
 
 ## Open points
 
-- **pgvector.** `VectorStore` has only the in-memory implementation. The pgvector one (with its Postgres driver, `psycopg` is LGPL-3.0) comes with the deployment, tested against the same contract in T2.
+- **Postings removed from the corpus** stay in the pgvector table: ingest upserts and never deletes. The retriever gives the model only postings of the corpus it serves (`Retriever.posting`), so a stale vector costs a candidate slot, not a wrong citation. A corpus change that removes postings should drop the table.
 - **The real-model eval** (T3, Claude Haiku 5.5 with a Sonnet 5.5 judge) and Langfuse dataset runs are not part of this package yet.
 - **Retrieval across languages** is lexical: an English question about a German posting works through shared names and titles, not through meaning.
 
 ## Tests
 
 `uv run pytest packages/amp-rag-agent` (T1). The PII service in the tests is the real one with the pinned spaCy models (installed on first use, as in `amp-pii-service`); the model is the mock, scripted per test. One test builds the key proxy with cargo.
+
+The pgvector tests (the store contract, `test_pgvector.py`, the configuration and the eval comparison) need a real Postgres with pgvector. They use `AMP_TEST_PGVECTOR_DSN` if set; otherwise they start the image CI pins (`pgvector/pgvector:1.0.0-pg17` by digest, read from the python job's service container in `.github/workflows/ci.yml`) with Docker and remove it afterwards. With neither, they are skipped, unless `AMP_REQUIRE_PGVECTOR=1`: then they fail. CI sets both, against its service container, so there they always run.

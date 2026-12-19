@@ -4,7 +4,8 @@ The PII service is the agent's only way to a model; there is no option for anoth
 agent authenticates to it with its projected service-account token, read from
 ``--token-file`` on every call so a rotated token is picked up. Traces go to Langfuse
 when ``LANGFUSE_PUBLIC_KEY``, ``LANGFUSE_SECRET_KEY`` and ``LANGFUSE_BASE_URL`` are set,
-and nowhere otherwise.
+and nowhere otherwise. The posting vectors go to pgvector when ``AMP_RAG_PGVECTOR_DSN``
+is set (from a Kubernetes Secret), and stay in process memory otherwise.
 """
 
 import argparse
@@ -18,10 +19,13 @@ from amp_corpus import load_postings
 
 from amp_rag_agent.agent import DEFAULT_K, DEFAULT_MODEL, RagAgent
 from amp_rag_agent.app import create_app
-from amp_rag_agent.retrieval import Retriever
+from amp_rag_agent.pgvector import PgVectorStore
+from amp_rag_agent.retrieval import HashingEmbedder, InMemoryVectorStore, Retriever, VectorStore
 from amp_rag_agent.tracing import LangfuseTracer, NullTracer, Tracer
 
 LANGFUSE_VARIABLES = ("LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY", "LANGFUSE_BASE_URL")
+#: ``postgresql://user:password@host:port/database[?sslmode=verify-full]``; holds a password.
+PGVECTOR_DSN_VARIABLE = "AMP_RAG_PGVECTOR_DSN"
 
 
 def tracer_from(environment: Mapping[str, str]) -> Tracer:
@@ -30,6 +34,14 @@ def tracer_from(environment: Mapping[str, str]) -> Tracer:
     if not (public_key and secret_key and base_url):
         return NullTracer()
     return LangfuseTracer(public_key=public_key, secret_key=secret_key, base_url=base_url)
+
+
+def vector_store_from(environment: Mapping[str, str], dimensions: int) -> VectorStore:
+    """pgvector if :data:`PGVECTOR_DSN_VARIABLE` is set, else a store in process memory."""
+    dsn = environment.get(PGVECTOR_DSN_VARIABLE)
+    if not dsn:
+        return InMemoryVectorStore(dimensions)
+    return PgVectorStore.connect(dsn, dimensions)
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -57,10 +69,12 @@ def build(argv: Sequence[str], environment: Mapping[str, str]) -> RagAgent:
     def token() -> str:
         return token_file.read_text().strip()
 
+    embedder = HashingEmbedder()
+    store = vector_store_from(environment, embedder.dimensions)
     return RagAgent.through_pii_service(
         args.pii_service,
         token=token,
-        retriever=Retriever.over(load_postings(args.corpus)),
+        retriever=Retriever.over(load_postings(args.corpus), embedder=embedder, store=store),
         tracer=tracer_from(environment),
         model=args.model,
         k=args.k,

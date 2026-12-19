@@ -4,10 +4,12 @@ The same contract runs against every vector store; the retriever is tested over 
 committed corpus with questions whose answer is known from the corpus itself.
 """
 
-from collections.abc import Callable
+import uuid
+from collections.abc import Callable, Iterator
 
 import pytest
 from amp_corpus import load_postings
+from amp_rag_agent.pgvector import PgVectorStore
 from amp_rag_agent.retrieval import (
     HashingEmbedder,
     InMemoryVectorStore,
@@ -16,7 +18,26 @@ from amp_rag_agent.retrieval import (
     ingest,
 )
 
-STORES: dict[str, Callable[[int], VectorStore]] = {"in-memory": InMemoryVectorStore}
+MakeStore = Callable[[int], VectorStore]
+
+
+@pytest.fixture(params=["in-memory", "pgvector"])
+def make_store(request: pytest.FixtureRequest) -> Iterator[MakeStore]:
+    """Each contract test runs against every vector store, each time on an empty one."""
+    if request.param == "in-memory":
+        yield InMemoryVectorStore
+        return
+    dsn: str = request.getfixturevalue("pgvector")
+    opened: list[PgVectorStore] = []
+
+    def make(dimensions: int) -> VectorStore:
+        store = PgVectorStore.connect(dsn, dimensions, table=f"vectors_{uuid.uuid4().hex}")
+        opened.append(store)
+        return store
+
+    yield make
+    for store in opened:
+        store.close()
 
 
 @pytest.fixture(scope="module")
@@ -46,9 +67,8 @@ def test_similar_words_embed_closer_than_unrelated_ones() -> None:
     )
 
 
-@pytest.mark.parametrize("make_store", STORES.values(), ids=list(STORES))
 def test_a_vector_store_returns_the_nearest_postings_first(
-    make_store: Callable[[int], VectorStore],
+    make_store: MakeStore,
 ) -> None:
     store = make_store(3)
     store.upsert([("a", [1.0, 0.0, 0.0]), ("b", [0.0, 1.0, 0.0]), ("c", [0.6, 0.8, 0.0])])
@@ -60,9 +80,8 @@ def test_a_vector_store_returns_the_nearest_postings_first(
     assert hits[1].score == pytest.approx(0.6)
 
 
-@pytest.mark.parametrize("make_store", STORES.values(), ids=list(STORES))
 def test_a_vector_store_replaces_a_posting_upserted_again(
-    make_store: Callable[[int], VectorStore],
+    make_store: MakeStore,
 ) -> None:
     store = make_store(2)
     store.upsert([("a", [1.0, 0.0]), ("b", [0.0, 1.0])])
@@ -72,13 +91,38 @@ def test_a_vector_store_replaces_a_posting_upserted_again(
     assert {hit.posting_id for hit in store.nearest([0.0, 1.0], 2)} == {"a", "b"}
 
 
-@pytest.mark.parametrize("make_store", STORES.values(), ids=list(STORES))
 def test_a_vector_store_refuses_vectors_of_the_wrong_size(
-    make_store: Callable[[int], VectorStore],
+    make_store: MakeStore,
 ) -> None:
     store = make_store(2)
     with pytest.raises(ValueError, match="dimensions"):
         store.upsert([("a", [1.0, 0.0, 0.0])])
+
+
+def test_a_vector_store_ranks_by_posting_id_for_a_vector_of_zeros(
+    make_store: MakeStore,
+) -> None:
+    # A question of stop words only embeds to zeros: it is equally far from everything.
+    store = make_store(2)
+    store.upsert([("b", [1.0, 0.0]), ("c", [0.0, 1.0]), ("a", [0.6, 0.8])])
+
+    hits = store.nearest([0.0, 0.0], 2)
+
+    assert [(hit.posting_id, hit.score) for hit in hits] == [("a", 0.0), ("b", 0.0)]
+
+
+def test_a_vector_store_returns_k_hits_out_of_many(make_store: MakeStore) -> None:
+    # More hits than an approximate index looks at by default (pgvector's HNSW: 40).
+    embedder = HashingEmbedder(dimensions=64)
+    postings = load_postings()
+    store = make_store(embedder.dimensions)
+    ingest(postings, embedder, store)
+
+    hits = store.nearest(embedder.embed("Softwareentwickler Python"), 60)
+
+    assert len(hits) == 60
+    assert len({hit.posting_id for hit in hits}) == 60
+    assert [hit.score for hit in hits] == sorted((hit.score for hit in hits), reverse=True)
 
 
 def test_ingest_puts_every_posting_into_the_store() -> None:
