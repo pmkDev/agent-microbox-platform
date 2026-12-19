@@ -1,0 +1,21 @@
+# AMP: Agent Microbox Platform
+
+A self-hosted AI platform you can set up with one command: a RAG agent with evals, tracing and PII redaction, plus coding agents in microVMs with deny-by-default egress.
+
+AMP is built on [agent-microbox](https://github.com/pmkDev/agent-microbox), which runs coding agents inside microVMs with the box as the only security boundary. AMP adds the parts you need to operate AI features in production: a PII service, a key proxy, rate limits, a sandbox service, evals with a CI gate, tracing, and drift alerts.
+
+> **Status:** design. The spec is being written under [docs/spec/](docs/spec/). Nothing here runs yet.
+
+## Documentation
+
+- [Spec](docs/spec/)
+- [Decision records](docs/adr/)
+- [Instructions for coding agents](AGENTS.md)
+
+## About the name
+
+AMP stands for Agent Microbox Platform. It is an independent personal project. It is not affiliated with Microbox GmbH, and it is not related to the Amp coding agent.
+
+## License
+
+Apache-2.0, see [LICENSE](LICENSE).
