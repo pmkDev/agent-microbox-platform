@@ -126,7 +126,7 @@ k3s kubectl get secret --namespace amp-monitoring amp-langfuse -o jsonpath='{.da
 
 ### Alerts to Slack
 
-Alertmanager's native Slack receiver posts every alert to one incoming webhook, read from the Secret `amp-monitoring/amp-slack-webhook` (key `url`) each time it sends. `./setup` writes it from `AMP_SLACK_WEBHOOK_URL`, or asks for it once when run interactively; without one it writes a placeholder (`http://127.0.0.1:9/…`), so alerts stay in Alertmanager and nothing leaves the machine. The URL is never in the repository, a Helm value or a release record. To set or change it later: `AMP_SLACK_WEBHOOK_URL=<url> ./setup`, which also reruns the alert test.
+Alertmanager's native Slack receiver posts every alert to one incoming webhook, read from the Secret `amp-monitoring/amp-slack-webhook` (key `url`) each time it sends. The kubelet refreshes the mounted Secret only after its sync period, so when `./setup` replaces the URL it restarts Alertmanager before the alert test. `./setup` writes it from `AMP_SLACK_WEBHOOK_URL`, or asks for it once when run interactively; without one it writes a placeholder (`http://127.0.0.1:9/…`), so alerts stay in Alertmanager and nothing leaves the machine. The URL is never in the repository, a Helm value or a release record. To set or change it later: `AMP_SLACK_WEBHOOK_URL=<url> ./setup`, which also reruns the alert test.
 
 `amp alert test` fires a synthetic alert (`AmpAlertTest`, severity `info`, a fresh `amp_test_id`) through Alertmanager's API and checks that it is routed to the `slack` receiver and that Alertmanager's Slack integration sent it successfully. By hand: port-forward Alertmanager, then `uv run amp alert test`.
 

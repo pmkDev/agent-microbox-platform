@@ -15,6 +15,10 @@ AMP_SLACK_PLACEHOLDER="http://127.0.0.1:9/amp-slack-webhook-disabled"
 # Marker: this setup installed the Prometheus operator's CRDs, so teardown removes them.
 AMP_PROMETHEUS_CRDS_MARKER="$AMP_STATE_DIR/prometheus-crds-installed-by-setup"
 AMP_ALERT_EVIDENCE="$AMP_ROOT/docs/evidence/setup/alert-test.json"
+# Set when this run replaced an existing webhook URL: Alertmanager reads the URL from its
+# mounted Secret, which the kubelet refreshes only after a sync period (a minute or more),
+# so the alert test restarts Alertmanager first.
+AMP_SLACK_WEBHOOK_CHANGED=0
 
 # amp_monitoring_mode <requested: on|off|""> — prints on or off: the request, else the
 # last run's choice, else on. Saves it for the next run.
@@ -107,6 +111,7 @@ amp_monitoring_secrets() {
     amp_already "Secret $ns/amp-slack-webhook ($kind)"
   else
     amp_secret_apply "$ns" amp-slack-webhook url "$url"
+    [ -n "$current" ] && AMP_SLACK_WEBHOOK_CHANGED=1
     amp_did "Secret $ns/amp-slack-webhook ($kind)"
   fi
   if [ "$kind" != configured ]; then
@@ -171,6 +176,12 @@ amp_monitoring_alert_test() {
     return
   fi
   rm -f "$AMP_STATE_DIR/alert-test-passed"
+  if [ "$AMP_SLACK_WEBHOOK_CHANGED" = 1 ]; then
+    # Its StatefulSet recreates it with the new URL mounted.
+    amp_kubectl delete pods --namespace "$ns" --selector app.kubernetes.io/name=alertmanager \
+      --wait=true --timeout=2m >/dev/null
+    amp_info "Alertmanager restarted to read the new webhook URL"
+  fi
   amp_wait_ready app.kubernetes.io/name=alertmanager Alertmanager
   set +e
   helm test amp-monitoring --namespace "$ns" --timeout 5m >"$AMP_STATE_DIR/alert-test.log" 2>&1

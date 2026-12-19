@@ -95,7 +95,8 @@ alertmanager:
       sha: 7c19e38c427d0106cb556435547e2802bec1188b0193efadbf20424358f46b3c
     # Mounted at /etc/alertmanager/secrets/amp-slack-webhook/: the incoming webhook URL,
     # created by ./setup from AMP_SLACK_WEBHOOK_URL or a prompt, or a disabled placeholder.
-    # It is read when a notification is sent, so a new URL needs no restart.
+    # It is read when a notification is sent; the kubelet refreshes the mounted file only
+    # after a sync period, so ./setup restarts Alertmanager when it replaces the URL.
     secrets: [amp-slack-webhook]
     resources:
       requests: {cpu: 10m, memory: 32Mi}
