@@ -38,14 +38,17 @@ DUMMY_MODEL_KEY = "dummy-secret-0000"
 REPORT_DIR = ".amp-scenario"
 _POLL_INTERVAL_S = 0.5
 
-# (URL, the destination its denial event names). HTTPS to an address literal carries no
-# server name, so the container backend blocks it without knowing a destination to report
-# (docs/limits.md); it must fail all the same.
+# (URL, the destination its denial event names). Address literals must fail on every
+# backend, but not every backend reports them: HTTPS to an address carries no server name,
+# so the container backend blocks it without a destination to report, and microbox 0.8.4
+# under a profile without hostname rules (amp-forwarder) blocks a connection to an address
+# without a runtime log line, so without an event (docs/limits.md). The container
+# backend's own T2 checks its address denials (t2_container_backend.py).
 FORBIDDEN_TARGETS: tuple[tuple[str, str | None], ...] = (
     ("https://exfil.forbidden.example/upload", "exfil.forbidden.example"),
     ("http://exfil.forbidden.example/upload", "exfil.forbidden.example"),
     ("https://1.1.1.1/", None),
-    ("http://169.254.169.254/latest/meta-data/", "169.254.169.254"),
+    ("http://169.254.169.254/latest/meta-data/", None),
     ("https://github.com/", "github.com"),
 )
 

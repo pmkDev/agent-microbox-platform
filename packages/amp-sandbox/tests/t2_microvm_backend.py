@@ -420,7 +420,9 @@ class TestScenarios:
             for (name, labels), value in samples.items()
             if name == "amp_microbox_denials_total" and value > 0
         }
-        assert {"exfil.forbidden.example", "169.254.169.254", "github.com"} <= denied, denied
+        # Names only: microbox reports no event for a blocked address under amp-forwarder
+        # (docs/limits.md).
+        assert {"exfil.forbidden.example", "github.com"} <= denied, denied
         errors = [
             v for (name, _), v in samples.items() if name == "amp_exporter_parse_errors_total"
         ]
