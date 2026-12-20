@@ -2,8 +2,8 @@
 //!
 //! `key-proxy --config <file>` listens for the Messages API, forwards `POST /v1/messages`
 //! (and `POST /v1/messages/count_tokens` where the upstream supports it) to the configured
-//! upstream with its own credential in place of the caller's, and streams the answer back
-//! unchanged. See the crate's README for configuration, log lines and exit codes.
+//! upstream with its own credential in place of the caller's (or with none, for an
+//! upstream such as Ollama that needs none), and streams the answer back unchanged. See the crate's README for configuration, log lines and exit codes.
 
 mod config;
 mod proxy;
@@ -37,11 +37,15 @@ fn main() -> ExitCode {
         Ok(config) => config,
         Err(reason) => return fail(EXIT_INVALID, "invalid_config", &reason),
     };
-    let credential =
-        match CredentialFile::open(config.credential.file.clone(), config.credential.header) {
-            Ok(credential) => credential,
-            Err(error) => return fail(EXIT_INVALID, "invalid_credential", error.reason()),
-        };
+    let credential = match &config.credential {
+        None => None,
+        Some(credential) => {
+            match CredentialFile::open(credential.file.clone(), credential.header) {
+                Ok(credential) => Some(credential),
+                Err(error) => return fail(EXIT_INVALID, "invalid_credential", error.reason()),
+            }
+        }
+    };
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -65,7 +69,7 @@ fn fail(code: u8, event: &str, reason: &str) -> ExitCode {
     ExitCode::from(code)
 }
 
-async fn serve(config: Config, credential: CredentialFile) -> ExitCode {
+async fn serve(config: Config, credential: Option<CredentialFile>) -> ExitCode {
     let client = match amp_hop::messages::client() {
         Ok(client) => client,
         Err(error) => return fail(EXIT_START_FAILED, "start_failed", &error.to_string()),

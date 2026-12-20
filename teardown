@@ -3,14 +3,18 @@
 #
 # k3s is uninstalled when setup installed it (which also removes every release, image and
 # volume in it). A k3s that was there before setup stays; then only AMP's releases,
-# namespaces and images are removed from it. Then the images setup built with docker, and
-# the state directory (pinned tools, kubeconfig, markers). Evidence in docs/evidence/ is
-# part of the repository and stays. Idempotent: a second run reports [already done].
+# namespaces and images are removed from it. Before that, setup's changes to Ollama (its
+# drop-in; Ollama and the model only if setup installed or pulled them). Then the images
+# setup built with docker, and the state directory (pinned tools, kubeconfig, markers).
+# Evidence in docs/evidence/ is part of the repository and stays. Idempotent: a second run
+# reports [already done].
 set -euo pipefail
 
 AMP_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=deploy/lib.sh
 . "$AMP_ROOT/deploy/lib.sh"
+# shellcheck source=deploy/ollama.sh
+. "$AMP_ROOT/deploy/ollama.sh"
 # shellcheck source=deploy/lite.sh
 . "$AMP_ROOT/deploy/lite.sh"
 
@@ -27,7 +31,13 @@ ours=0
 left=()
 k3s_uninstall=/usr/local/bin/k3s-uninstall.sh
 
-# --- 0. Lite mode's Worker --------------------------------------------------------------
+# --- 0. Ollama on the host --------------------------------------------------------------
+# First: the markers in the state directory say what setup installed or pulled, and the
+# model can only be removed while Ollama still listens on k3s's pod-network bridge.
+amp_step "Ollama (the optional model upstream)"
+amp_ollama_teardown
+
+# --- 0b. Lite mode's Worker -------------------------------------------------------------
 # First: wrangler dev, its sandbox containers and the mock model it forwards to run outside
 # k3s, and their pid file is in the state directory.
 amp_step "Container backend: the Worker under wrangler dev, its sandboxes, its model upstream"
@@ -136,6 +146,9 @@ fi
 # --- 4. Nothing left --------------------------------------------------------------------
 amp_step "Nothing left"
 [ -e "$AMP_STATE_DIR" ] && left+=("$AMP_STATE_DIR")
+while IFS= read -r path; do
+  [ -n "$path" ] && left+=("$path")
+done < <(amp_ollama_left)
 if pgrep -f "$AMP_LITE_WORKER_DIR/node_modules/.bin/wrangler dev" >/dev/null 2>&1; then
   left+=("wrangler dev of workers/sandbox")
 fi

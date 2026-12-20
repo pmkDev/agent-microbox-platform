@@ -56,6 +56,14 @@ jobs:
       - name: Smoke test evidence
         run: cat docs/evidence/setup/smoke-*.json
 
+      # upload-artifact refuses paths with '..', so setup's logs are copied next to the others.
+      - name: Collect setup logs
+        if: always()
+        run: |
+          mkdir -p "$RUNNER_TEMP/amp-state-logs"
+          cp "$AMP_STATE_DIR"/*.log "$RUNNER_TEMP/amp-state-logs/" 2>/dev/null || true
+          cp "$AMP_STATE_DIR"/lite/*.log "$RUNNER_TEMP/amp-state-logs/" 2>/dev/null || true
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
@@ -64,8 +72,7 @@ jobs:
           path: |
             docs/evidence/setup/
             ${{ runner.temp }}/setup-1.log
-            ${{ env.AMP_STATE_DIR }}/*.log
-            ${{ env.AMP_STATE_DIR }}/lite/*.log
+            ${{ runner.temp }}/amp-state-logs/
 
       - name: A second ./setup changes nothing
         run: |

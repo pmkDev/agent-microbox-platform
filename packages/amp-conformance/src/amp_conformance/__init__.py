@@ -19,6 +19,13 @@ from amp_conformance.check import (
     send,
 )
 from amp_conformance.errors import ConformanceError
+from amp_conformance.real_model import (
+    REAL_MODEL_CASES,
+    RealModelSuite,
+    normalize_by_shape,
+    ollama_like,
+    real_model_cases,
+)
 from amp_conformance.streams import ServerSentEvent, StreamError, assemble_stream, parse_sse
 from amp_conformance.suite import ConformanceSuite
 
@@ -26,11 +33,13 @@ __all__ = [
     "CORE_CASES",
     "DUMMY_KEY",
     "MODEL",
+    "REAL_MODEL_CASES",
     "Case",
     "ConformanceError",
     "ConformanceSuite",
     "Exchange",
     "HopChain",
+    "RealModelSuite",
     "ServerSentEvent",
     "StreamError",
     "answer_tool_calls",
@@ -40,8 +49,11 @@ __all__ = [
     "default_headers",
     "mock_upstream",
     "normalize_block",
+    "normalize_by_shape",
     "normalize_exchange",
+    "ollama_like",
     "parse_sse",
+    "real_model_cases",
     "run_case",
     "send",
     "serve_asgi",
