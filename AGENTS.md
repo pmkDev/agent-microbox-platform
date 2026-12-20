@@ -59,14 +59,14 @@ CI (`.github/workflows/ci.yml`) runs all of these except the platform lines on e
 
 ## Pins
 
-Everything is pinned: `Cargo.lock`, `uv.lock`, the Rust toolchain (`rust-toolchain.toml`, which the Dockerfiles' Rust image must match), exact dev-tool versions, image digests, chart versions, and GitHub Actions by full commit SHA with the version as a comment. Renovate (`renovate.json`) proposes updates after a minimum release age of 3 days. A plain-text pin (k3s, microbox, `msb`, spaCy models, Ollama model tag, CI tool versions) sits on the line below a comment that tells Renovate where to look:
+Everything is pinned: `Cargo.lock`, `uv.lock`, the Rust toolchain (`rust-toolchain.toml`, which the Dockerfiles' Rust image must match), exact dev-tool versions, image digests, chart versions, and GitHub Actions by full commit SHA with the version as a comment. Renovate (`renovate.json`) proposes updates after a minimum release age of 3 days; its vulnerability alerts wait for none. A plain-text pin (k3s, microbox, `msb`, spaCy models, Ollama model tag, CI tool versions) sits on the line below a comment that tells Renovate where to look:
 
 ```sh
 # renovate: datasource=github-releases depName=k3s-io/k3s
 K3S_VERSION="v1.34.2+k3s1"
 ```
 
-Add ` versioning=<scheme>` to the comment when the version is not semver-like. Renovate reads these pins in `setup`, `teardown`, `*.sh`, `*.yml`/`*.yaml`, `Dockerfile*`, `*.env` and `rust-toolchain.toml` (the tools `./setup` installs are in `deploy/pins.env`, each with its SHA-256, which a bump must update by hand). When you add a pin, pick a release at least 3 days old.
+Add ` versioning=<scheme>` to the comment when the version is not semver-like. Renovate reads these pins in `setup`, `teardown`, `*.sh`, `*.yml`/`*.yaml`, `Dockerfile*`, `*.env` and `rust-toolchain.toml` (the tools `./setup` installs are in `deploy/pins.env`, each with its SHA-256, which a bump must update by hand). When you add or raise a pin, pick a release at least 3 days old. The one exception is a pin that fixes a known vulnerability: it may be younger, its commit and PR say so and name the advisories (CVE, GHSA or DSA IDs), and a dated comment next to the pin says why it is younger. Such a pin is reviewed like any other; on the credential path it never automerges.
 
 ## Agent skills
 

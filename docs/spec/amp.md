@@ -120,7 +120,7 @@ Every building block ships its evidence as code: VHS tapes, Playwright shots, ev
 53. As a developer, I want a required pull-request check that runs the RAG agent against the mock model and measures retrieval recall@k and MRR, citation validity and refusal on missing answers against a committed baseline, so that regressions block the merge at no cost.
 54. As a developer, I want the PII eval (recall and precision per entity type and language) in the same required check, so that detector changes are gated too.
 55. As a developer, I want a real-model eval (RAG agent on Claude Haiku 5.5, judged by Claude Sonnet 5.5) weekly, on demand and on pull requests that touch prompts, models or retrieval, with a cost ceiling of $1 per run, so that quality is measured against the real model without blocking merges.
-56. As a security reviewer, I want the real-model eval to authenticate with Workload Identity Federation (GitHub's OIDC token exchanged for a short-lived Anthropic token, bound to `main` and a protected environment), so that no long-lived model key is stored in CI.
+56. As a security reviewer, I want the real-model eval to authenticate with Workload Identity Federation (GitHub's OIDC token exchanged for a short-lived Anthropic token, bound to a protected environment and to `main`, or to a pull request from this repository that a required reviewer approved; ADR-0006), so that no long-lived model key is stored in CI.
 57. As an engineer, I want eval results recorded as Langfuse dataset runs and as a committed baseline, so that I can compare runs over time.
 
 ### Monitoring, drift and alerts
@@ -300,7 +300,7 @@ Every building block ships its evidence as code: VHS tapes, Playwright shots, ev
 - Everything is pinned: lockfiles, image digests, chart versions, Action SHAs, and the plain-text pins (k3s, microbox, `msb`, spaCy models, Ollama model tag).
 - Renovate (the hosted app, this repository only) updates them:
   - regex managers for the plain-text pins
-  - a minimum release age of 3 days
+  - a minimum release age of 3 days, except for a fix of a known vulnerability, which names its advisories and is never automerged (owner decision, 2026-12-20; AGENTS.md, Pins)
   - no automerge for the key proxy and forwarder crates or for the microbox and `msb` pins
   - automerge only for dev tooling, with green CI
 - Required checks: `cargo-deny` (advisories, licenses, sources), `pip-audit`, and an image vulnerability scan.

@@ -1,13 +1,15 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "description": "Renovate for AMP (spec, Supply chain). Every update waits 3 days; only dev tooling automerges, and only with green CI; the credential path and the microbox and msb pins never automerge.",
+  "description": "Renovate for AMP (spec, Supply chain). Every update waits 3 days, except a fix for a known vulnerability (AGENTS.md, Pins); only dev tooling automerges, and only with green CI; the credential path, the microbox and msb pins and vulnerability fixes never automerge.",
   "extends": ["config:recommended", "helpers:pinGitHubActionDigests"],
   "labels": ["dependencies"],
   "minimumReleaseAge": "3 days",
   "internalChecksFilter": "strict",
   "automerge": false,
   "vulnerabilityAlerts": {
-    "minimumReleaseAge": "3 days"
+    "description": "A fix for a known vulnerability waits for no minimum release age (AGENTS.md, Pins), and is always reviewed: never automerged, on the credential path or anywhere else.",
+    "minimumReleaseAge": null,
+    "automerge": false
   },
   "customManagers": [
     {
