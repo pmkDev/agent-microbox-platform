@@ -62,9 +62,9 @@ jobs:
         with:
           node-version-file: workers/sandbox/.node-version
 
-      # Lite mode: the hosted runner's /dev/kvm is not open to the runner user, and full
-      # mode has no microVM backend yet. Lite mode deploys the container backend and its
-      # smoke test adds scenarios (a), (b) and (d). The runner is smaller
+      # Lite mode: full mode, with the microVM backend, has its own job
+      # (t2-microvm-backend.yml), which opens the hosted runner's /dev/kvm first. Lite mode
+      # deploys the container backend and its smoke test adds scenarios (a), (b) and (d). The runner is smaller
       # than AMP's proposed minimum, which this stack does not need yet.
       - name: ./setup
         run: ./setup --non-interactive --mode lite --allow-undersized 2>&1 | tee "$RUNNER_TEMP/setup-1.log"
