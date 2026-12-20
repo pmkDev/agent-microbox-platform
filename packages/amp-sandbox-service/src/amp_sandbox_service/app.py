@@ -12,10 +12,13 @@
   key proxy's kill switch, ``amp kill --release`` releases both.
 
 Each run goes through the SandboxBackend (start, exec, collect, destroy) on a
-worker thread; its patch, event file and run summary go to the object store under
+worker thread; its patch, event file and run summary go to the run store (a volume, not
+MinIO: :mod:`amp_sandbox_service.storage`) under
 ``runs/<run id>/``, next to AMP's run metadata (``run.json``: the scenario the run
-belongs to, which drift baselines are kept per). The event file and the run summary
-stay exactly agent-microbox's; the metadata is AMP's own.
+belongs to, which drift baselines are kept per, and, for a run whose model requests the
+PII service scanned, how many there were and how many PII values it detected in them).
+The event file and the run summary stay exactly agent-microbox's; the metadata is AMP's
+own.
 """
 
 import json
@@ -255,12 +258,18 @@ class _Runs:
         summary = json.dumps(outputs.summary.to_json()).encode()
         self._store.put(f"{prefix}/summary.json", summary)
         keys["summary"] = f"{prefix}/summary.json"
-        metadata = {
+        metadata: dict[str, object] = {
             "amp_run_metadata": RUN_METADATA_VERSION,
             "run_id": run.request.run_id,
             "scenario": run.scenario,
             "agent": run.request.agent.name,
         }
+        if outputs.pii is not None:
+            # Counts only (the exporter's PII detection rate): no value, no entity type.
+            metadata["pii"] = {
+                "model_requests": outputs.pii.model_requests,
+                "detections": outputs.pii.detections,
+            }
         self._store.put(f"{prefix}/run.json", json.dumps(metadata).encode())
         keys["metadata"] = f"{prefix}/run.json"
         with self._lock:

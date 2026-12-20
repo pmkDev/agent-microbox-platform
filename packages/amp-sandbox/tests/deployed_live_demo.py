@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import cast
 
 import pytest
+from amp_common.keys import KEY_HUNT_PATTERN
 from amp_exporter.events import parse_event_file
 from amp_sandbox.backend import DUMMY_MODEL_KEY, RunOutputs, RunRequest, RunStatus
 from amp_sandbox.container import ContainerBackend
@@ -39,7 +40,7 @@ from amp_sandbox.testing.contract import AGENT, FORBIDDEN_HOST, parse_events
 MODEL_HOST = "api.anthropic.com"
 #: The demo maps only the scripted agent's image to its sandbox image (wrangler.demo.jsonc).
 SCRIPTED = replace(AGENT, name="scripted", image="scripted")
-KEY_PATTERN = r"sk-ant-[A-Za-z0-9_-]{8,}|dummy-[a-z0-9-]+-[0-9]{4}"
+KEY_PATTERN = KEY_HUNT_PATTERN
 
 
 def _required(name: str) -> str:

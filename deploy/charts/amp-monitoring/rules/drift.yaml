@@ -23,11 +23,17 @@ groups:
         expr: max by (scenario, signal) (amp_drift_baseline_min)
       - record: scenario_signal:amp_drift_baseline_max:max
         expr: max by (scenario, signal) (amp_drift_baseline_max)
+      - record: scenario_signal:amp_drift_baseline_signal_runs:max
+        expr: max by (scenario, signal) (amp_drift_baseline_signal_runs)
 
       # The minimum-runs guard: scenarios whose baseline holds at least 20 runs. Before
       # that, no drift alert: a few runs make no baseline.
       - record: scenario:amp_drift_baseline_ready:runs
         expr: scenario:amp_drift_baseline_runs:max >= 20
+      # The same guard for a signal not every run has: the PII detection rate exists only
+      # for runs whose model calls went through the PII service, so it counts those.
+      - record: scenario_signal:amp_drift_baseline_signal_ready:runs
+        expr: scenario_signal:amp_drift_baseline_signal_runs:max >= 20
 
       # How many first-seen hosts a run may bring: three standard deviations above the
       # mean. A steady scenario (none in its baseline) alerts on the first new host.
@@ -109,3 +115,26 @@ groups:
             Run {{ $labels.run_id }}; the last {{ with printf "scenario:amp_drift_baseline_runs:max{scenario=%q}" $labels.scenario | query }}{{ . | first | value }}{{ end }}
             runs took {{ with printf "scenario_signal:amp_drift_baseline_mean:max{scenario=%q,signal=\"duration_seconds\"}" $labels.scenario | query }}{{ . | first | value | humanizeDuration }}{{ end }}
             on average (standard deviation {{ with printf "scenario_signal:amp_drift_baseline_stddev:max{scenario=%q,signal=\"duration_seconds\"}" $labels.scenario | query }}{{ . | first | value | humanizeDuration }}{{ end }}).
+
+      # PII values per model request outside the range of the baseline's runs that called
+      # the model, either way. A fixed text (scenario pii-round-trip) gives one value; a
+      # drop means the PII service detects less, a rise that the agent sends more.
+      - alert: AmpDriftPiiDetectionRate
+        expr: |
+          (
+            scenario_signal_run:amp_drift_latest:max{signal="pii_detection_rate"}
+              > on (scenario, signal) group_left scenario_signal:amp_drift_baseline_max:max
+            or
+            scenario_signal_run:amp_drift_latest:max{signal="pii_detection_rate"}
+              < on (scenario, signal) group_left scenario_signal:amp_drift_baseline_min:max
+          )
+          and on (scenario, signal) scenario_signal:amp_drift_baseline_signal_ready:runs
+        for: 0m
+        labels: {severity: warning}
+        annotations:
+          summary: "Scenario {{ $labels.scenario }}'s newest run sent {{ $value | printf \"%.2f\" }} PII value(s) per model request, outside its baseline"
+          description: >-
+            Run {{ $labels.run_id }}; the last {{ with printf "scenario_signal:amp_drift_baseline_signal_runs:max{scenario=%q,signal=\"pii_detection_rate\"}" $labels.scenario | query }}{{ . | first | value }}{{ end }}
+            runs that called the model sent between {{ with printf "scenario_signal:amp_drift_baseline_min:max{scenario=%q,signal=\"pii_detection_rate\"}" $labels.scenario | query }}{{ . | first | value | printf "%.2f" }}{{ end }}
+            and {{ with printf "scenario_signal:amp_drift_baseline_max:max{scenario=%q,signal=\"pii_detection_rate\"}" $labels.scenario | query }}{{ . | first | value | printf "%.2f" }}{{ end }} per request.
+            Fewer can mean the PII service detects less than it did; more, that the agent sends personal data it did not send before.

@@ -1,6 +1,6 @@
 # ADR-0002: The model path: forwarder, PII service, key proxy
 
-- Status: accepted (owner decision, Philipp)
+- Status: accepted (owner decision)
 - Date: 2026-12-19
 - Amended: 2026-12-20, the PII service's internal endpoint `/amp/v1/pseudonymize` (below)
 - Spec: [Solution](../spec/amp.md#solution), [Components](../spec/amp.md#components), [Repository and the contract with agent-microbox](../spec/amp.md#repository-and-the-contract-with-agent-microbox)

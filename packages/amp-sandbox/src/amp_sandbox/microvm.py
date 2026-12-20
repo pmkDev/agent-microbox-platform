@@ -19,7 +19,10 @@ The backend's steps:
   immutable ConfigMap with the bundle and the run's input, owned by the Job.
 - ``exec`` waits until the ``microbox`` container ended and reads the runner's result line
   from its log; a pod no node can schedule (no ``/dev/kvm``) fails it.
-- ``collect`` returns the patch, the event file and the run summary.
+- ``collect`` returns the patch, the event file and the run summary, and the run's PII
+  counts: the forwarder logs, for each model request the PII service scanned, how many
+  PII values it detected (``pii_detections``, from the PII service's answer), and the
+  backend sums them from the forwarder's log.
 - ``destroy`` deletes the Job, its pods and the ConfigMap and waits until they are gone:
   the pod's end ends every process of the box. Idempotent; safe during ``exec``.
 - ``live`` lists the Jobs and pods this backend's owner label marks.
@@ -36,7 +39,7 @@ import secrets
 import threading
 import time
 import tomllib
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import cast
 
@@ -44,6 +47,7 @@ from amp_sandbox.backend import (
     BackendError,
     DenialCounts,
     ExecResult,
+    PiiCounts,
     RunOutputs,
     RunRequest,
     RunStatus,
@@ -542,7 +546,7 @@ class MicroVMBackend:
         box.report = report
         if result is None:
             raise BackendError(f"sandbox {sandbox} ended without a result: {_why(pod)}")
-        box.outputs = _outputs(result)
+        box.outputs = dataclasses.replace(_outputs(result), pii=_pii_counts(report.forwarder_log))
         status = box.outputs.summary.status
         limit = status is RunStatus.LIMIT_REACHED
         return ExecResult(exit_code=None if limit else int(status), limit_reached=limit)
@@ -740,6 +744,30 @@ def _runner_uid(result: dict[str, object] | None) -> int | None:
     runner = result.get("runner")
     uid = cast(dict[str, object], runner).get("uid") if isinstance(runner, dict) else None
     return uid if type(uid) is int else None
+
+
+def _pii_counts(forwarder_log: Sequence[str]) -> PiiCounts | None:
+    """The run's PII counts from its forwarder's log, or None without a scanned request.
+
+    Each ``request`` line of a model request the PII service scanned carries the number of
+    PII values it detected (``pii_detections``, a non-negative integer); other lines, and
+    lines without a valid count, are not counted.
+    """
+    requests = detections = 0
+    for line in forwarder_log:
+        try:
+            record: object = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(record, dict):
+            continue
+        fields = cast(dict[str, object], record)
+        count = fields.get("pii_detections")
+        if fields.get("event") != "request" or type(count) is not int or count < 0:
+            continue
+        requests += 1
+        detections += count
+    return PiiCounts(requests, detections) if requests else None
 
 
 def _outputs(result: dict[str, object]) -> RunOutputs:

@@ -18,6 +18,10 @@ use hyper::{Method, Request, Response, StatusCode, Uri};
 
 /// The header that names the run to the PII service.
 const RUN_ID: HeaderName = HeaderName::from_static("x-run-id");
+/// The PII service's count of PII values it detected in the request. It is logged as
+/// `pii_detections` (the run's PII detection rate is computed from these lines) and
+/// removed: it is the run's record, not the agent's.
+const PII_DETECTIONS: HeaderName = HeaderName::from_static("x-amp-pii-detections");
 
 pub struct Forwarder {
     pii_service: String,
@@ -49,7 +53,7 @@ impl Forwarder {
 
     async fn forward(&self, request: Request<Incoming>, started: Instant) -> Response<HopBody> {
         let (parts, body) = request.into_parts();
-        let summary = Summary {
+        let mut summary = Summary {
             method: parts.method.clone(),
             path: parts.uri.path().to_owned(),
             upstream: "pii-service".to_owned(),
@@ -81,6 +85,13 @@ impl Forwarder {
         match self.client.request(outgoing).await {
             Ok(response) => {
                 let (mut parts, body) = response.into_parts();
+                let detections = parts
+                    .headers
+                    .remove(PII_DETECTIONS)
+                    .and_then(|value| value.to_str().ok()?.parse::<u64>().ok());
+                if let Some(detections) = detections {
+                    summary.fields.push(("pii_detections", detections.into()));
+                }
                 strip_response_headers(&mut parts.headers);
                 let body = Observed::new(body, (), parts.status, summary);
                 Response::from_parts(parts, body.boxed())

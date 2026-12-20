@@ -136,3 +136,39 @@ async fn no_token_or_agent_credential_appears_in_any_log_line_or_response() {
         }
     }
 }
+
+/// A response that says how many PII values the request held, as the PII service tells a
+/// forwarder.
+fn counted(count: &'static str) -> hyper::Response<support::UpBody> {
+    let mut response = json_response(200, support::MESSAGE_REPLY);
+    response.headers_mut().insert(
+        "x-amp-pii-detections",
+        hyper::header::HeaderValue::from_static(count),
+    );
+    response
+}
+
+#[tokio::test]
+async fn the_pii_services_detection_count_is_logged_and_never_reaches_the_agent() {
+    let five = PiiService::start(|_| counted("5")).await;
+    let invalid = PiiService::start(|_| counted("-1")).await;
+    let forwarder = Forwarder::start("pii-count", &five.url);
+    let garbled = Forwarder::start("pii-count-invalid", &invalid.url);
+
+    let answer = forwarder
+        .send(request("POST", MESSAGES, &agent_headers(), ASK))
+        .await;
+    let garbled_answer = garbled
+        .send(request("POST", MESSAGES, &agent_headers(), ASK))
+        .await;
+
+    assert_eq!((answer.status, garbled_answer.status), (200, 200));
+    // The count is the run's record, not the agent's.
+    assert!(!answer.headers.contains_key("x-amp-pii-detections"));
+    assert!(!garbled_answer.headers.contains_key("x-amp-pii-detections"));
+    let line = &forwarder.events("request", 1).await[0];
+    assert_eq!(line["pii_detections"], 5);
+    // Anything but a count is not logged as one.
+    let line = &garbled.events("request", 1).await[0];
+    assert!(line.get("pii_detections").is_none(), "{line}");
+}

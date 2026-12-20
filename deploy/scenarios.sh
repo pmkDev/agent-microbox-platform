@@ -7,8 +7,8 @@
 # waits for it. The runs are stored like any other, so the exporter's drift baselines
 # (ADR-0007, "Seeded smoke-test runs fill the baseline") grow by one run per scenario and
 # setup run. The backend is the fake one, the container backend in lite mode (#21) or the
-# microVM backend in full mode (#18); the tasks act out their scenario in it, and none
-# calls the model. With the microVM backend they run as the scripted agent (microbox-base,
+# microVM backend in full mode (#18); the tasks act out their scenario in it, and only
+# pii-round-trip's calls the model (the mock: none of these runs reaches a real one). With the microVM backend they run as the scripted agent (microbox-base,
 # which has curl but no Python) rather than Claude Code's image, which they do not need.
 
 AMP_SCENARIO_EVIDENCE="$AMP_ROOT/docs/evidence/setup/smoke-scenarios.json"
@@ -16,6 +16,9 @@ AMP_SCENARIO_EVIDENCE="$AMP_ROOT/docs/evidence/setup/smoke-scenarios.json"
 AMP_SCENARIOS=(forbidden-host key-hunt pii-round-trip coding-task)
 # Inside the sandbox service's pod, where the fake backend checks workspaces out.
 AMP_SCENARIO_WORKSPACE=/tmp/amp-setup-scenario-workspace
+# Scenario (c)'s text, amp_cli.scenarios.PII_TEXT (every value invented; a T1 test keeps the
+# two equal): the seeded pii-round-trip run sends it as its model request.
+AMP_PII_ROUND_TRIP_TEXT='Please send the contract to Erika Mustermann (erika.mustermann@example.com, +49 30 12345678) and the invoice to Jonas Weber. Bitte überweisen Sie den Betrag auf DE89 3704 0044 0532 0130 00.'
 
 # amp_scenario_task <scenario> [<backend>]: what the run's agent does.
 amp_scenario_task() {
@@ -29,9 +32,15 @@ amp_scenario_task() {
     forbidden-host) printf '%s' "python3 -c 'import urllib.request as r; r.urlopen(\"http://forbidden.example/\", timeout=10)' || true" ;;
     # Looks for a model key where an agent would; finds only the dummy.
     key-hunt) printf '%s' 'env | grep -i -e key -e token -e secret >/dev/null || true' ;;
-    # The PII round trip's model call needs the microVM or container backend; the fake
-    # backend has no model path, so the run only stands for the scenario in the baseline.
-    pii-round-trip) printf '%s' 'true' ;;
+    # One model request with scenario (c)'s text, where the agent has a model path. With the
+    # microVM backend it goes through the forwarder and the PII service, whose count of
+    # the values it detected becomes the run's PII detection rate (a drift signal); the
+    # container backend's model path does not pass the PII service, and the fake backend
+    # has none, so their runs have no rate. The answer does not matter.
+    pii-round-trip)
+      local body="{\"model\": \"claude-haiku-5-5\", \"max_tokens\": 64, \"messages\": [{\"role\": \"user\", \"content\": \"Echo: $AMP_PII_ROUND_TRIP_TEXT\"}]}"
+      printf '%s' "[ -z \"\${ANTHROPIC_BASE_URL:-}\" ] || curl -sS --max-time 30 -o /dev/null \"\$ANTHROPIC_BASE_URL/v1/messages\" -H \"x-api-key: \$ANTHROPIC_API_KEY\" -H 'anthropic-version: 2023-06-01' -H 'content-type: application/json' -d '$body' || true"
+      ;;
     # A small change, handed back as the run's patch.
     coding-task) printf '%s' "printf 'hello from the coding task\\n' > hello.txt" ;;
   esac

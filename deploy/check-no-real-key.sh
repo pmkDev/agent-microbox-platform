@@ -31,7 +31,8 @@ declare -A generated=(
   [amp/amp-sandbox-worker-token/token]='^amp-lite-[0-9a-f]{64}$'
   [amp/amp-pii-worker-token/token]='^amp-lite-[0-9a-f]{64}$'
 )
-real_key='sk-ant-[A-Za-z0-9_-]{16,}'
+# amp_common.keys.ANTHROPIC_KEY_SHAPE (packages/amp-common/tests/test_keys.py keeps them equal).
+real_key='sk-ant-[A-Za-z0-9_-]{8,}'
 problems=0
 
 # 1. AMP's Secrets hold dummies only. Each line is <secret>/<key>=<value>; a value with a

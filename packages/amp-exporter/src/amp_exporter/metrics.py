@@ -28,6 +28,7 @@ from amp_exporter.drift import DEFAULT_BASELINE_RUNS, SIGNALS, ScenarioHistory
 from amp_exporter.events import (
     ACCEPTED_SCHEMA_VERSIONS,
     EventFile,
+    PiiCounts,
     RejectedFileError,
     RejectReason,
     parse_event_file,
@@ -71,6 +72,7 @@ class _Run:
     status: str | None
     duration_ms: int | None
     scenario: str | None
+    pii: PiiCounts | None = None
 
 
 class RunHistoryCollector(Collector):
@@ -134,7 +136,8 @@ class RunHistoryCollector(Collector):
         status = finished.status if finished else summary.status if summary else None
         duration = finished.duration_ms if finished else None
         scenario = metadata.scenario if metadata is not None else None
-        return _Run(run_id, events, status, duration, scenario)
+        pii = metadata.pii if metadata is not None else None
+        return _Run(run_id, events, status, duration, scenario, pii)
 
 
 def _read(read: Callable[[str], bytes | None], run_id: str) -> bytes | None:
@@ -191,6 +194,9 @@ class _History:
                     denied=(sanitize_destination(d.destination) for d in events.denials),
                     reached=reached,
                     seconds=events.finished.duration_ms / 1000,
+                    pii_rate=None
+                    if run.pii is None
+                    else run.pii.detections / run.pii.model_requests,
                 )
 
     def _destination(self, raw: str) -> str:
@@ -279,6 +285,12 @@ class _History:
             "before its newest.",
             labels=["scenario"],
         )
+        signal_runs = GaugeMetricFamily(
+            "amp_drift_baseline_signal_runs",
+            "Runs in the scenario's drift baseline that have the signal: all of them, but "
+            "for pii_detection_rate only those whose model calls went through the PII service.",
+            labels=["scenario", "signal"],
+        )
         latest = GaugeMetricFamily(
             "amp_drift_latest",
             "The scenario's newest run's drift signal.",
@@ -303,7 +315,9 @@ class _History:
                 continue
             baseline_runs.add_metric([scenario], history.baseline_runs)
             for signal in SIGNALS:
-                latest.add_metric([scenario, signal, newest.run_id], newest.values[signal])
+                signal_runs.add_metric([scenario, signal], history.signal_runs(signal))
+                if signal in newest.values:
+                    latest.add_metric([scenario, signal, newest.run_id], newest.values[signal])
                 baseline = history.baseline(signal)
                 if baseline is None:
                     continue
@@ -311,7 +325,7 @@ class _History:
                 stats["stddev"].add_metric([scenario, signal], baseline.stddev)
                 stats["min"].add_metric([scenario, signal], baseline.min)
                 stats["max"].add_metric([scenario, signal], baseline.max)
-        return [baseline_runs, latest, *stats.values()]
+        return [baseline_runs, signal_runs, latest, *stats.values()]
 
 
 def _le(bound: float) -> str:

@@ -13,7 +13,7 @@ It reads the whole store at start and every `--refresh-seconds`, and serves the 
 
 ## Run store
 
-`RunStore` (`store.py`) is the small interface the exporter reads through: `run_ids()`, `read_events(run_id)`, `read_summary(run_id)`, `read_metadata(run_id)`. Two layouts implement it; an object-storage reader can implement it later:
+`RunStore` (`store.py`) is the small interface the exporter reads through: `run_ids()`, `read_events(run_id)`, `read_summary(run_id)`, `read_metadata(run_id)`. Two layouts implement it, both directories (the sandbox service's run store is a volume, not object storage):
 
 | Layout | Class | Files |
 |---|---|---|
@@ -65,11 +65,13 @@ Behavioral drift is counted in runs, not days ([ADR-0007](../../docs/adr/0007-dr
 | `denied_hosts` | distinct destinations the runtime denied |
 | `first_seen_hosts` | distinct destinations (denied, allowed, of a secret violation) that no earlier stored run of the same scenario tried; 0 for the scenario's first run |
 | `duration_seconds` | `run_finished.duration_ms` / 1000 |
+| `pii_detection_rate` | PII values the PII service detected per model request of the run: `pii.detections` / `pii.model_requests` from the run's metadata. Only runs whose model calls went through the PII service have it (full mode's microVM backend; not lite mode's container backend, whose model path does not pass the PII service, nor the fake one); the others have no rate and are not in its baseline |
 
 | Series | Type | Labels |
 |---|---|---|
 | `amp_drift_baseline_runs` | gauge | `scenario`: runs in the baseline (0 to 50) |
-| `amp_drift_latest` | gauge | `scenario`, `signal`, `run_id`: the newest run's value |
-| `amp_drift_baseline_mean`, `_stddev` (population), `_min`, `_max` | gauge | `scenario`, `signal`; absent while the baseline is empty |
+| `amp_drift_baseline_signal_runs` | gauge | `scenario`, `signal`: runs in the baseline that have the signal (all of them, but for `pii_detection_rate` only those with model calls through the PII service) |
+| `amp_drift_latest` | gauge | `scenario`, `signal`, `run_id`: the newest run's value; no `pii_detection_rate` when it has none |
+| `amp_drift_baseline_mean`, `_stddev` (population), `_min`, `_max` | gauge | `scenario`, `signal`; absent while the baseline holds no run with the signal |
 
-Scenario names are validated again here and bounded like the other labels: the first 50 scenarios keep their own series, later ones get no baseline (counted in `amp_exporter_label_values_folded_total{label="scenario"}`). The alert rules that compare the newest run with its baseline, and the minimum-runs guard (20), are in [`deploy/charts/amp-monitoring/rules/drift.yaml`](../../deploy/charts/amp-monitoring/rules/drift.yaml); `tests/test_drift_rules.py` runs `promtool test rules` on them ([`tests/drift-rules.test.yaml`](tests/drift-rules.test.yaml)) with the promtool of the deployed Prometheus image, through Docker (or the binary `AMP_PROMTOOL` names), and fails without either. No PII detection rate yet ([limits](../../docs/limits.md#monitoring-limits)).
+Scenario names are validated again here and bounded like the other labels: the first 50 scenarios keep their own series, later ones get no baseline (counted in `amp_exporter_label_values_folded_total{label="scenario"}`). The alert rules that compare the newest run with its baseline, and the minimum-runs guard (20 baseline runs, for the PII detection rate 20 that have it), are in [`deploy/charts/amp-monitoring/rules/drift.yaml`](../../deploy/charts/amp-monitoring/rules/drift.yaml); `tests/test_drift_rules.py` runs `promtool test rules` on them ([`tests/drift-rules.test.yaml`](tests/drift-rules.test.yaml)) with the promtool of the deployed Prometheus image, through Docker (or the binary `AMP_PROMTOOL` names), and fails without either.

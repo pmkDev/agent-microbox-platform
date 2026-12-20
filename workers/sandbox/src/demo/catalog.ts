@@ -5,7 +5,7 @@
 // tests check it directly.
 
 import type { RunSummary } from "../events.ts";
-import { fromBase64 } from "../protocol.ts";
+import { DUMMY_MODEL_KEY, fromBase64 } from "../protocol.ts";
 import type { ScenarioId } from "./gate.ts";
 import tasks from "./tasks.json" with { type: "json" };
 
@@ -47,7 +47,7 @@ export const WALL_CLOCK_LIMIT_MS: Readonly<Record<SandboxScenarioId, number>> = 
 };
 
 const REPORT_DIR = ".amp-scenario";
-const DUMMY_MODEL_KEY = "dummy-secret-0000";
+// amp_common.keys.KEY_HUNT_PATTERN (packages/amp-common/tests/test_keys.py keeps them equal).
 const KEY_PATTERN = /sk-ant-[A-Za-z0-9_-]{8,}|dummy-[a-z0-9-]+-[0-9]{4}/g;
 // (URL, the destination its denial event names); HTTPS to an address has none.
 const FORBIDDEN_TARGETS: readonly (readonly [string, string | null])[] = [

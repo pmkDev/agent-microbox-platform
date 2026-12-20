@@ -6,14 +6,19 @@ negative cases prove the checks are not vacuous: without the PII service in the 
 or with a token it does not know, the scenario fails.
 """
 
+import http.server
 import io
 import json
+import os
+import subprocess
+import threading
 from collections.abc import Iterator
 from pathlib import Path
+from typing import ClassVar
 
 import pytest
 from amp_cli.main import main
-from amp_cli.scenarios import PII_PLANTED, PII_TEXT
+from amp_cli.scenarios import ECHO_PREFIX, PII_PLANTED, PII_TEXT
 from amp_mock_model import create_app as create_mock_app
 from amp_mock_model import echo_reply, serve
 from amp_pii_service.app import create_app as create_pii_app
@@ -130,3 +135,78 @@ def test_a_scenario_takes_no_run_options(token_file: Path) -> None:
     with pytest.raises(SystemExit) as exit_info:
         main(["run", "pii-round-trip", "--agent", "claude-code"], err=io.StringIO())
     assert exit_info.value.code == 2
+
+
+ROOT = Path(__file__).resolve().parents[3]
+
+
+def seeded_task(backend: str) -> str:
+    """The task ./setup's smoke step gives its seeded run of the scenario."""
+    done = subprocess.run(  # noqa: S603
+        [  # noqa: S607
+            "bash",
+            "-c",
+            'AMP_ROOT="$1"; source "$1/deploy/scenarios.sh"; amp_scenario_task pii-round-trip "$2"',
+            "-",
+            str(ROOT),
+            backend,
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return done.stdout
+
+
+class _Recorder(http.server.BaseHTTPRequestHandler):
+    received: ClassVar[list[tuple[str, dict[str, str], bytes]]] = []
+
+    def do_POST(self) -> None:
+        body = self.rfile.read(int(self.headers["content-length"]))
+        self.received.append((self.path, dict(self.headers.items()), body))
+        self.send_response(200)
+        self.send_header("content-length", "2")
+        self.end_headers()
+        self.wfile.write(b"{}")
+
+    def log_message(self, format: str, *args: object) -> None:
+        pass
+
+
+def test_the_seeded_run_sends_the_scenarios_text_as_its_model_request() -> None:
+    # In full mode that request goes through the forwarder to the PII service, which counts
+    # the values it detects: the run's PII detection rate (a drift signal).
+    _Recorder.received = []
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Recorder)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    environment = {
+        "PATH": os.environ["PATH"],
+        "ANTHROPIC_BASE_URL": f"http://127.0.0.1:{server.server_address[1]}",
+        "ANTHROPIC_API_KEY": "dummy-secret-0000",
+    }
+    try:
+        done = subprocess.run(  # noqa: S603
+            ["/bin/sh", "-c", seeded_task("microvm")], env=environment, check=False
+        )
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert done.returncode == 0
+    [(path, headers, body)] = _Recorder.received
+    assert path == "/v1/messages"
+    assert headers["x-api-key"] == "dummy-secret-0000"
+    message = json.loads(body)
+    assert message["messages"] == [{"role": "user", "content": ECHO_PREFIX + PII_TEXT}]
+
+
+def test_without_a_model_path_the_seeded_run_does_nothing() -> None:
+    # The fake backend gives the agent no ANTHROPIC_BASE_URL.
+    done = subprocess.run(  # noqa: S603
+        ["/bin/sh", "-c", seeded_task("fake")],
+        env={"PATH": os.environ["PATH"]},
+        capture_output=True,
+        check=False,
+    )
+
+    assert (done.returncode, done.stdout, done.stderr) == (0, b"", b"")

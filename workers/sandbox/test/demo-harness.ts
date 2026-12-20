@@ -274,7 +274,7 @@ export function harness(options: HarnessOptions = {}) {
   const request = async (method: string, path: string, body?: unknown, address = "203.0.113.7"): Promise<Response> => {
     const init: RequestInit = { method, headers: { "cf-connecting-ip": address, "content-type": "application/json" } };
     if (body !== undefined) init.body = JSON.stringify(body);
-    const answer = await handleDemo(new Request(`https://amp-live-demo.example.workers.dev${path}`, init), deps);
+    const answer = await handleDemo(new Request(`https://amp-live-demo.example.com${path}`, init), deps);
     if (answer === null) throw new Error(`${path} is not a demo route`);
     return answer;
   };
