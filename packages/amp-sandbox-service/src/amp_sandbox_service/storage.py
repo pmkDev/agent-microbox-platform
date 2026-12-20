@@ -1,4 +1,6 @@
-"""Object storage for run outputs: in memory and on a filesystem now, MinIO/S3 later.
+"""The run store for run outputs: in memory (tests) or on a filesystem (in the cluster, a
+volume the exporter mounts read-only). Not MinIO: it exists only with monitoring, as
+Langfuse's store, and the run store must work without it (spec, Sandbox service).
 
 Keys are relative, ``/``-separated paths such as ``runs/<run id>/patch.diff``. A key
 that is empty, absolute, contains ``..``, ``\\`` or an empty segment is refused, so no

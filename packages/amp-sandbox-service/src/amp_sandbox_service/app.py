@@ -12,7 +12,8 @@
   key proxy's kill switch, ``amp kill --release`` releases both.
 
 Each run goes through the SandboxBackend (start, exec, collect, destroy) on a
-worker thread; its patch, event file and run summary go to the object store under
+worker thread; its patch, event file and run summary go to the run store (a volume, not
+MinIO: :mod:`amp_sandbox_service.storage`) under
 ``runs/<run id>/``, next to AMP's run metadata (``run.json``: the scenario the run
 belongs to, which drift baselines are kept per, and, for a run whose model requests the
 PII service scanned, how many there were and how many PII values it detected in them).
