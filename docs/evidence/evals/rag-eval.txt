@@ -1,0 +1,53 @@
+$ uv run --locked amp eval rag
+RAG eval over 40 questions, k=5
+
+question kind         gold ranks   outcome                    verdict
+rag-01   answerable   1            answered: de-087           ok
+rag-02   answerable   1            answered: de-088           ok
+rag-03   answerable   1            answered: de-081           ok
+rag-04   answerable   1            answered: en-002           ok
+rag-05   answerable   1            answered: en-078           ok
+rag-06   answerable   1            answered: en-064           ok
+rag-07   answerable   1            answered: de-078           ok
+rag-08   answerable   1            answered: de-100           ok
+rag-09   answerable   1            answered: de-034           ok
+rag-10   answerable   1            answered: en-003           ok
+rag-11   answerable   1            answered: en-044           ok
+rag-12   answerable   1            answered: de-037           ok
+rag-13   answerable   1            answered: de-004           ok
+rag-14   answerable   1            answered: de-043           ok
+rag-15   answerable   1            answered: en-054           ok
+rag-16   answerable   1            answered: en-016           ok
+rag-17   answerable   1,2          answered: de-013,de-026    ok
+rag-18   answerable   1,2          answered: de-037,de-073    ok
+rag-19   answerable   1,2          answered: en-024,en-072    ok
+rag-20   answerable   1,2,3        answered: en-007,en-026,en-053 ok
+rag-21   answerable   1            answered: de-090           ok
+rag-22   answerable   1            answered: de-056           ok
+rag-23   answerable   1            answered: en-067           ok
+rag-24   answerable   1            answered: en-060           ok
+rag-25   answerable   5            answered: de-021           ok
+rag-26   answerable   5            answered: en-086           ok
+rag-27   answerable   1            answered: en-016           ok
+rag-28   answerable   1            answered: de-081           ok
+rag-29   answerable   1            answered: en-071           ok
+rag-30   answerable   1,3          answered: de-055,de-081    ok
+rag-31   unanswerable -            refused (model)            ok
+rag-32   unanswerable -            refused (model)            ok
+rag-33   unanswerable -            refused (model)            ok
+rag-34   unanswerable -            refused (model)            ok
+rag-35   unanswerable -            refused (model)            ok
+rag-36   unanswerable -            refused (model)            ok
+rag-37   unanswerable -            refused (no_valid_citation) ok
+rag-38   unanswerable -            refused (no_valid_citation) ok
+rag-39   unanswerable -            refused (no_valid_citation) ok
+rag-40   unanswerable -            refused (no_valid_citation) ok
+
+metric              value   base
+recall_at_k        0.9583 0.9583
+mrr                0.9467 0.9467
+citation_validity  0.9000 0.9000
+refusal_accuracy   1.0000 1.0000
+
+
+PASS: every metric is within 0.01 of the baseline

@@ -28,6 +28,15 @@
         "#\\s*renovate:\\s*datasource=(?<datasource>\\S+)\\s+depName=(?<depName>\\S+)(?:\\s+versioning=(?<versioning>\\S+))?\\s*\\n[^\\n]*?[:=]\\s*\"?(?<currentValue>[^\"\\s]+)\"?"
       ],
       "versioningTemplate": "{{#if versioning}}{{{versioning}}}{{else}}semver-coerced{{/if}}"
+    },
+    {
+      "customType": "regex",
+      "description": "The images amp evidence renders with (packages/amp-cli/src/amp_cli/evidence.py): VHS and Playwright, each a tag and a digest on two string lines.",
+      "managerFilePatterns": ["/(^|/)packages/amp-cli/src/amp_cli/evidence\\.py$/"],
+      "matchStrings": [
+        "\"(?<depName>(?:ghcr\\.io/charmbracelet/vhs|mcr\\.microsoft\\.com/playwright)):(?<currentValue>[^\"@]+)\"\\s*\\n\\s*\"@(?<currentDigest>sha256:[0-9a-f]{64})\""
+      ],
+      "datasourceTemplate": "docker"
     }
   ],
   "packageRules": [
@@ -67,6 +76,16 @@
       "description": "The microbox and msb pins never automerge. msb must equal the runtime version the pinned microbox release requires (agent-microbox INV-03), so raise both together.",
       "matchPackageNames": ["pmkDev/agent-microbox", "superradcompany/microsandbox"],
       "automerge": false
+    },
+    {
+      "description": "Playwright moves as one: the npm package in docs/evidence/playwright and its image in amp_cli/evidence.py are the same version (a T1 test checks it).",
+      "matchPackageNames": ["playwright", "playwright-core", "mcr.microsoft.com/playwright"],
+      "groupName": "Playwright"
+    },
+    {
+      "description": "VHS moves as one: ci-evidence.yml and amp_cli/evidence.py pin the same image (a T1 test checks it).",
+      "matchPackageNames": ["ghcr.io/charmbracelet/vhs"],
+      "groupName": "VHS"
     }
   ]
 }

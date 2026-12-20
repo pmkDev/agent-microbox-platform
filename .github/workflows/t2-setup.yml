@@ -8,7 +8,8 @@
 # resumes it, that no real key is in the cluster, that the built images have no fixable
 # HIGH or CRITICAL vulnerability, and that ./teardown leaves nothing behind. No real
 # model: the key proxy holds the dummy credential and the upstream is the mock model. No
-# real Slack: no webhook URL is in the workflow.
+# real Slack: no webhook URL is in the workflow. It also renders the platform's evidence
+# (docs/evidence/README.md): the setup recording and the monitoring, trace and drift shots.
 name: t2-setup
 
 on:
@@ -104,6 +105,38 @@ jobs:
       # alert for that run must arrive at the same stub.
       - name: A provoked drift reaches the webhook
         run: KUBECONFIG="$AMP_STATE_DIR/kubeconfig" .github/t2/check-drift.sh
+
+      # Evidence (docs/evidence/README.md, ticket #24), while the provoked drift alert still
+      # fires (the next ./setup's scenario runs resolve it): Alertmanager with the alert,
+      # Grafana's dashboard, one question with invented personal data to the RAG agent and
+      # its trace in Langfuse (Playwright in its pinned image), and the recording of this
+      # job's first ./setup (VHS in its pinned image). The logins are those ./setup
+      # generated on this runner; the job holds no credential.
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          # renovate: datasource=pypi depName=uv
+          version: "0.13.15"
+
+      - name: "Evidence: the setup recording and the platform shots"
+        run: |
+          status=0
+          KUBECONFIG="$AMP_STATE_DIR/kubeconfig" uv run --locked --package amp-cli \
+            amp evidence render setup monitoring --playwright container --setup-log "$RUNNER_TEMP/setup-1.log" ||
+            status=$?
+          # What the shots claim, in the log too: invented data and alert labels only.
+          cat docs/evidence/rag-agent/pii-question.json docs/evidence/drift/drift-alert.json || true
+          exit "$status"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: platform-evidence
+          if-no-files-found: ignore
+          path: |
+            docs/evidence/setup/setup.gif
+            docs/evidence/monitoring/
+            docs/evidence/rag-agent/
+            docs/evidence/drift/
 
       # upload-artifact refuses paths with '..', so setup's logs are copied next to the others.
       - name: Collect setup logs
