@@ -23,7 +23,7 @@ listen = "0.0.0.0:8080"
 
 [upstream]
 name = "anthropic"                    # in log lines
-url = "https://api.anthropic.com"     # http or https; no query, no userinfo
+url = "https://api.anthropic.com"     # http or https; no path, no query, no userinfo
 count_tokens = true                   # whether the upstream supports count_tokens
 
 [credential]

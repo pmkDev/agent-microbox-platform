@@ -3,9 +3,15 @@
 //!
 //! - [`messages`]: the paths a hop accepts, the request headers it passes on, the response
 //!   headers it drops, its own error answers and the client it forwards with.
+//! - [`request`]: a forwarded request's log line and the response body that writes it.
 //! - [`credential`]: a credential in a mounted file, re-read when the file changes.
+//! - [`config`]: the configuration error, TOML loading and the base-URL rule.
+//! - [`serve`]: exit codes, failing at start, and the accept loop until a signal.
 //! - [`log`]: metadata-only JSON log lines.
 
+pub mod config;
 pub mod credential;
 pub mod log;
 pub mod messages;
+pub mod request;
+pub mod serve;
