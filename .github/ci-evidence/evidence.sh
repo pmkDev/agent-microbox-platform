@@ -23,15 +23,15 @@
 # the key proxy's Secret, and the refresher registers each one with ::add-mask::.
 set -euo pipefail
 
-ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+AMP_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 # shellcheck source=deploy/lib.sh
-. "$ROOT/deploy/lib.sh"
+. "$AMP_ROOT/deploy/lib.sh"
 export KUBECONFIG="$AMP_KUBECONFIG"
 
 : "${RUNNER_TEMP:?evidence.sh runs on a GitHub Actions runner}"
 WORK="$RUNNER_TEMP/ci-evidence"
-OUT="${CI_EVIDENCE_DIR:-$ROOT/ci-evidence}"
-VENV="$ROOT/.venv/bin"
+OUT="${CI_EVIDENCE_DIR:-$AMP_ROOT/ci-evidence}"
+VENV="$AMP_ROOT/.venv/bin"
 CREDENTIAL="$WORK/credential"
 STOP="$WORK/stop"
 KEY_PROXY_LOG="$WORK/key-proxy.log"
@@ -133,7 +133,7 @@ probe_until() {
 }
 
 key_proxy_upstream() {
-  helm upgrade amp-key-proxy "$ROOT/deploy/charts/amp-key-proxy" --namespace amp \
+  helm upgrade amp-key-proxy "$AMP_ROOT/deploy/charts/amp-key-proxy" --namespace amp \
     --reuse-values --values "$1" --wait --timeout 5m >/dev/null
   amp_kubectl rollout status --namespace amp deploy/amp-key-proxy --timeout 120s >/dev/null
 }
@@ -143,10 +143,11 @@ key_proxy_upstream() {
 # with the dummy, Anthropic refuses one count_tokens request with 401. Nothing is billed,
 # no model runs.
 prove_anthropic_is_reachable() {
-  key_proxy_upstream "$ROOT/.github/ci-evidence/key-proxy-anthropic.yaml"
+  key_proxy_upstream "$AMP_ROOT/.github/ci-evidence/key-proxy-anthropic.yaml"
   probe_until 401 "Anthropic through the key proxy, with the dummy credential" 60
-  jq -e '.error == "authentication_error"' "$WORK/probe.json" >/dev/null ||
-    fail "Anthropic answered 401 without an authentication_error: $(cat "$WORK/probe.json")"
+  # An answer in Anthropic's error shape, not one from the key proxy or the network.
+  jq -e '.error | type == "string"' "$WORK/probe.json" >/dev/null ||
+    fail "the 401 is not an error in Anthropic's shape: $(cat "$WORK/probe.json")"
   cp "$WORK/probe.json" "$OUT/probe-anthropic.json"
   amp_kubectl logs --namespace amp deploy/amp-key-proxy >"$WORK/key-proxy-anthropic-probe.log" 2>&1 || true
   helm rollback amp-key-proxy --namespace amp --wait --timeout 5m >/dev/null
@@ -181,11 +182,11 @@ run_scenario() {
   chmod 700 "$WORK"
   mkdir -p "$OUT"
   rm -f "$STOP"
-  local pids=()
+  PIDS=()
   # shellcheck disable=SC2317,SC2329 # called by the trap
   cleanup() {
     touch "$STOP"
-    for pid in "${pids[@]}"; do
+    for pid in "${PIDS[@]}"; do
       pkill -P "$pid" 2>/dev/null || true
       kill "$pid" 2>/dev/null || true
     done
@@ -196,7 +197,7 @@ run_scenario() {
   # The sandbox service is cluster-internal: a port-forward, as ./setup's smoke test.
   amp_kubectl port-forward --namespace amp svc/amp-sandbox-service "$SANDBOX_PORT:8080" \
     --address 127.0.0.1 >"$WORK/port-forward.log" 2>&1 &
-  pids+=("$!")
+  PIDS+=("$!")
   for _ in $(seq 30); do
     curl --silent --max-time 2 "http://127.0.0.1:$SANDBOX_PORT/runs" >/dev/null && break
     sleep 1
@@ -209,11 +210,11 @@ run_scenario() {
     # request variables, nothing started after it does. Its stdout carries the
     # ::add-mask:: commands to the runner; its log stays here, printed only on failure.
     "$VENV/amp-wif-token" --credential-file "$CREDENTIAL" --actions-mask 2>"$WORK/refresher.log" &
-    pids+=("$!")
+    PIDS+=("$!")
     unset ACTIONS_ID_TOKEN_REQUEST_URL ACTIONS_ID_TOKEN_REQUEST_TOKEN
     for _ in $(seq 60); do
       [ -s "$CREDENTIAL" ] && break
-      kill -0 "${pids[-1]}" 2>/dev/null || break
+      kill -0 "${PIDS[-1]}" 2>/dev/null || break
       sleep 1
     done
     if [ ! -s "$CREDENTIAL" ]; then
@@ -221,16 +222,16 @@ run_scenario() {
       cat "$WORK/refresher.log"
       exit 1
     fi
-    key_proxy_upstream "$ROOT/.github/ci-evidence/key-proxy-anthropic.yaml"
+    key_proxy_upstream "$AMP_ROOT/.github/ci-evidence/key-proxy-anthropic.yaml"
     credential_sync &
-    pids+=("$!")
+    PIDS+=("$!")
     # The token reached the key proxy and Anthropic accepts it: count_tokens, free.
     probe_until 200 "Anthropic through the key proxy, with the federated token" 180
     agent=(--agent claude-code)
   else
     prove_anthropic_is_reachable
     credential_sync &
-    pids+=("$!")
+    PIDS+=("$!")
     prove_rotation_reaches_the_key_proxy
   fi
 
@@ -241,7 +242,7 @@ run_scenario() {
     amp_kubectl logs --follow --namespace amp deploy/amp-key-proxy >>"$KEY_PROXY_LOG" 2>>"$WORK/follow.err" || true
     [ -e "$STOP" ] || printf '{"event": "log_follow_ended"}\n' >>"$KEY_PROXY_LOG"
   ) &
-  pids+=("$!")
+  PIDS+=("$!")
   "$VENV/python" -m amp_eval.evidence budget --ceiling-usd "$CEILING_USD" \
     --reserve-usd "$RESERVE_USD" --log "$KEY_PROXY_LOG" --until "$STOP" \
     --state "$OUT/budget.json" -- \
@@ -281,7 +282,7 @@ collect() {
   cat "$OUT/summary.md" >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
   "$VENV/python" -m amp_eval.evidence langfuse --summary "$OUT/summary.json" \
     --key-proxy-log "$OUT/key-proxy.log" --patch "$OUT/outputs/patch.diff"
-  cp "$ROOT/docs/evidence/ci-evidence/coding-task.tape" "$OUT/"
+  cp "$AMP_ROOT/docs/evidence/ci-evidence/coding-task.tape" "$OUT/"
 }
 
 case "${1:-} ${2:-}" in

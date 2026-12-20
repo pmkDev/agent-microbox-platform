@@ -95,6 +95,8 @@ With `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY` (project `amp-evals`; `LANG
 
 A denied exchange answers an opaque 401; the Console's authentication history names the reason (for example `match_subject_prefix`).
 
+The CI evidence workflow federates with a third rule of its own, in the `evidence` environment ([docs/ci-evidence.md](ci-evidence.md#the-owners-one-time-setup), [ADR-0013](adr/0013-ci-evidence-federates-in-its-own-environment.md)); neither eval rule matches it.
+
 ## Fallback
 
 If federation is blocked (ADR-0006): a long-lived eval key with a low spend limit, as the secret `ANTHROPIC_EVAL_API_KEY` of the `evals` environment, written to the key proxy's credential file in place of the refresher, with credential header `x-api-key`. It is not wired: switching to it is a reviewed change of `evals.yml`, and the README then states the exception.

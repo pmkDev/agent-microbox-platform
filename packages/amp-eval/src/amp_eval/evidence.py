@@ -382,7 +382,8 @@ def summary_markdown(summary: Mapping[str, Any]) -> str:
     lines = [
         "## CI evidence: scenario (d), the coding task, in full mode",
         "",
-        f"**Result: {_verdict(summary['passed'])}.** Agent `{summary['agent']}`; upstream: "
+        f"**Result: {_verdict(summary['passed'])}.** Agent `{summary['agent'] or 'none'}`; "
+        "upstream: "
         f"{_UPSTREAMS.get(str(summary['upstream']), str(summary['upstream']))}.",
         "",
         f"Run `{run.get('run_id', 'none')}`: status `{run.get('status', 'none')}`, "
@@ -437,7 +438,7 @@ def view_pages(summary: Mapping[str, Any], patch: str) -> dict[str, str]:
         [
             "AMP CI evidence: scenario (d), the coding task, in full mode (one microVM per run)",
             "",
-            f"agent     {summary['agent']}",
+            f"agent     {summary['agent'] or 'none'}",
             f"upstream  {upstream}",
             f"run       {run.get('run_id', 'none')}  status {run.get('status', 'none')}"
             f"  exit {run.get('exit_code', 'none')}",
@@ -618,7 +619,7 @@ def _parser() -> argparse.ArgumentParser:
 def main(argv: Sequence[str], *, stdin: TextIO = sys.stdin) -> int:
     args = _parser().parse_args(argv)
     if args.command == "budget":
-        trip = [part for part in cast(list[str], args.trip)]
+        trip = list(cast(list[str], args.trip))
         if trip[:1] == ["--"]:
             trip = trip[1:]
         if not trip:

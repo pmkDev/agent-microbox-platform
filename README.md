@@ -15,12 +15,17 @@ AMP is built on [agent-microbox](https://github.com/pmkDev/agent-microbox), whic
 
 A public live demo runs lite mode on Cloudflare: four fixed scenarios started by buttons, (a) a malicious agent blocked at forbidden hosts, (b) a key hunt that finds only a placeholder, (c) your text through the PII service and Claude Haiku 5.5, (d) an agent solving a small coding task. **It runs containers, not microVMs: containers isolate less** ([limits](docs/limits.md#live-demo-limits)). It has per-visitor limits behind Turnstile, at most two sandboxes at once, a $1 daily model budget and a kill switch that trips itself; scenario (c) stores none of your text. It is deployed from CI only ([docs/live-demo.md](docs/live-demo.md)); its URL and a public trace are linked here once the owner has set it up.
 
+## Evidence from CI
+
+Real-Claude evidence of full mode comes from CI, never from a developer machine: a weekly workflow on a GitHub-hosted KVM runner sets up k3s, runs scenario (d) with Claude Code on Claude Haiku 5.5 in a microVM through the key proxy with a short-lived federated token, and attaches the recording, the run's event file and its patch; no long-lived model key exists ([docs/ci-evidence.md](docs/ci-evidence.md)). It runs once the owner has set up its federation rule.
+
 ## Documentation
 
 - [Spec](docs/spec/)
 - [Setup and teardown](docs/setup.md)
 - [Limits](docs/limits.md)
 - [Live demo](docs/live-demo.md)
+- [CI evidence: real Claude in full mode](docs/ci-evidence.md)
 - [Decision records](docs/adr/)
 - [Instructions for coding agents](AGENTS.md)
 
