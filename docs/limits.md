@@ -12,6 +12,10 @@ What AMP does **not** protect against, and what it only proves indirectly. Knowi
 - **The no-real-key check is a pattern match.** `deploy/check-no-real-key.sh` proves that every Opaque Secret value in `amp` and `amp-runs` is a `dummy-…` value and that nothing in the cluster's Secrets, ConfigMaps, Helm release records and pod specs looks like an Anthropic key (`sk-ant-…`). A real credential of another shape outside AMP's namespaces is not recognised.
 - **Redis and Postgres have no real password.** The pseudonym mapping's Redis has none and the RAG agent's Postgres has `dummy-postgres-0000`. Their only protection is the NetworkPolicy that admits the PII service, respectively the RAG agent, alone, plus Kubernetes access control: whoever can exec into a pod or create pods in `amp` can read them.
 
+## PII limits
+
+- **Images and non-text documents are refused, not scanned.** The PII service has no OCR and does not read PDFs, so it cannot find personal data in an image block or in a document without a plain text source. By default it refuses a request that contains one with `400 invalid_request_error`, and nothing is forwarded; a coding agent that reads a screenshot or a PDF in its workspace gets that error. `--allow-unscanned-media` (chart value `allowUnscannedMedia`) lets them through unscanned, with a warning in the log at startup: whatever personal data they show then reaches the model provider in clear. Thinking blocks pass unchanged either way: they are the model's own output being replayed, and their signature forbids changing them.
+
 ## Ollama limits
 
 With `./setup --upstream ollama` ([setup](setup.md#the-ollama-option)) the key proxy's upstream is a local open-weights model. What that does not give you:

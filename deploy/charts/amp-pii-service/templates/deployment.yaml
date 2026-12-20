@@ -27,6 +27,9 @@ spec:
             - --ttl-seconds={{ .Values.ttlSeconds }}
             - --stream-mode={{ .Values.streamMode }}
             - --audience={{ .Values.audience }}
+            {{- if .Values.allowUnscannedMedia }}
+            - --allow-unscanned-media
+            {{- end }}
             {{- range .Values.forwarderAccounts }}
             - --forwarder-account={{ . }}
             {{- end }}

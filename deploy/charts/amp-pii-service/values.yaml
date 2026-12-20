@@ -31,6 +31,11 @@ redis:
 ttlSeconds: 86400
 streamMode: true-streaming
 
+# Image blocks and documents without a plain text source cannot be scanned for PII and are
+# refused by default. true passes them to the upstream unscanned (logged as a warning at
+# startup): personal data in them then reaches the model provider.
+allowUnscannedMedia: false
+
 # Service accounts whose tokens the PII service accepts (TokenReview, audience below).
 audience: amp-pii-service
 forwarderAccounts:

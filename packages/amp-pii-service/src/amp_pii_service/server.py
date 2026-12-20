@@ -74,6 +74,12 @@ def parser() -> argparse.ArgumentParser:
         default="true-streaming",
         help="re-identify streamed answers while they stream, or buffer and replay them",
     )
+    p.add_argument(
+        "--allow-unscanned-media",
+        action="store_true",
+        help="pass image blocks and documents without a text source to the upstream "
+        "unscanned, instead of refusing them (off by default; logged as a warning)",
+    )
     p.add_argument("--limit-key", type=_limit, default=Limit(per_second=10, burst=100))
     p.add_argument("--limit-session", type=_limit, default=Limit(per_second=2, burst=30))
     p.add_argument("--limit-visitor", type=_limit, default=Limit(per_second=0.2, burst=10))
@@ -107,6 +113,14 @@ def build(argv: Sequence[str] | None = None) -> tuple[Any, argparse.Namespace, C
         token_file=args.token_file,
         ca_file=args.ca_file if args.ca_file.exists() else None,
     )
+    logger = JsonLogger(service="pii")
+    if args.allow_unscanned_media:
+        logger.event(
+            "unscanned_media_allowed",
+            level="warning",
+            message="image blocks and documents without a text source reach the upstream "
+            "unscanned: personal data in them is not pseudonymized",
+        )
     registry = CollectorRegistry()
     app = create_app(
         upstream_url=args.upstream,
@@ -117,8 +131,9 @@ def build(argv: Sequence[str] | None = None) -> tuple[Any, argparse.Namespace, C
             {"key": args.limit_key, "session": args.limit_session, "visitor": args.limit_visitor}
         ),
         registry=registry,
-        logger=JsonLogger(service="pii"),
+        logger=logger,
         stream_mode=args.stream_mode,
+        allow_unscanned_media=args.allow_unscanned_media,
     )
     return app, args, registry
 

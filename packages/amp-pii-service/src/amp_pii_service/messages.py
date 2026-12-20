@@ -2,9 +2,11 @@
 
 Requests: the system prompt, every message's text blocks, tool results (string or text
 blocks), tool-call inputs (every string, at any depth) and documents with a text source.
-Image blocks pass unscanned (there is no OCR). Thinking blocks pass unchanged both ways,
-because the API verifies their signature. Any other content block, and a document that
-is not plain text, is refused: what the service cannot scan does not reach the model.
+Thinking blocks pass unchanged both ways: they are model output being replayed, and the
+API verifies their signature. Media the service cannot scan (image blocks, there is no
+OCR, and documents without a plain text source) is refused unless the caller of
+:func:`rewrite_request` explicitly allows it to pass unscanned. Any other content block
+is refused: what the service cannot scan does not reach the model.
 
 Responses: text blocks, tool-call inputs, and an error's message.
 """
@@ -14,7 +16,7 @@ from typing import Any, cast
 
 Rewrite = Callable[[str], str]
 
-_UNCHANGED_BLOCKS = frozenset({"image", "thinking", "redacted_thinking"})
+_UNCHANGED_BLOCKS = frozenset({"thinking", "redacted_thinking"})
 
 
 class UnsupportedContentError(ValueError):
@@ -32,7 +34,15 @@ def _strings(value: Any, rewrite: Rewrite) -> Any:
     return value
 
 
-def _block(block: Any, rewrite: Rewrite, where: str) -> Any:
+def _unscanned_media(block: dict[str, Any], allow: bool, where: str, what: str) -> Any:
+    if allow:
+        return block
+    raise UnsupportedContentError(
+        f"{where}: the PII service cannot scan {what} for personal data and refuses it"
+    )
+
+
+def _block(block: Any, rewrite: Rewrite, where: str, allow_media: bool) -> Any:
     if not isinstance(block, dict):
         raise UnsupportedContentError(f"{where}: a content block must be an object")
     block = cast(dict[str, Any], block)
@@ -45,7 +55,7 @@ def _block(block: Any, rewrite: Rewrite, where: str) -> Any:
         content = block.get("content")
         if content is None:
             return block
-        return {**block, "content": _content(content, rewrite, f"{where}.content")}
+        return {**block, "content": _content(content, rewrite, f"{where}.content", allow_media)}
     if kind == "document":
         source = block.get("source")
         if isinstance(source, dict) and cast(dict[str, Any], source).get("type") == "text":
@@ -64,9 +74,9 @@ def _block(block: Any, rewrite: Rewrite, where: str) -> Any:
                     else {}
                 ),
             }
-        raise UnsupportedContentError(
-            f"{where}: the PII service only accepts documents with a plain text source"
-        )
+        return _unscanned_media(block, allow_media, where, "a document without a plain text source")
+    if kind == "image":
+        return _unscanned_media(block, allow_media, where, "an image")
     if kind in _UNCHANGED_BLOCKS:
         return block
     raise UnsupportedContentError(
@@ -74,26 +84,30 @@ def _block(block: Any, rewrite: Rewrite, where: str) -> Any:
     )
 
 
-def _content(content: Any, rewrite: Rewrite, where: str) -> Any:
+def _content(content: Any, rewrite: Rewrite, where: str, allow_media: bool) -> Any:
     if isinstance(content, str):
         return rewrite(content)
     if isinstance(content, list):
         return [
-            _block(block, rewrite, f"{where}.{index}")
+            _block(block, rewrite, f"{where}.{index}", allow_media)
             for index, block in enumerate(cast(list[Any], content))
         ]
     return content
 
 
-def rewrite_request(body: dict[str, Any], rewrite: Rewrite) -> dict[str, Any]:
+def rewrite_request(
+    body: dict[str, Any], rewrite: Rewrite, *, allow_unscanned_media: bool = False
+) -> dict[str, Any]:
     """``body`` with every text that may carry PII replaced by ``rewrite(text)``.
 
-    Raises :class:`UnsupportedContentError` for content the service cannot scan. Fields it
-    does not know (``model``, ``tools``, ``metadata``, ...) are kept as they are.
+    Raises :class:`UnsupportedContentError` for content the service cannot scan; with
+    ``allow_unscanned_media``, images and documents without a text source pass unchanged
+    instead. Fields it does not know (``model``, ``tools``, ``metadata``, ...) are kept as
+    they are.
     """
     result = dict(body)
     if "system" in body:
-        result["system"] = _content(body["system"], rewrite, "system")
+        result["system"] = _content(body["system"], rewrite, "system", allow_unscanned_media)
     messages = body.get("messages")
     if isinstance(messages, list):
         rewritten: list[Any] = []
@@ -102,7 +116,12 @@ def rewrite_request(body: dict[str, Any], rewrite: Rewrite) -> dict[str, Any]:
                 message = cast(dict[str, Any], message)
                 message = {
                     **message,
-                    "content": _content(message["content"], rewrite, f"messages.{index}.content"),
+                    "content": _content(
+                        message["content"],
+                        rewrite,
+                        f"messages.{index}.content",
+                        allow_unscanned_media,
+                    ),
                 }
             rewritten.append(message)
         result["messages"] = rewritten
