@@ -1,0 +1,337 @@
+# T3: real-Claude evidence of full mode (docs/ci-evidence.md; spec: Evidence, user story
+# 76; ADR-0006, ADR-0013; ticket #23). Not a required check.
+#
+# On a GitHub-hosted runner with KVM, ./setup --mode full brings up k3s with a slimmed
+# stack (no self-hosted monitoring; Langfuse Cloud, optional, instead), then scenario (d),
+# the coding task, runs in a microVM with Claude Code on Claude Haiku 5.5, through the
+# forwarder, the PII service and the key proxy. The key proxy's credential is a
+# short-lived Anthropic token from Workload Identity Federation (amp-wif-token, the
+# protected `evidence` environment, a federation rule pinned to this workflow on main): no
+# model key is stored anywhere. A watchdog on the runner prices every call from the key
+# proxy's log and pulls the kill switch before the run could pass $1.
+#
+# Two jobs, one pipeline (.github/ci-evidence/evidence.sh):
+# - evidence-claude: on main only, weekly and on dispatch, in the `evidence` environment,
+#   the only job that can mint an OIDC token. Without the federation variables the weekly
+#   run fails, so a misconfigured schedule is never green; a dispatch says so and calls
+#   no model.
+# - evidence-mock: every other run (a push or pull request that touches the pipeline, a
+#   dispatch with upstream: mock or on another ref): the scripted agent on the mock model,
+#   through the same pipeline, with no credential and no model call; it also proves that
+#   the key proxy reaches Anthropic (a 401 to the dummy credential) and that a rotated
+#   credential reaches the key proxy.
+# Never on a fork: neither job runs outside this repository or for a fork's pull request.
+#
+# Artefact `ci-evidence` (`ci-evidence-mock` for a mock run): the run's event file and
+# patch, the summary, the cost watchdog's state and the scrubbed key proxy log, uploaded
+# only after a leak check; then the job `recording` adds the VHS recording (gif, mp4 and
+# the tape) to it, in a job without any credential.
+name: ci-evidence
+
+on:
+  schedule:
+    - cron: "23 5 * * 4" # Thursdays 05:23 UTC
+  workflow_dispatch:
+    inputs:
+      upstream:
+        description: "claude (main only, federated token) or mock (no model call)"
+        type: choice
+        options: [claude, mock]
+        default: claude
+  push:
+    paths:
+      - ".github/workflows/ci-evidence.yml"
+      - ".github/ci-evidence/**"
+      - "docs/evidence/ci-evidence/*.tape"
+      - "packages/amp-eval/src/amp_eval/evidence.py"
+      - "packages/amp-eval/src/amp_eval/federation.py"
+      - "packages/amp-cli/src/amp_cli/sandbox_scenarios.py"
+      - "crates/key-proxy/src/**"
+  pull_request:
+    paths:
+      - ".github/workflows/ci-evidence.yml"
+      - ".github/ci-evidence/**"
+      - "docs/evidence/ci-evidence/*.tape"
+      - "packages/amp-eval/src/amp_eval/evidence.py"
+      - "packages/amp-eval/src/amp_eval/federation.py"
+      - "packages/amp-cli/src/amp_cli/sandbox_scenarios.py"
+      - "crates/key-proxy/src/**"
+
+permissions: {}
+
+# A paid run is never cancelled halfway.
+concurrency:
+  group: ci-evidence-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  # renovate: datasource=pypi depName=uv
+  UV_VERSION: "0.13.15"
+
+jobs:
+  evidence-claude:
+    if: >-
+      github.repository == 'pmkDev/agent-microbox-platform' && github.ref == 'refs/heads/main' &&
+      (github.event_name == 'schedule' ||
+      (github.event_name == 'workflow_dispatch' && inputs.upstream == 'claude'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    environment: evidence
+    permissions:
+      contents: read
+      id-token: write # the GitHub OIDC token for the federated Anthropic token
+    outputs:
+      artifact: ${{ steps.uploaded.outputs.name }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      AMP_STATE_DIR: ${{ github.workspace }}/../amp-state
+      WIF_ORGANIZATION_ID: ${{ vars.ANTHROPIC_ORGANIZATION_ID }}
+    steps:
+      # The weekly run must call the model: without configuration it fails. A dispatch
+      # says so and succeeds, without calling a model.
+      - name: Federation configuration
+        id: config
+        env:
+          EVENT: ${{ github.event_name }}
+          RULE_ID: ${{ vars.ANTHROPIC_EVIDENCE_FEDERATION_RULE_ID }}
+        run: |
+          if [ -z "$RULE_ID" ] || [ -z "$WIF_ORGANIZATION_ID" ]; then
+            message="No Workload Identity Federation configured for the CI evidence run: set ANTHROPIC_EVIDENCE_FEDERATION_RULE_ID and ANTHROPIC_ORGANIZATION_ID as variables of the evidence environment (docs/ci-evidence.md). No model was called."
+            echo "$message" >> "$GITHUB_STEP_SUMMARY"
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            if [ "$EVENT" = schedule ]; then
+              echo "::error title=CI evidence not configured::$message The weekly real-Claude evidence of full mode cannot run."
+              exit 1
+            fi
+            echo "::notice title=CI evidence not configured::$message"
+          else
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+            echo "rule_id=$RULE_ID" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.config.outputs.configured == 'true'
+        with:
+          persist-credentials: false
+
+      # No /dev/kvm, no run: the evidence is of microVMs (a KVM test fails, never skips).
+      - name: Enable KVM for every user
+        if: steps.config.outputs.configured == 'true'
+        run: .github/ci-evidence/runner.sh kvm
+
+      - name: Free disk space
+        if: steps.config.outputs.configured == 'true'
+        run: .github/ci-evidence/runner.sh disk
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        if: steps.config.outputs.configured == 'true'
+        with:
+          version: ${{ env.UV_VERSION }}
+
+      - name: Install
+        if: steps.config.outputs.configured == 'true'
+        run: uv sync --locked --all-packages
+
+      # The slimmed stack: full mode without self-hosted monitoring. Its smoke test runs
+      # against the mock model; the key proxy's upstream changes only in the next step.
+      - name: ./setup --mode full
+        if: steps.config.outputs.configured == 'true'
+        run: ./setup --non-interactive --mode full --no-monitoring --allow-undersized 2>&1 | tee "$RUNNER_TEMP/setup.log"
+
+      # One step for the whole run, so that the refresher's ::add-mask:: commands are read
+      # by the runner while every token is in use. The token is never printed.
+      - name: Scenario (d) with Claude Code through the key proxy
+        id: run
+        if: steps.config.outputs.configured == 'true'
+        env:
+          ANTHROPIC_FEDERATION_RULE_ID: ${{ steps.config.outputs.rule_id }}
+          ANTHROPIC_ORGANIZATION_ID: ${{ vars.ANTHROPIC_ORGANIZATION_ID }}
+          ANTHROPIC_SERVICE_ACCOUNT_ID: ${{ vars.ANTHROPIC_SERVICE_ACCOUNT_ID }}
+          ANTHROPIC_WORKSPACE_ID: ${{ vars.ANTHROPIC_WORKSPACE_ID }}
+        run: .github/ci-evidence/evidence.sh run claude
+
+      - name: Summary and scrubbed logs
+        if: always() && steps.config.outputs.configured == 'true'
+        env:
+          LANGFUSE_PUBLIC_KEY: ${{ secrets.LANGFUSE_PUBLIC_KEY }}
+          LANGFUSE_SECRET_KEY: ${{ secrets.LANGFUSE_SECRET_KEY }}
+          LANGFUSE_BASE_URL: ${{ vars.LANGFUSE_BASE_URL }}
+        run: .github/ci-evidence/evidence.sh collect claude
+
+      # Nothing is uploaded that holds the token or anything shaped like a key.
+      - name: Leak check
+        id: leaks
+        if: always() && steps.config.outputs.configured == 'true'
+        run: |
+          set -euo pipefail
+          status=0
+          .venv/bin/python -m amp_eval.evidence leak-check ci-evidence \
+            --secret-file "$RUNNER_TEMP/ci-evidence/credential" || status=$?
+          rm -f "$RUNNER_TEMP/ci-evidence/credential"
+          exit "$status"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: upload
+        if: always() && steps.leaks.outcome == 'success'
+        with:
+          name: ci-evidence
+          path: ci-evidence/
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Hand the evidence to the recording job
+        id: uploaded
+        if: always() && steps.upload.outcome == 'success'
+        run: echo "name=ci-evidence" >> "$GITHUB_OUTPUT"
+
+      - name: Verdict
+        if: steps.config.outputs.configured == 'true'
+        env:
+          CODE: ${{ steps.run.outputs.scenario_exit_code }}
+        run: |
+          echo "amp run coding-task --agent claude-code exited ${CODE:-none}"
+          [ "${CODE:-1}" = "0" ]
+
+      - name: ./teardown
+        if: always() && steps.config.outputs.configured == 'true'
+        run: ./teardown --non-interactive
+
+  evidence-mock:
+    if: >-
+      github.repository == 'pmkDev/agent-microbox-platform' &&
+      (github.event_name == 'push' ||
+      (github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository) ||
+      (github.event_name == 'workflow_dispatch' &&
+      !(github.ref == 'refs/heads/main' && inputs.upstream == 'claude')))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    outputs:
+      artifact: ${{ steps.uploaded.outputs.name }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      AMP_STATE_DIR: ${{ github.workspace }}/../amp-state
+    steps:
+      - name: Say which model this run uses
+        env:
+          EVENT: ${{ github.event_name }}
+          UPSTREAM: ${{ inputs.upstream }}
+        run: |
+          message="This CI evidence run uses the mock model and holds no credential: Claude runs only on main, weekly or by dispatch with upstream: claude, in the evidence environment (docs/ci-evidence.md). No model is called."
+          if [ "$EVENT" = workflow_dispatch ] && [ "$UPSTREAM" = claude ]; then
+            echo "::notice title=No real-model run on this ref::$message"
+          fi
+          echo "$message" >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Enable KVM for every user
+        run: .github/ci-evidence/runner.sh kvm
+
+      - name: Free disk space
+        run: .github/ci-evidence/runner.sh disk
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+
+      - name: Install
+        run: uv sync --locked --all-packages
+
+      - name: ./setup --mode full
+        run: ./setup --non-interactive --mode full --no-monitoring --allow-undersized 2>&1 | tee "$RUNNER_TEMP/setup.log"
+
+      - name: Scenario (d) with the scripted agent and the mock model
+        id: run
+        run: .github/ci-evidence/evidence.sh run mock
+
+      - name: Summary and scrubbed logs
+        if: always()
+        run: .github/ci-evidence/evidence.sh collect mock
+
+      - name: Leak check
+        id: leaks
+        if: always()
+        run: |
+          set -euo pipefail
+          status=0
+          .venv/bin/python -m amp_eval.evidence leak-check ci-evidence \
+            --secret-file "$RUNNER_TEMP/ci-evidence/credential" || status=$?
+          rm -f "$RUNNER_TEMP/ci-evidence/credential"
+          exit "$status"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: upload
+        if: always() && steps.leaks.outcome == 'success'
+        with:
+          name: ci-evidence-mock
+          path: ci-evidence/
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Hand the evidence to the recording job
+        id: uploaded
+        if: always() && steps.upload.outcome == 'success'
+        run: echo "name=ci-evidence-mock" >> "$GITHUB_OUTPUT"
+
+      - name: Verdict
+        env:
+          CODE: ${{ steps.run.outputs.scenario_exit_code }}
+        run: |
+          echo "amp run coding-task exited ${CODE:-none}"
+          [ "${CODE:-1}" = "0" ]
+
+      - name: ./teardown
+        if: always()
+        run: ./teardown --non-interactive
+
+  # The recording, rendered from the evidence a run job uploaded (after its leak check),
+  # in a job of its own: the VHS container is third-party code, and a container action
+  # would see the run job's temporary directory and, in evidence-claude, the variables
+  # that mint OIDC tokens. This job holds neither, and no credential.
+  recording:
+    needs: [evidence-claude, evidence-mock]
+    if: >-
+      !cancelled() &&
+      (needs.evidence-claude.outputs.artifact != '' || needs.evidence-mock.outputs.artifact != '')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      actions: read # download this run's artefact
+    env:
+      ARTIFACT: ${{ needs.evidence-claude.outputs.artifact || needs.evidence-mock.outputs.artifact }}
+    steps:
+      - name: Download the run's evidence
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name "$ARTIFACT" --dir ci-evidence
+          test -s ci-evidence/view/1-run.txt -a -s ci-evidence/coding-task.tape
+
+      - name: Render the recording (VHS)
+        uses: docker://ghcr.io/charmbracelet/vhs:v0.12.1@sha256:ea49a6a1c529be83153e88321892b5585964418f0b9055e8c1e0d732194234a3
+        env:
+          VHS_NO_SANDBOX: "true"
+        with:
+          args: ci-evidence/coding-task.tape
+
+      - name: The recording exists
+        run: ls -l ci-evidence/coding-task.gif ci-evidence/coding-task.mp4
+
+      # The same artefact, now with the recording.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ env.ARTIFACT }}
+          path: ci-evidence/
+          if-no-files-found: error
+          overwrite: true
+          retention-days: ${{ env.ARTIFACT == 'ci-evidence' && 90 || 30 }}

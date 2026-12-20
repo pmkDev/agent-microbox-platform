@@ -5,13 +5,13 @@ without configuration. The job conditions are evaluated, and the check's script 
 against the workflow file itself."""
 
 import importlib
-import re
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import pytest
+from amp_eval.testing.github_expressions import evaluate
 
 #: PyYAML has no type stubs; it is used through this one handle.
 yaml: Any = importlib.import_module("yaml")
@@ -31,87 +31,6 @@ def _workflow() -> dict[str, Any]:
 
 def _jobs() -> dict[str, dict[str, Any]]:
     return _workflow()["jobs"]
-
-
-# A GitHub expression evaluator for what the two job conditions use: context paths,
-# string literals, ==, !=, !, &&, || and parentheses.
-_TOKEN = re.compile(r"\s*(?:(\|\||&&|==|!=|!|\(|\))|'([^']*)'|([A-Za-z_][\w.-]*))")
-
-
-@dataclass
-class _Parser:
-    tokens: list[tuple[str, str]]
-    context: dict[str, str]
-    at: int = 0
-
-    def _peek(self) -> tuple[str, str] | None:
-        return self.tokens[self.at] if self.at < len(self.tokens) else None
-
-    def _take(self, operator: str) -> bool:
-        if self._peek() == ("op", operator):
-            self.at += 1
-            return True
-        return False
-
-    def expression(self) -> object:
-        left = self._conjunction()
-        while self._take("||"):
-            right = self._conjunction()
-            left = left or right
-        return left
-
-    def _conjunction(self) -> object:
-        left = self._comparison()
-        while self._take("&&"):
-            right = self._comparison()
-            left = left and right
-        return left
-
-    def _comparison(self) -> object:
-        left = self._unary()
-        if self._take("=="):
-            return left == self._unary()
-        if self._take("!="):
-            return left != self._unary()
-        return left
-
-    def _unary(self) -> object:
-        if self._take("!"):
-            return not self._unary()
-        if self._take("("):
-            value = self.expression()
-            assert self._take(")"), "unbalanced parentheses"
-            return value
-        token = self._peek()
-        assert token is not None, "expression ends early"
-        self.at += 1
-        kind, text = token
-        if kind == "str":
-            return text
-        assert kind == "path", f"unexpected {text!r}"
-        assert text in self.context, f"context {text!r} is not modelled by this test"
-        return self.context[text]
-
-
-def _evaluate(condition: str, context: dict[str, str]) -> bool:
-    tokens: list[tuple[str, str]] = []
-    position = 0
-    condition = condition.strip()
-    while position < len(condition):
-        found = _TOKEN.match(condition, position)
-        assert found is not None, f"cannot read {condition[position:]!r}"
-        operator, string, path = found.groups()
-        if operator is not None:
-            tokens.append(("op", operator))
-        elif string is not None:
-            tokens.append(("str", string))
-        else:
-            tokens.append(("path", path))
-        position = found.end()
-    parser = _Parser(tokens, context)
-    value = parser.expression()
-    assert parser.at == len(tokens), f"trailing tokens in {condition!r}"
-    return bool(value)
 
 
 def _run(event: str, ref: str, head_repository: str | None = None) -> dict[str, str]:
@@ -139,8 +58,8 @@ def test_exactly_one_of_the_real_eval_and_the_notice_runs(run: str) -> None:
     context, real = RUNS[run]
     jobs = _jobs()
 
-    assert _evaluate(jobs["eval"]["if"], context) is real
-    assert _evaluate(jobs["no-real-eval"]["if"], context) is not real
+    assert evaluate(jobs["eval"]["if"], context) is real
+    assert evaluate(jobs["no-real-eval"]["if"], context) is not real
 
 
 def test_a_fork_cannot_trigger_a_run_with_the_base_repository_s_privileges() -> None:

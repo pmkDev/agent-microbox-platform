@@ -93,6 +93,20 @@ The public live demo is lite mode on Cloudflare ([live demo](live-demo.md)): eve
 - **The deploy credential is not short-lived.** Cloudflare offers no OIDC federation for wrangler, so the deploy uses a scoped API token with an expiry date in the protected `live-demo` environment ([ADR-0010](adr/0010-live-demo-deploy-credential.md), accepted by the owner on 2026-12-20).
 - **Turnstile's script is not pinned.** The page loads `https://challenges.cloudflare.com/turnstile/v0/api.js`, which Cloudflare serves and changes; it must not be self-hosted or pinned. The page's Content Security Policy allows scripts only from it and the page's own nonce.
 
+## CI evidence limits
+
+The [CI evidence workflow](ci-evidence.md) runs scenario (d) with Claude in full mode on a GitHub-hosted runner. What it does not prove or protect against:
+
+- **The ceiling counts calls after they are answered.** The watchdog prices a call when the key proxy logs it, at the end of its response, and pulls the kill switch when the spend plus a reserve for two calls in flight reaches $1. More than two calls in flight at once, each near the worst case, or a context window larger than the 200K input tokens the reserve assumes, could carry a run past $1 before the switch takes effect (seconds). Calls already streaming when it is pulled run to their end. The workspace's spend limit at Anthropic, which the owner sets, is the bound that holds regardless.
+- **Prices are AMP's table, not Anthropic's bill.** `amp_eval.cost.PRICING` holds Haiku 5.5 and Sonnet 5.5; a cache write is priced at the one-hour price (twice the input price), the dearer of the two. A call whose answer names no model is priced as Sonnet 5.5; one that names a model without a price stops the run. A price change at Anthropic needs a change of the table.
+- **The key proxy reaches any public HTTPS host while the run lasts.** With the Anthropic upstream its NetworkPolicy allows TCP 443 to every public address, because a policy cannot name `api.anthropic.com`; the key proxy itself connects only to its configured URL. The same holds for the microVM run pods ([ADR-0012](adr/0012-microvm-run-pods-fetch-their-image.md)).
+- **The token is in the cluster while the run lasts.** The key proxy's Secret holds the federated token, refreshed every few minutes, from the start of the run until the dummy replaces it; whoever can read Secrets in `amp` on that runner can read it. It expires within ten minutes of its last refresh and is confined to the evidence workspace.
+- **The whole job can mint OIDC tokens.** `id-token: write` applies to every step of `evidence-claude`, `./setup`'s image builds included, not only to the refresher; the pipeline unsets the request variables for everything it starts after the refresher. Only code from `main` runs there, and the rule binds tokens to this workflow on `main`.
+- **The check reads the patch's shape.** Scenario (d) with Claude Code passes when Claude Code exited 0 and reported success and the patch adds a `slugify` of its own to `text.py` and changes nothing else; the agent's code is never run outside the box, so the workspace's test does not run on it (`microbox-claude` has no Python).
+- **The recording shows the run's outputs, not the run.** VHS renders the summary's pages, the event file's records, the patch and the key proxy's counts after the run, from the uploaded evidence; it does not film the agent at work. The VHS container image is pinned by digest but not part of the image scan: it is a CI tool that holds no credential and never runs in the job that has one.
+- **The leak check is a pattern and one value.** It refuses files holding `sk-ant-...` or the last token's value; a token refreshed earlier in the run is caught only by its shape.
+- **The real run is unobserved until the owner's setup.** The mock path proves the pipeline without a model ([what only the first real run can show](ci-evidence.md#what-only-the-first-real-run-can-show)).
+
 ## microVM backend limits
 
 Full mode's [microVM backend](microvm-backend.md). agent-microbox's own limits apply inside every box.

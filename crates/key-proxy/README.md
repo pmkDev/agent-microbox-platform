@@ -56,7 +56,7 @@ Log lines go to stderr, one JSON object per line. They never contain headers, bo
 | `event` | Fields |
 |---|---|
 | `listening` | `addr`, `upstream` |
-| `request` | `method`, `path`, `status`, `latency_ms` (until the body ended), `upstream`, `input_tokens`, `output_tokens`. A refused request has `upstream: null` and no token counts; a count is `null` when the response did not report it. |
+| `request` | `method`, `path`, `status`, `latency_ms` (until the body ended), `upstream`, `input_tokens`, `output_tokens`, `cache_creation_input_tokens`, `cache_read_input_tokens`, `model`. A refused request has `upstream: null` and no token counts; a count or the model is `null` when the response did not report it. |
 | `credential_reloaded` | none |
 | `credential_reload_failed` | `reason`: `unreadable`, `empty` or `malformed` |
 | `kill_switch_active`, `kill_switch_released` | none: the switch was pulled or released (`kill_switch_active` also at start, if it is pulled) |
@@ -64,7 +64,7 @@ Log lines go to stderr, one JSON object per line. They never contain headers, bo
 | `invalid_config`, `invalid_credential`, `invalid_kill_switch`, `start_failed` | `reason` |
 | `stopped` | none |
 
-Token counts are read from the response as it passes. For a stream, that is `message_start` and `message_delta`; for JSON, the top-level `usage`, or `input_tokens` from `count_tokens`. Nothing more than the current SSE line of those events, or the `usage` object, is kept.
+Token counts and the model are read from the response as it passes. For a stream, that is `message_start` (`message.usage`, `message.model`) and `message_delta`; for JSON, the top-level `usage` and `model`, or `input_tokens` from `count_tokens`. Nothing more than the current SSE line of those events, the `usage` object or the `model` string is kept. A model name longer than 64 characters, or with an escape or a character that is not printable ASCII, is logged as `null`. The cache counts are billed apart from `input_tokens`, so a cost computed from the log needs them ([docs/ci-evidence.md](../../docs/ci-evidence.md#the-cost-ceiling)).
 
 ## Exit codes
 
