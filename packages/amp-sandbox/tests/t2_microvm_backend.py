@@ -268,7 +268,9 @@ class TestRunPod:
         self, backend: MicroVMBackend, workspace: Workspace
     ) -> None:
         # curl prefers HTTP/2: whatever the agent offers, the runtime's connection to the
-        # forwarder must negotiate HTTP/1.1 (ALPN), the forwarder's only protocol.
+        # forwarder must negotiate HTTP/1.1 (ALPN), the forwarder's only protocol, or offer
+        # none (msb 0.8.4 offers none). The runner's own readiness check is one handshake
+        # with http/1.1 before microbox starts.
         outputs, report = run_with_report(
             backend,
             workspace,

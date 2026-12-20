@@ -35,6 +35,7 @@ import os
 import shlex
 import signal
 import socket
+import ssl
 import subprocess
 import sys
 import time
@@ -58,8 +59,11 @@ INPUT_DIR = Path("/var/run/amp/input")
 WORK_DIR = Path("/amp/w")
 #: The microsandbox runtime in the image, linked into the microsandbox home at start.
 MSB_DIR = Path("/opt/microsandbox")
-#: The forwarder on the pod's loopback, as microbox's amp-forwarder profile expects it.
+#: The forwarder on the pod's loopback, as microbox's amp-forwarder profile expects it,
+#: and the CA its certificate for the host-service name chains to.
 FORWARDER = ("127.0.0.1", 8443)
+FORWARDER_CA = Path("/var/run/amp/forwarder/ca.pem")
+FORWARDER_NAME = "host.microsandbox.internal"
 #: What the agent in the box sees: the dummy key, and the forwarder as its model API.
 MODEL_KEY = "dummy-secret-0000"
 MODEL_BASE_URL = "https://host.microsandbox.internal:8443"
@@ -292,6 +296,7 @@ class Runner:
         msb_dir: Path = MSB_DIR,
         microbox: str = "microbox",
         forwarder: tuple[str, int] = FORWARDER,
+        forwarder_ca: Path = FORWARDER_CA,
         forwarder_wait_s: float = _FORWARDER_WAIT_S,
         uid: int | None = None,
     ) -> None:
@@ -303,6 +308,8 @@ class Runner:
         self.msb_dir = msb_dir
         self.microbox = microbox
         self.forwarder = forwarder
+        self.forwarder_ca = forwarder_ca
+        self.forwarder_error = ""
         self.forwarder_wait_s = forwarder_wait_s
         self.home = work_dir / "home"
         #: The microsandbox home (MSB_HOME): kept short, see WORK_DIR.
@@ -343,8 +350,8 @@ class Runner:
             self.outcome.finish(
                 "internal_error",
                 _EXIT_INTERNAL_ERROR,
-                f"the forwarder did not listen on {self.forwarder[0]}:{self.forwarder[1]}"
-                f" within {int(self.forwarder_wait_s)} s",
+                f"the forwarder did not answer on {self.forwarder[0]}:{self.forwarder[1]}"
+                f" within {int(self.forwarder_wait_s)} s ({self.forwarder_error})",
                 self.elapsed_ms(),
             )
             return self.outcome
@@ -393,11 +400,22 @@ class Runner:
         )
 
     def _forwarder_listens(self) -> bool:
+        """The forwarder answers: a TLS handshake as the runtime makes it, verified for the
+        host-service name against the forwarder's CA (a plain connection where there is no
+        CA, in T1). A plain connection would be a failed handshake in the forwarder's log."""
+        context: ssl.SSLContext | None = None
+        if self.forwarder_ca.exists():
+            context = ssl.create_default_context(cafile=str(self.forwarder_ca))
+            context.set_alpn_protocols(["http/1.1"])
         deadline = time.monotonic() + self.forwarder_wait_s
         while True:
-            with contextlib.suppress(OSError):
-                socket.create_connection(self.forwarder, timeout=2).close()
+            try:
+                with socket.create_connection(self.forwarder, timeout=2) as connection:
+                    if context is not None:
+                        context.wrap_socket(connection, server_hostname=FORWARDER_NAME).close()
                 return True
+            except OSError as error:
+                self.forwarder_error = f"{type(error).__name__}: {error}"
             if time.monotonic() > deadline:
                 return False
             time.sleep(0.5)

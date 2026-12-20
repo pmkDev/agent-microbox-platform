@@ -9,6 +9,7 @@ prints the one-line JSON summary. What the real microbox does inside the box is 
 import json
 import os
 import socket
+import ssl
 import subprocess
 import sys
 import threading
@@ -162,6 +163,7 @@ def make_runner(
         msb_dir=tmp_path / "no-msb",
         microbox=str(microbox),
         forwarder=forwarder,
+        forwarder_ca=tmp_path / "no-ca.pem",
         forwarder_wait_s=2,
         uid=RUNNER_UID,
     )
@@ -355,3 +357,95 @@ def test_the_runner_reports_its_seccomp_mode_and_apparmor_label(tmp_path: Path) 
         "seccomp": "2",
         "apparmor": "cri-containerd.apparmor.d (enforce)",
     }
+
+
+def make_certificates(directory: Path, prefix: str) -> None:
+    """A CA and a certificate for the host-service name, as ./setup makes them."""
+
+    def openssl(*args: str) -> None:
+        subprocess.run(["openssl", *args], cwd=directory, check=True, capture_output=True)  # noqa: S603, S607
+
+    ec = ["-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes"]
+    openssl("req", "-x509", *ec, "-keyout", f"{prefix}ca.key", "-out", f"{prefix}ca.pem",
+            "-days", "1", "-subj", "/CN=test CA",
+            "-addext", "basicConstraints=critical,CA:TRUE",
+            "-addext", "keyUsage=critical,keyCertSign")  # fmt: skip
+    openssl("req", *ec, "-keyout", f"{prefix}tls.key", "-out", f"{prefix}tls.csr",
+            "-subj", "/CN=host.microsandbox.internal")  # fmt: skip
+    (directory / f"{prefix}tls.ext").write_text(
+        "subjectAltName=DNS:host.microsandbox.internal\nbasicConstraints=CA:FALSE\n"
+        "keyUsage=digitalSignature\nextendedKeyUsage=serverAuth\n"
+    )
+    openssl("x509", "-req", "-in", f"{prefix}tls.csr", "-CA", f"{prefix}ca.pem",
+            "-CAkey", f"{prefix}ca.key", "-CAcreateserial", "-days", "1",
+            "-extfile", f"{prefix}tls.ext", "-out", f"{prefix}tls.crt")  # fmt: skip
+
+
+@pytest.fixture
+def tls_forwarder(tmp_path: Path) -> Generator[tuple[tuple[str, int], Path, list[str]]]:
+    """A TLS server with the forwarder's kind of certificate; records each handshake's ALPN."""
+    certificates = tmp_path / "certificates"
+    certificates.mkdir()
+    make_certificates(certificates, "")
+    context = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
+    context.load_cert_chain(certificates / "tls.crt", certificates / "tls.key")
+    context.set_alpn_protocols(["http/1.1"])
+    server = socket.create_server(("127.0.0.1", 0))
+    server.settimeout(0.2)
+    negotiated: list[str] = []
+    stop = threading.Event()
+
+    def serve() -> None:
+        while not stop.is_set():
+            try:
+                connection, _ = server.accept()
+            except TimeoutError:
+                continue
+            except OSError:
+                return
+            try:
+                with context.wrap_socket(connection, server_side=True) as tls:
+                    negotiated.append(str(tls.selected_alpn_protocol()))
+            except OSError:
+                negotiated.append("handshake failed")
+
+    thread = threading.Thread(target=serve, daemon=True)
+    thread.start()
+    yield ("127.0.0.1", int(server.getsockname()[1])), certificates, negotiated
+    stop.set()
+    thread.join()
+    server.close()
+
+
+def test_the_runner_checks_the_forwarder_with_a_tls_handshake_against_its_ca(
+    tmp_path: Path,
+    bundle_dir: tuple[Path, str],
+    microbox: Path,
+    tls_forwarder: tuple[tuple[str, int], Path, list[str]],
+) -> None:
+    address, certificates, negotiated = tls_forwarder
+    runner = make_runner(tmp_path, bundle_dir, microbox, address)
+    runner.forwarder_ca = certificates / "ca.pem"
+
+    summary = summary_of(runner.execute().document())
+
+    assert summary["status"] == "succeeded"
+    assert negotiated == ["http/1.1"], "the probe was not one clean TLS handshake"
+
+
+def test_a_forwarder_certificate_from_another_ca_stops_the_run(
+    tmp_path: Path,
+    bundle_dir: tuple[Path, str],
+    microbox: Path,
+    tls_forwarder: tuple[tuple[str, int], Path, list[str]],
+) -> None:
+    address, certificates, _ = tls_forwarder
+    make_certificates(certificates, "other-")
+    runner = make_runner(tmp_path, bundle_dir, microbox, address)
+    runner.forwarder_ca = certificates / "other-ca.pem"
+
+    summary = summary_of(runner.execute().document())
+
+    assert calls(tmp_path) == []
+    assert summary["status"] == "internal_error"
+    assert "certificate" in str(summary["error"]).lower()
