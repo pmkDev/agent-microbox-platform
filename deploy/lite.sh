@@ -110,13 +110,16 @@ amp_lite_worker() {
   fi
   amp_lite_worker_stop || true # returns 1 when none ran: not an error here
   mkdir -p "$AMP_LITE_DIR"
+  # wrangler dev is the background job itself, not a `cd && ...` list: a list would run in
+  # a forked shell that keeps ./setup's stdout open (a pipe like `./setup | tee` never
+  # ends) and $! would be that shell, outside wrangler's own process group.
   (
-    cd "$AMP_LITE_WORKER_DIR" &&
-      WRANGLER_SEND_METRICS=false CI=true setsid ./node_modules/.bin/wrangler dev \
-        --ip "$address" --port "$AMP_LITE_WORKER_PORT" --persist-to "$AMP_LITE_DIR/persist" \
-        --var "API_TOKEN:$AMP_LITE_WORKER_TOKEN" --var "MODEL_CREDENTIAL:$AMP_LITE_MODEL_CREDENTIAL" \
-        --var "MODEL_UPSTREAM:http://127.0.0.1:$AMP_LITE_MODEL_PORT" \
-        </dev/null >"$AMP_LITE_DIR/wrangler.log" 2>&1 &
+    cd "$AMP_LITE_WORKER_DIR" || exit 1
+    WRANGLER_SEND_METRICS=false CI=true setsid ./node_modules/.bin/wrangler dev \
+      --ip "$address" --port "$AMP_LITE_WORKER_PORT" --persist-to "$AMP_LITE_DIR/persist" \
+      --var "API_TOKEN:$AMP_LITE_WORKER_TOKEN" --var "MODEL_CREDENTIAL:$AMP_LITE_MODEL_CREDENTIAL" \
+      --var "MODEL_UPSTREAM:http://127.0.0.1:$AMP_LITE_MODEL_PORT" \
+      </dev/null >"$AMP_LITE_DIR/wrangler.log" 2>&1 &
     printf '%s\n' "$!" >"$AMP_LITE_DIR/wrangler.pid"
   )
   # The first start builds the sandbox image and pulls the egress sidecar.
