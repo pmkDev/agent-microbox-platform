@@ -1,0 +1,179 @@
+# T2: full mode's microVM backend on a GitHub-hosted runner with KVM (spec seam 2 and 3,
+# ADR-0003, ADR-0004, ADR-0011, ADR-0012; ticket #18). ./setup --mode full installs k3s,
+# the KVM device plugin, the forwarder's certificate and the sandbox service with the
+# microVM backend, and its smoke test runs scenarios (a), (b) and (d) through it. Then the
+# SandboxBackend contract suite, the run pod's own tests (microbox's UID is not the guest
+# agent UID, the model path negotiates HTTP/1.1, the agent starts after the pod's
+# NetworkPolicy, libkrun under the runtime's default seccomp and AppArmor profiles) and
+# the scenarios again with the exporter's metrics, the NetworkPolicies, the image scan
+# and ./teardown. Fails, never skips, without KVM. No real model: the key proxy holds the
+# dummy credential and the upstream is the mock model.
+name: t2-microvm-backend
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: t2-microvm-backend-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # renovate: datasource=pypi depName=uv
+  UV_VERSION: "0.13.15"
+
+jobs:
+  microvm-backend:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+    env:
+      AMP_STATE_DIR: ${{ github.workspace }}/../amp-state
+      # renovate: datasource=github-releases depName=anchore/grype
+      GRYPE_VERSION: "v0.124.0"
+      # SHA-256 of grype_<version>_linux_amd64.tar.gz; a bump updates it by hand.
+      GRYPE_SHA256: "eac3d7bfde660dcf286c32da3e470e1dd957fe5fe31bf4b32967587b35fb28fe"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # KVM is what this job is for: no /dev/kvm, no T2 (agent-microbox's INV-01, AMP's
+      # rule that a KVM test fails rather than skips). The udev rule opens it to every
+      # user, as agent-microbox's l2.yml does, so the run pods' UID can open it.
+      - name: Enable KVM for every user
+        run: |
+          set -euo pipefail
+          test -e /dev/kvm || { echo "::error::/dev/kvm missing: the microVM backend's T2 fails without KVM"; exit 1; }
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules > /dev/null
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          sleep 1
+          test -r /dev/kvm -a -w /dev/kvm
+          ls -l /dev/kvm
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
+          df -h /
+
+      - name: Rust toolchain pin
+        run: .github/check-rust-toolchain.sh
+
+      # Full mode without monitoring: the microVM backend needs none of it, and a box takes
+      # 4 GiB of the runner's memory.
+      - name: ./setup --mode full
+        run: ./setup --non-interactive --mode full --no-monitoring --allow-undersized 2>&1 | tee "$RUNNER_TEMP/setup-1.log"
+
+      - name: Smoke test evidence
+        run: |
+          cat docs/evidence/setup/smoke-pii-round-trip.json docs/evidence/setup/smoke-scenarios.json
+          # Scenarios (a), (b) and (d) with the microVM backend.
+          for scenario in forbidden-host key-hunt coding-task; do
+            cat "docs/evidence/setup/smoke-$scenario.json"
+            grep -q '"passed": true' "docs/evidence/setup/smoke-$scenario.json"
+          done
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+
+      - name: Install
+        run: uv sync --locked --all-packages
+
+      # Fails, never skips, without KVM, the device plugin's resource or the platform.
+      - name: Contract suite, run pod and scenarios against the microVM backend
+        run: |
+          KUBECONFIG="$AMP_STATE_DIR/kubeconfig" AMP_KUBECTL="k3s kubectl" \
+            uv run --locked pytest -v packages/amp-sandbox/tests/t2_microvm_backend.py
+
+      - name: No run Job or pod is left
+        run: |
+          export KUBECONFIG="$AMP_STATE_DIR/kubeconfig"
+          left=$(k3s kubectl get jobs,pods,configmaps --namespace amp-runs --selector amp.pmkdev.github.io/sandbox --output name)
+          if [ -n "$left" ]; then
+            echo "$left"
+            echo "::error::a run's Job, pod or input outlived its run"
+            exit 1
+          fi
+
+      - name: NetworkPolicies hold
+        run: KUBECONFIG="$AMP_STATE_DIR/kubeconfig" KUBECTL="k3s kubectl" deploy/check-network-policies.sh
+
+      - name: A second ./setup changes nothing
+        run: |
+          ./setup --non-interactive --allow-undersized 2>&1 | tee "$RUNNER_TEMP/setup-2.log"
+          if grep -F '[done]' "$RUNNER_TEMP/setup-2.log"; then
+            echo "::error::the second ./setup changed something (lines above)"
+            exit 1
+          fi
+          grep -F '[already done]' "$RUNNER_TEMP/setup-2.log" | grep -qF "the forwarder's certificate"
+
+      - name: Collect logs
+        if: always()
+        run: |
+          mkdir -p "$RUNNER_TEMP/amp-state-logs"
+          cp "$AMP_STATE_DIR"/*.log "$RUNNER_TEMP/amp-state-logs/" 2>/dev/null || true
+          export KUBECONFIG="$AMP_STATE_DIR/kubeconfig"
+          k3s kubectl logs --namespace amp deploy/amp-sandbox-service > "$RUNNER_TEMP/amp-state-logs/sandbox-service.log" 2>&1 || true
+          k3s kubectl logs --namespace kube-system daemonset/amp-kvm-device-plugin > "$RUNNER_TEMP/amp-state-logs/kvm-device-plugin.log" 2>&1 || true
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: microvm-backend-evidence
+          if-no-files-found: ignore
+          path: |
+            docs/evidence/setup/
+            ${{ runner.temp }}/setup-1.log
+            ${{ runner.temp }}/setup-2.log
+            ${{ runner.temp }}/amp-state-logs/
+
+      # Every image ./setup built, the run image with microbox, msb and cosign included:
+      # fails on a HIGH or CRITICAL vulnerability with a fix, unless
+      # .github/image-scan-ignore.json ignores it with a reason. After the functional
+      # checks, so a finding does not hide their results.
+      - name: Install Grype
+        run: |
+          archive="$RUNNER_TEMP/grype.tar.gz"
+          curl --fail --silent --show-error --location --output "$archive" \
+            "https://github.com/anchore/grype/releases/download/$GRYPE_VERSION/grype_${GRYPE_VERSION#v}_linux_amd64.tar.gz"
+          echo "$GRYPE_SHA256  $archive" | sha256sum --check --strict
+          mkdir -p "$RUNNER_TEMP/grype"
+          tar --extract --gzip --file "$archive" --directory "$RUNNER_TEMP/grype" grype
+          echo "$RUNNER_TEMP/grype" >> "$GITHUB_PATH"
+
+      - name: Image scan
+        run: .github/t2/scan-images.sh "$AMP_STATE_DIR/built-images"
+
+      - name: ./teardown
+        run: ./teardown --non-interactive
+
+      - name: Nothing is left
+        run: |
+          left=0
+          for path in /usr/local/bin/k3s /etc/rancher/k3s /var/lib/rancher/k3s "$AMP_STATE_DIR"; do
+            if [ -e "$path" ]; then echo "::error::left behind: $path"; left=1; fi
+          done
+          if [ -n "$(docker image ls --quiet 'localhost/amp/*')" ]; then
+            echo "::error::left behind: AMP images in docker"; left=1
+          fi
+          exit "$left"
+
+      - name: Cluster state
+        if: failure()
+        run: |
+          export KUBECONFIG="$AMP_STATE_DIR/kubeconfig"
+          k3s kubectl get pods,jobs,events --all-namespaces || true
+          k3s kubectl describe nodes || true
+          k3s kubectl describe pods --namespace amp-runs || true
+          k3s kubectl describe pods --namespace amp || true
+          k3s kubectl logs --namespace amp-runs --all-containers --prefix --tail=200 \
+            --selector app.kubernetes.io/name=amp-microvm-run || true
+          tail -n 100 "$AMP_STATE_DIR"/*.log || true

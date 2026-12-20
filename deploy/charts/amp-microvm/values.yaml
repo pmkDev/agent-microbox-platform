@@ -1,0 +1,26 @@
+# The forwarder in every microVM run pod (crates/forwarder): the same configuration for
+# every run; the run id comes from the run's Job (--run-id).
+forwarder:
+  # Loopback only, the port microbox's amp-forwarder profile opens as the host service.
+  listen: 127.0.0.1:8443
+  piiService:
+    url: http://amp-pii-service.amp.svc:8080
+
+# The run pods of the microVM backend (amp_sandbox.microvm, RUN_POD_NAME).
+runPods:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: amp-microvm-run
+  # microbox fetches the agent image from its registry (ghcr.io and its blob storage) and
+  # cosign checks its signature (the registry and Sigstore's trust root), on every run:
+  # HTTPS to public addresses. A NetworkPolicy cannot name those hosts. The box itself
+  # reaches none of them: its egress is microbox's policy (amp-forwarder: the host service
+  # only). ADR-0012.
+  imageFetch:
+    port: 443
+    notPublic:
+      - 10.0.0.0/8
+      - 100.64.0.0/10
+      - 169.254.0.0/16
+      - 172.16.0.0/12
+      - 192.168.0.0/16

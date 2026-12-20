@@ -402,7 +402,7 @@ Blocks 1 to 5 and 10 are the core.
 - Whether Langfuse Cloud Hobby can use the EU region (block 2).
 - GitHub's size limit for video attachments (block 10).
 - WSL2's default memory limit and the right `.wslconfig` advice (block 1).
-- That libkrun works under the pod's seccomp and AppArmor defaults (block 1).
+- That libkrun works under the pod's seccomp and AppArmor defaults (block 1). *Settled 2026-12-20:* it does, on a GitHub-hosted runner with k3s and containerd's defaults (`test_libkrun_runs_under_the_runtime_default_seccomp_and_apparmor_profiles` and the contract suite in `t2-microvm-backend`, [ADR-0011](../adr/0011-kvm-device-plugin-runtime-default-profiles.md)); the reference machine's WSL2 is not yet checked.
 - Ollama's Anthropic API compatibility with Claude Code on the chosen model, including `count_tokens` (block 5).
 
 ### Order of work

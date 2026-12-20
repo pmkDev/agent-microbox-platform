@@ -82,7 +82,10 @@ else
       grep '^amp-' | sort -u | tr '\n' ' ' || true)
     if [ -n "$releases" ]; then
       amp_install_tools >/dev/null
-      helmfile --file "$AMP_HELMFILE" destroy >"$AMP_STATE_DIR/helmfile-destroy.log" 2>&1 ||
+      # Every optional release counts, whatever the last setup chose: full mode's KVM
+      # device plugin lives in kube-system, which no namespace deletion below removes.
+      helmfile --file "$AMP_HELMFILE" --state-values-set microvm.enabled=true destroy \
+        >"$AMP_STATE_DIR/helmfile-destroy.log" 2>&1 ||
         amp_die "helmfile destroy failed" "Look: $AMP_STATE_DIR/helmfile-destroy.log"
       amp_did "Helm releases destroyed: ${releases% }"
     else

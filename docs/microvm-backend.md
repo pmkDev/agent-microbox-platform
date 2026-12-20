@@ -1,0 +1,100 @@
+# microVM backend (full mode)
+
+Status: implemented, with its T2 green on a GitHub-hosted runner with KVM ([`t2-microvm-backend`](https://github.com/pmkDev/agent-microbox-platform/actions/runs/50618627532), 2026-12-20: `./setup --mode full` with scenarios (a), (b) and (d), 19 of 19 T2 tests, the NetworkPolicies, the image scan, `./teardown`; evidence in [`docs/evidence/microvm-backend/`](evidence/microvm-backend/)). A run took 12 to 15 s there, box setup and the image pull included. Spec: [Components](spec/amp.md#components), [seam 2](spec/amp.md#seams); [ADR-0003](adr/0003-two-sandbox-backends.md), [ADR-0004](adr/0004-kvm-pod-non-agent-uid.md), [ADR-0011](adr/0011-kvm-device-plugin-runtime-default-profiles.md), [ADR-0012](adr/0012-microvm-run-pods-fetch-their-image.md).
+
+Each run is one Kubernetes Job in namespace `amp-runs` whose pod runs agent-microbox v0.1.0 (pinned and signed) with the forwarder. The box is the boundary; everything here only sets it up and carries its outputs out.
+
+## Pieces
+
+| Piece | Where | What it does |
+|---|---|---|
+| `MicroVMBackend` | `packages/amp-sandbox` (`amp_sandbox.microvm`) | The `SandboxBackend` the sandbox service uses with `--backend microvm`. Builds the run's Job (`job_manifest`, the one place a run pod's security properties are set), speaks the Kubernetes API with Python's standard library (`amp_sandbox.kubernetes`), never holds the model credential. |
+| `MicroVMConfig` | the same module; rendered by the amp-sandbox-service chart as ConfigMap `amp/amp-sandbox-service-microvm` | Images, the runner UID, each agent image's microbox image and guest agent UID, the KVM resource and group, the policy gate's canary. Refuses a runner UID that is root or any agent image's guest agent UID: the service then does not start, and the chart does not render (the deployment fails). |
+| The runner | `amp_sandbox.microvm_runner`, command `amp-microvm-runner` | Runs in the run pod: `gate` (init container) and `run` (the `microbox` container). |
+| Run image | `packages/amp-sandbox/Dockerfile.microvm-runner` | Python slim (the pin of AMP's other images), git, the microbox binary from `ghcr.io/pmkdev/microbox-cli:v0.1.0@sha256:63fdf7ae…` (its keyless signature by agent-microbox's release workflow at `refs/tags/v0.1.0` is checked with cosign while the image is built), `msb` 0.8.4 with libkrunfw (`/opt/microsandbox`, SHA-256 pinned), cosign v3.1.7, built from its tagged source with Go 1.27.5 (the toolchain SHA-256 pinned, every module checked against the Go checksum database), because no cosign release is built with a Go that fixes the image scan's HIGH findings. UID 10001. |
+| Forwarder | `crates/forwarder`, image `localhost/amp/forwarder` | The run pod's native sidecar; configuration ConfigMap `amp-runs/amp-forwarder` (chart `amp-microvm`). |
+| Forwarder certificate | `./setup` (`deploy/microvm.sh`) | Secret `amp-runs/amp-forwarder-tls` (type `kubernetes.io/tls`, for `host.microsandbox.internal`) and ConfigMap `amp-runs/amp-forwarder-ca` (the CA certificate only). The CA's key is deleted right after signing. |
+| KVM device plugin | chart `amp-kvm-device-plugin`, namespace `kube-system` | generic-device-plugin 0.2.0 by digest: `/dev/kvm` as the resource `devic.es/kvm` ([ADR-0011](adr/0011-kvm-device-plugin-runtime-default-profiles.md)). |
+| NetworkPolicy `microvm-run-image-fetch` | chart `amp-microvm` | The run pods' HTTPS to public addresses for microbox's image pull and signature check ([ADR-0012](adr/0012-microvm-run-pods-fetch-their-image.md), proposed). |
+
+## A run
+
+1. **start.** The backend clones the workspace repository on its side (in the sandbox service's pod), checks the base commit (otherwise the start fails before anything exists) and makes a git bundle of it, at most 768 KiB ([limits](limits.md#microvm-backend-limits)). It creates the Job (`mvm-<16 hex>`) and an immutable ConfigMap `<id>-input` owned by it, holding the bundle and `run.json` (run id, base commit, task, microbox image and agent UID for the agent definition's image, the agent definition's profiles, the wall-clock limit). A failure deletes both.
+2. **The pod.**
+   - `gate` (init container): `amp-microvm-runner gate --canary <API server endpoint>` returns once three connections in a row to the canary fail, i.e. once the pod's NetworkPolicy is enforced; after 120 s without that the pod fails. Nothing else of the run starts before it.
+   - `forwarder` (native sidecar, UID 65532): `--run-id <run id>`, TLS on `127.0.0.1:8443` with the certificate above, the projected service-account token (audience `amp-pii-service`, one hour) as its identity for the PII service. Only it mounts the token and the key.
+   - `microbox` (UID 10001, `devic.es/kvm: 1`, the forwarder's CA at `/var/run/amp/forwarder/ca.pem`, the path microbox's `amp-forwarder` profile names): `amp-microvm-runner run` refuses to go on as root or as the agent image's guest agent UID, links `msb` into the microsandbox home on the work volume (an emptyDir at `/amp/w`, below a directory only UID 10001 enters: msb refuses a world-writable, non-sticky ancestor of its home otherwise; `MSB_HOME=/amp/w/msb`, short, because msb derives Unix socket paths from it), checks the bundle out at the base commit, waits for the forwarder with a TLS handshake verified for `host.microsandbox.internal` against the forwarder's CA (so a wrong certificate stops the run before microbox), and runs
+     `microbox run --task <task> --profile <profiles> --base <base commit> --image <microbox image> --events-dir <work>/out --state-dir <work>/state --json`.
+     The task runs as `ANTHROPIC_API_KEY=dummy-secret-0000 ANTHROPIC_BASE_URL=https://host.microsandbox.internal:8443 exec /bin/sh -c <task>`: the agent's model API is the forwarder, through microbox's host service.
+   - Every security property is in `job_manifest`: restricted Pod Security, `RuntimeDefault` seccomp and AppArmor, no service-account token mounted but the forwarder's projected one, the run label `app.kubernetes.io/component: run` (amp-base: DNS and the PII service) and `app.kubernetes.io/name: amp-microvm-run` (the image egress).
+3. **exec.** The backend polls the pod until the `microbox` container ended, then reads the runner's one result line (`AMP-MICROVM-RESULT <base64 JSON>`) from that container's log, and the forwarder's log. A pod no node can schedule for a minute (no `devic.es/kvm`, i.e. no KVM) fails the run; so does the Job's deadline (setup allowance 900 s + the wall-clock limit + 120 s).
+4. **collect.** The patch (microbox's validated `<run_id>.patch`, only after a successful run), the event file and the run summary from microbox's `run_finished`.
+5. **destroy.** Deletes the Job, its pods and the input ConfigMap and waits until none is listed: the pod's end ends every process of the box and removes its volumes. Idempotent, and safe during exec (exec then raises `SandboxGoneError`).
+
+### Event file
+
+microbox's own, with one change: every record's `run_id` is AMP's run id (the sandbox service names runs, and the exporter files a run under it), and microbox's id moves to `microbox_run_id`. Both are additive; `schema_version` stays 1. When the runner ends a run itself (its UID guard, a failed checkout, no forwarder, the wall-clock limit), it writes the records microbox would have written, `limit_reached` and `run_finished`, with `"recorded_by": "amp-microvm-runner"`.
+
+### Wall-clock limit
+
+The sandbox service's `--wall-clock-limit` bounds the whole run, box setup (image pull, signature check, boot, copy-in) included. When it is reached, the runner kills microbox and runs `microbox stop --all`, which destroys the box at once (INV-41), then records `limit_reached` (`limit: wall_clock`) and `run_finished` (`limit_reached`, exit 5, no patch). microbox's own limits (its profiles' and the workspace's `.microbox.toml`) still apply inside; the first that is reached ends the run.
+
+## Configuration
+
+```sh
+amp-sandbox-service --backend microvm --microvm-config /etc/amp-microvm/microvm.toml ...
+```
+
+The chart renders the file from its values (`deploy/charts/amp-sandbox-service/values.yaml`, `microvm:`). Every key but `images` has a default except the five below; unknown keys are errors.
+
+```toml
+namespace = "amp-runs"
+runner_image = "localhost/amp/microvm-runner:src-…"
+forwarder_image = "localhost/amp/forwarder:src-…"
+runner_uid = 10001                  # never root, never a guest agent UID
+policy_canary = "10.0.0.4:6443"     # the API server endpoint (./setup)
+kvm_group = 993                     # the GID owning /dev/kvm on the host; 0: none
+
+[images.scripted]                   # agent definition image -> microbox --image, guest agent UID
+microbox_image = "microbox-base"
+agent_uid = 1000
+
+[images.microbox-claude]
+microbox_image = "microbox-claude"
+agent_uid = 1000
+```
+
+The agent UID is the `agent` user of the image in the pinned agent-microbox release (`images/base/Dockerfile`, `AGENT_UID`). The T2 test `test_microbox_runs_as_a_uid_other_than_the_guest_agent_uid` measures it in a real box and fails if the configuration disagrees, so the check compares the right numbers when a release changes it.
+
+The sandbox service gets its own service account `amp/amp-sandbox-service` with a Role in `amp-runs` only: Jobs (create, get, list, delete), ConfigMaps (create, delete), pods (get, list, deletecollection) and `pods/log` (get). Its NetworkPolicy allows the API server and nothing else.
+
+## Running it
+
+```sh
+./setup --non-interactive --mode full                     # KVM, k3s, the device plugin, the platform, scenarios (a), (b), (d)
+KUBECONFIG=~/.local/state/amp/kubeconfig AMP_KUBECTL="k3s kubectl" \
+  uv run --locked pytest packages/amp-sandbox/tests/t2_microvm_backend.py   # T2
+KUBECTL="k3s kubectl" deploy/check-network-policies.sh    # the run pods' network, probed
+./teardown --non-interactive
+```
+
+The T2 module drives the backend from the host through `kubectl proxy`, with the deployed configuration under an owner label of its own, so it never touches the sandbox service's runs. Without `/dev/kvm`, without a node offering `devic.es/kvm` or without the platform every test fails; none is skipped.
+
+### What the tests prove
+
+| Test | Layer | Proves |
+|---|---|---|
+| `test_microvm_config.py` | T1 | the run pod meets restricted Pod Security; microbox runs as the runner UID and no container as root or an agent UID; only `microbox` gets `devic.es/kvm`; only the forwarder holds the audience-bound token and the TLS key; the gate comes first; microbox gets the CA and only the CA; a configuration with microbox's UID equal to an agent UID is refused (`test_microbox_must_not_run_as_the_guest_agent_uid`) |
+| `test_microvm_runner.py` | T1, a stand-in microbox | the runner's UID guard (`test_microbox_never_runs_under_the_guest_agent_uid`, and root); the forwarder check is one TLS handshake against its CA, and a certificate from another CA stops the run; the microbox command line; the run id relabelling; a failed agent keeps no patch; the wall-clock limit stops the box and is recorded; no forwarder or no base commit, no microbox; the gate waits and fails |
+| `test_microvm_backend.py` | T1, an in-memory API server | the backend's calls: the Job and its immutable input ConfigMap owned by it, the result read from the log, a failed input leaves no Job, a missing base commit makes no call, no node with `devic.es/kvm` fails the run instead of waiting, a gate failure is named, destroy during exec, `live` per owner |
+| `test_service.py::test_the_service_does_not_start_when_microbox_would_run_as_the_agent_uid` | T1 | the sandbox service exits 2 on such a configuration, so its pod never serves and `helmfile apply` fails |
+| `test_microvm_charts.py` | T1, the pinned helm | the rendered configuration loads; the chart refuses to render with microbox's UID equal to an agent UID (`test_the_deployment_fails_when_microbox_runs_as_the_guest_agent_uid`); a microVM run pod reaches the PII service and public HTTPS only; the sandbox service reaches the API server only; its Role; only the device plugin is privileged, outside AMP's namespaces |
+| `crates/forwarder/tests/tls.rs::alpn_negotiates_http_1_1_and_every_handshake_logs_its_protocol` | T1 | the forwarder picks HTTP/1.1 for a client that prefers h2, refuses an h2-only client, and logs each handshake's protocol (`tls_established`) |
+| `TestMicroVMBackend` (the contract suite; T2 rows: all passed on 2026-12-20) | T2 | a forbidden host is blocked and is a denial event; the agent sees only the dummy key; the patch applies to the base commit; the event file comes back; the run pod is gone after success, failure, the limit, an exception, a failed start and a destroy during exec |
+| `TestRunPod::test_microbox_runs_as_a_uid_other_than_the_guest_agent_uid` | T2 | the agent's UID measured in the box equals the configured one and differs from microbox's |
+| `TestRunPod::test_the_model_path_goes_through_the_forwarder_over_http_1_1` | T2 | the agent reaches the mock model through the forwarder, PII service and key proxy; the runtime's TLS connection to the forwarder negotiates HTTP/1.1 or offers no ALPN (observed in CI on 2026-12-20: msb 0.8.4 offers none, and the forwarder speaks HTTP/1.1), and no handshake fails; `api.anthropic.com` is a denial |
+| `TestRunPod::test_the_agent_starts_only_after_the_pods_network_policy_is_enforced` | T2 | the gate ended successfully before `microbox` started |
+| `TestRunPod::test_libkrun_runs_under_the_runtime_default_seccomp_and_apparmor_profiles` | T2 | the box ran with `RuntimeDefault` seccomp and AppArmor; the runner's process has a seccomp filter and an AppArmor label |
+| `TestScenarios` | T2 | scenarios (a), (b) and (d) pass the CLI's own checks against the microVM backend, and the exporter counts their runs and denials without a parse error |
+| `./setup --mode full` smoke test | T2 | scenarios (a), (b) and (d) through the sandbox service (`docs/evidence/setup/smoke-<scenario>.json`) |
+| `deploy/check-network-policies.sh` (`probe-microvm-run-pod`) | T2 | the run pod's NetworkPolicies in a real cluster |

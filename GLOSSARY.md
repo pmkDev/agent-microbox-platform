@@ -11,6 +11,8 @@ Terms from agent-microbox (box, runtime, agent, profile, project policy, placeho
 | **Lite mode** | AMP with containers through the Cloudflare Sandbox SDK: under `wrangler dev` with Docker locally, on Cloudflare for the live demo. Isolates less than full mode, and says so. | demo mode |
 | **Outbound handler** | The Worker code that receives a lite-mode sandbox's HTTP or HTTPS request for a host and decides it: the model host's handler injects the credential, every other host's records a denial and fails the request. | egress proxy |
 | **Forwarder** | Container next to microbox in a run's pod. The box reaches it on loopback; it attaches the run id and the pod's identity and passes model calls to the PII service. | sidecar proxy (ambiguous) |
+| **Run pod** | The pod of a run's Kubernetes Job in full mode (namespace `amp-runs`): the policy gate, the forwarder and microbox with `/dev/kvm`. One per run, gone after it. | run container |
+| **Policy gate** | A run pod's first init container: it lets the run start only once the pod's NetworkPolicy is enforced (an address every run pod is denied no longer answers). | |
 | **PII service** | Pseudonymizes model requests and re-identifies responses. Holds the pseudonym mapping, which never leaves it. | PII gateway |
 | **Pseudonym** | What the PII service puts in place of a detected value, `[[<ENTITY_TYPE>_<tag>]]`, e.g. `[[PERSON_k7m2qx]]`. Stable within a session, different across sessions. | placeholder (taken by agent-microbox) |
 | **Session** | The scope of a pseudonym mapping: a run id for a boxed agent, a chat session for the RAG agent. Expires after a TTL without use. | |

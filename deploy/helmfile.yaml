@@ -29,6 +29,12 @@ environments:
         sandbox:
           backend: fake
           workerAddress: ""
+        # Full mode's microVM backend (./setup --mode full): the KVM device plugin, the run
+        # namespace's forwarder configuration and image egress, and the sandbox service's
+        # backend. kvmGroup is the host's kvm GID (0: none).
+        microvm:
+          enabled: false
+          kvmGroup: 0
         # The key proxy's upstream (./setup --upstream): mock, or Ollama on the host at the
         # gateway address of k3s's pod-network bridge. ./setup passes it as a state values
         # file.
@@ -100,6 +106,20 @@ releases:
       - values/images.yaml.gotmpl
       - values/pii-service.yaml.gotmpl
       - values/monitoring.yaml.gotmpl
+
+  # Full mode: /dev/kvm as the extended resource devic.es/kvm (ADR-0011), and what the
+  # microVM run pods need in amp-runs: the forwarder's configuration and their image
+  # egress (ADR-0012). The forwarder's TLS certificate and CA come from ./setup.
+  - name: amp-kvm-device-plugin
+    namespace: kube-system
+    chart: ./charts/amp-kvm-device-plugin
+    condition: microvm.enabled
+
+  - name: amp-microvm
+    namespace: amp-runs
+    chart: ./charts/amp-microvm
+    condition: microvm.enabled
+    needs: [amp/amp-base]
 
   - name: amp-sandbox-service
     namespace: amp

@@ -13,6 +13,7 @@ from amp_exporter.store import SandboxServiceRunStore
 from amp_sandbox.fake import FakeBackend
 from amp_sandbox_service.agents import ConfigError
 from amp_sandbox_service.app import create_app
+from amp_sandbox_service.server import main as server_main
 from amp_sandbox_service.storage import FilesystemObjectStore, InMemoryObjectStore
 from prometheus_client import CollectorRegistry, generate_latest
 from prometheus_client.parser import text_string_to_metric_families
@@ -416,3 +417,41 @@ def test_the_exporter_counts_stored_runs_under_agent_microbox_statuses(
             wait_for(client, client.post("/runs", json=run_body(workspace, task)).json()["run_id"])
 
     assert exported_runs_by_status(store_dir) == {"succeeded": 1, "agent_failed": 1}
+
+
+MICROVM_CONFIG = """
+namespace = "amp-runs"
+runner_image = "localhost/amp/microvm-runner:src-test"
+forwarder_image = "localhost/amp/forwarder:src-test"
+runner_uid = RUNNER_UID
+policy_canary = "10.0.0.4:6443"
+
+[images.scripted]
+microbox_image = "microbox-base"
+agent_uid = 1000
+"""
+
+
+def test_the_service_does_not_start_when_microbox_would_run_as_the_agent_uid(
+    tmp_path: Path, agents_file: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The deployment fails: the sandbox service's pod never serves, helmfile's wait fails."""
+    config = tmp_path / "microvm.toml"
+    config.write_text(MICROVM_CONFIG.replace("RUNNER_UID", "1000"))
+
+    with pytest.raises(SystemExit) as stopped:
+        server_main(
+            [
+                "--agents",
+                str(agents_file),
+                "--store-dir",
+                str(tmp_path / "runs"),
+                "--backend",
+                "microvm",
+                "--microvm-config",
+                str(config),
+            ]
+        )
+
+    assert stopped.value.code == 2
+    assert "guest agent UID" in capsys.readouterr().err

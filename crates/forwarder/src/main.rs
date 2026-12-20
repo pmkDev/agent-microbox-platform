@@ -105,6 +105,13 @@ async fn run(
                 log::event("tls_handshake_failed", []);
                 return;
             };
+            // What the runtime negotiated: `http/1.1`, or null when it offered no ALPN.
+            let alpn = stream
+                .get_ref()
+                .1
+                .alpn_protocol()
+                .map(|protocol| String::from_utf8_lossy(protocol).into_owned());
+            log::event("tls_established", [("alpn", alpn.into())]);
             serve::http1(stream, forwarder).await;
         }
     })

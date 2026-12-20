@@ -8,8 +8,9 @@ image:
   pullPolicy: Never
 
 port: 8080
-# fake (T1 stand-in) or container (lite mode: the Worker in workers/sandbox, which ./setup
-# runs under wrangler dev on the node). The microVM backend joins for full mode later.
+# fake (T1 stand-in), container (lite mode: the Worker in workers/sandbox, which ./setup
+# runs under wrangler dev on the node) or microvm (full mode: agent-microbox in one Job per
+# run in namespace amp-runs; docs/microvm-backend.md).
 backend: fake
 wallClockLimitSeconds: 1800
 
@@ -30,3 +31,42 @@ worker:
 resources:
   requests: {cpu: 50m, memory: 64Mi}
   limits: {memory: 256Mi}
+
+# The microVM backend (backend: microvm). Rendered into the ConfigMap the service reads
+# (templates/microvm-configmap.yaml, amp_sandbox.microvm.MicroVMConfig).
+microvm:
+  namespace: amp-runs
+  # AMP's run image and the forwarder, built and imported by ./setup like the service's.
+  runnerImage: localhost/amp/microvm-runner
+  forwarderImage: localhost/amp/forwarder
+  # The UID microbox runs as in the run pod. It must differ from every agentImages UID:
+  # microbox must run under a UID other than the guest agent UID (the spec, ADR-0004).
+  # Rendering fails otherwise, and so does the deployment.
+  runnerUid: 10001
+  # Agent definition image -> the image microbox boots (--image, pinned in the microbox
+  # release) and the UID of the `agent` user inside it (images/base/Dockerfile of that
+  # agent-microbox release: AGENT_UID).
+  agentImages:
+    scripted:
+      microboxImage: microbox-base
+      agentUid: 1000
+    microbox-claude:
+      microboxImage: microbox-claude
+      agentUid: 1000
+  # /dev/kvm through the KVM device plugin (the amp-kvm-device-plugin release).
+  kvmResource: devic.es/kvm
+  # The host's kvm group, so the device opens read-write for the runner; ./setup reads it.
+  # 0: none (a host whose /dev/kvm is world-writable, e.g. a CI runner).
+  kvmGroup: 0
+  # An address every run pod is denied (the API server): the run starts only once it is
+  # blocked, i.e. once the pod's NetworkPolicy is enforced. ./setup passes the endpoint.
+  policyCanary: ""
+  setupAllowanceSeconds: 900
+  # The VM's memory (microbox default 4 GiB) counts against the microbox container.
+  memoryLimit: 6Gi
+  # The microsandbox home (image cache, the box's disk), the workspace, the outputs.
+  workSizeLimit: 12Gi
+
+# The API server, which the microVM backend creates its Jobs at (./setup reads it).
+kubeApiServer:
+  endpoints: []
