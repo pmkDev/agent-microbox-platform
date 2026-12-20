@@ -1,6 +1,6 @@
 # ADR-0009: TypeScript for the container backend's Worker
 
-- Status: proposed (needs the owner's decision; the implementation in #21 already follows it)
+- Status: accepted (owner decision, 2026-12-20; the implementation in #21 already follows it)
 - Date: 2026-12-19
 - Spec: [Components](../spec/amp.md#components), [Languages and toolchains](../spec/amp.md#languages-and-toolchains), [Live demo](../spec/amp.md#live-demo-lite-mode-on-cloudflare); ADR-0003, ADR-0005
 
