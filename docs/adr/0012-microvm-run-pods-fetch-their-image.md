@@ -19,7 +19,7 @@ Options:
 2. Pre-pull and pre-verify images in a separate fetcher pod into a shared cache, and give run pods no internet at all. Needs a shared, writable microsandbox image cache across pods (microbox gives each box its own runtime home; sharing the rest across concurrent pods is unverified) and still needs the signature check inside microbox, which always contacts the registry: so either a change in agent-microbox (an offline verification mode) or a registry mirror the run pods trust as `ghcr.io`.
 3. A pinned list of GitHub's and Sigstore's address ranges instead of "public". They change without notice; a stale list fails runs, a wide one gains little.
 
-## Decision (proposed)
+## Decision
 
 - Option 1: NetworkPolicy `microvm-run-image-fetch` (`deploy/charts/amp-microvm`) lets pods labelled `app.kubernetes.io/name: amp-microvm-run` open TCP 443 to public IPv4 addresses. Plain HTTP, private, link-local and CGNAT addresses and everything in the cluster stay denied; the PII service stays reachable through amp-base's `runs-to-pii-service`. T1 (`test_microvm_charts.py`) and T2 (`deploy/check-network-policies.sh`, probe `probe-microvm-run-pod`) prove exactly that table.
 - Option 2 is the follow-up if the owner wants run pods without any internet; it starts with an issue in agent-microbox for offline signature verification.

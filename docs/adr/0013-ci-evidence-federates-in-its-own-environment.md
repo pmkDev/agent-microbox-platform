@@ -14,7 +14,7 @@ Options:
 2. Run the evidence job in the `evals` environment and widen main's eval rule (drop `workflow_ref`, or add a second rule for the same subject). Fewer objects, but every workflow that may use `evals` then federates with the evals service account in the evals workspace, the two runs share one spend limit, and stopping one stops both.
 3. A long-lived, low-limit key as an environment secret (ADR-0006's fallback). Rejected while federation works.
 
-## Decision (proposed)
+## Decision
 
 - Option 1. The job `evidence-claude` is the only job of the workflow with `id-token: write`, runs only on `main` (schedule or dispatch), in the environment `evidence`. Its rule's ID is the environment variable `ANTHROPIC_EVIDENCE_FEDERATION_RULE_ID`, a name of its own, so a repository-level variable for the eval can never be picked up by mistake. The exact rule and settings are in [docs/ci-evidence.md](../ci-evidence.md#the-owners-one-time-setup).
 - The token is minted by `amp-wif-token`, the eval's refresher, the only process given the OIDC request variables; the key proxy in the cluster holds it through its Secret while the run lasts, and the dummy afterwards.
