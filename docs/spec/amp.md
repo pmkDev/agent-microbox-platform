@@ -2,6 +2,7 @@
 
 Status: draft
 Date: 2026-12-19
+Revised: 2026-12-20 after the review of the integration branch: `POST /runs` takes an optional `scenario`; run outputs are stored on a volume the exporter reads read-only, not in MinIO (MinIO exists only with monitoring, for Langfuse); the PII service refuses image and non-text document blocks unless explicitly configured; behavioral drift baselines are computed by the exporter ([ADR-0007](../adr/0007-drift-split-by-data-location.md)); the PII service's internal `/amp/v1/pseudonymize` for the RAG agent's traces ([ADR-0002](../adr/0002-model-path-forwarder-pii-service-key-proxy.md)).
 
 The design comes from the grilling session of 2026-12-19 with the owner. It builds on [agent-microbox](https://github.com/pmkDev/agent-microbox): its `SECURITY_INVARIANTS.md`, ADR-0001 to ADR-0011 and its spec `docs/spec/poc.md`. Terms are as in [GLOSSARY.md](../../GLOSSARY.md), and agent-microbox terms keep their meaning.
 
@@ -97,7 +98,7 @@ Every building block ships its evidence as code: VHS tapes, Playwright shots, ev
 
 ### Sandbox service and backends
 
-40. As a developer, I want to start a run with `POST /runs` (agent, workspace, base commit, task), so that runs are a service, not a manual CLI call.
+40. As a developer, I want to start a run with `POST /runs` (agent, workspace, base commit, task, optionally its catalog scenario), so that runs are a service, not a manual CLI call.
 41. As a developer, I want each run to execute as one Kubernetes Job that is destroyed after the run, so that runs are isolated from each other and leave nothing behind.
 42. As a developer, I want the sandbox service to depend only on the `SandboxBackend` interface (start, exec, collect, destroy), so that the microVM and container backends are interchangeable.
 43. As a developer, I want the run's outputs (patch, event file, run summary) collected and stored, so that they can be reviewed, measured and kept as evidence.
@@ -201,6 +202,8 @@ Every building block ships its evidence as code: VHS tapes, Playwright shots, ev
 - **PII service** (Python, Presidio and spaCy for German and English, FastAPI):
   - It pseudonymizes requests and re-identifies responses for `POST /v1/messages`, and passes `count_tokens` through after pseudonymization.
   - It authenticates callers by service-account token (from forwarders) or in-cluster identity (from the RAG agent).
+  - *Revised:* it refuses media it cannot scan: image blocks and documents without a plain text source get `400 invalid_request_error`. Only an explicit `--allow-unscanned-media` (off by default, logged as a warning at startup) passes them through unscanned. Thinking blocks pass unchanged, as replayed model output.
+  - *Revised:* one internal endpoint besides the Messages API, `POST /amp/v1/pseudonymize`, for the RAG agent only: its texts pseudonymized with the session's pseudonyms, for its traces; nothing goes upstream ([ADR-0002](../adr/0002-model-path-forwarder-pii-service-key-proxy.md)).
   - The pseudonym mapping lives in Redis inside the service's network boundary, keyed by session, with a TTL. Sessions are a run id for boxed agents and a chat session for the RAG agent.
   - It exposes detection counters as metrics.
   - It hosts the limits and logging middleware.
@@ -216,8 +219,8 @@ Every building block ships its evidence as code: VHS tapes, Playwright shots, ev
 - **Limits and logging middleware** (Python modules): limits per key, per session and per visitor, and structured logs with redaction. Used by the PII service and the RAG agent.
 - **Local kill switch:** `amp kill` makes the key proxy refuse every call and deletes every run Job (and runs `microbox stop --all` through the backend).
 - **Sandbox service** (Python):
-  - API: `POST /runs` (agent definition name, workspace repository, base commit, task) and `GET /runs/<id>`. It is cluster-internal only.
-  - It creates one Kubernetes Job per run through `SandboxBackend` and collects the patch, event file and run summary into MinIO (which the Langfuse stack brings).
+  - API: `POST /runs` (agent definition name, workspace repository, base commit, task, and optionally `scenario`, the catalog scenario the run belongs to, whose drift baseline it joins) and `GET /runs/<id>`. It is cluster-internal only.
+  - It creates one Kubernetes Job per run through `SandboxBackend` and collects the patch, event file and run summary into its run store, a volume the exporter mounts read-only. *Revised:* not MinIO, which exists only with monitoring, as Langfuse's store; the run store must work without it.
   - It reads agent definitions only from deployed configuration.
 - **`SandboxBackend`** (start, exec, collect, destroy):
   - **microVM backend:** agent-microbox in a Job with the forwarder.
@@ -260,7 +263,7 @@ Every building block ships its evidence as code: VHS tapes, Playwright shots, ev
 
 ### Drift and alerts
 
-- **Behavioral drift is local.** Prometheus recording rules compute per-scenario baselines over the last 50 runs (denied hosts, first-seen hosts, run duration, PII detection rate), and Alertmanager rules fire on deviation. Seeded smoke-test runs fill the baseline.
+- **Behavioral drift is local.** Per-scenario baselines over the last 50 runs (denied hosts, first-seen hosts, run duration, PII detection rate), and Alertmanager rules fire on deviation. Seeded smoke-test runs fill the baseline: `./setup` stores one run of each catalog scenario per setup run. *Revised:* the exporter computes the baselines from the stored runs and Prometheus's rules only compare ([ADR-0007](../adr/0007-drift-split-by-data-location.md)).
 - **Quality drift lives in CI:** the weekly eval.
 - **Live-demo alerts:** a scheduled Cloudflare Worker alerts on spend and kill-switch trips.
 - **One channel: Slack**, through an incoming webhook. Alertmanager uses its native Slack receiver. GitHub Actions and the Worker post over HTTPS.
@@ -363,7 +366,7 @@ The exporter's event-file parser is the one module tested below these seams, aga
 - A per-run placeholder token through microbox's secret mechanism inside the box (a later upgrade of the identity design, not part of this spec).
 - GPU scheduling inside k3s. Ollama runs on the host.
 - Changes to agent-microbox other than the listed prerequisites, which go through that repository's own process.
-- Production-grade disaster recovery for Langfuse, Postgres or MinIO data.
+- Production-grade disaster recovery for Langfuse, Postgres, MinIO or run store data.
 
 ## Further Notes
 
