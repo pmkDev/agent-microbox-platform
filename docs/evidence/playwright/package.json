@@ -1,0 +1,9 @@
+{
+  "name": "amp-evidence-playwright",
+  "private": true,
+  "description": "AMP's Playwright evidence scripts (docs/evidence/README.md). The version matches the pinned image mcr.microsoft.com/playwright in packages/amp-cli/src/amp_cli/evidence.py.",
+  "license": "Apache-2.0",
+  "dependencies": {
+    "playwright": "1.63.0"
+  }
+}

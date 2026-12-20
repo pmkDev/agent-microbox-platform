@@ -11,6 +11,7 @@
     amp [--url URL] runs
     amp [--url URL] kill [--release] [--kubectl CMD]
     amp eval <dataset> [options]
+    amp evidence list|render|index [options]
     amp alert test [--alertmanager-url URL] [--timeout S] [--test-id ID] [--result-file F]
 
 ``amp eval`` runs an eval locally and compares it with its committed baseline; it is
@@ -35,6 +36,9 @@ cluster as its smoke test. The sandbox scenarios run as the scripted agent; scen
 also runs as Claude Code (``--agent claude-code``, the CI evidence workflow's run), and
 ``--outputs-dir`` writes the run's event file, patch and result there.
 
+``amp evidence`` lists, re-renders and indexes every building block's evidence
+(:mod:`amp_cli.evidence`, ``docs/evidence/README.md``).
+
 ``amp alert test`` fires a synthetic alert through Alertmanager and checks that it
 reached the Slack receiver (:mod:`amp_cli.alerts`), printing the result as JSON: exit 0
 when it was delivered, 1 otherwise. ``--alertmanager-url`` (or ``AMP_ALERTMANAGER_URL``)
@@ -57,6 +61,7 @@ import httpx2
 from amp_sandbox.scenario_workspace import SCENARIO_BASE_COMMIT, SCENARIO_WORKSPACE
 
 from amp_cli.alerts import AlertmanagerError, alert_test, new_test_id
+from amp_cli.evidence import main as evidence_main
 from amp_cli.sandbox_scenarios import (
     SANDBOX_SCENARIOS,
     SCRIPTED_AGENT,
@@ -154,6 +159,10 @@ def _parser() -> argparse.ArgumentParser:
         "eval", help="run an eval against its committed baseline", add_help=False
     )
     evaluate.add_argument("arguments", nargs=argparse.REMAINDER, help="see amp eval --help")
+    evidence = commands.add_parser(
+        "evidence", help="list and re-render the building blocks' evidence", add_help=False
+    )
+    evidence.add_argument("arguments", nargs=argparse.REMAINDER, help="see amp evidence --help")
     alert = commands.add_parser("alert", help="alerting")
     alert_commands = alert.add_subparsers(dest="alert_command", required=True)
     test = alert_commands.add_parser(
@@ -184,6 +193,8 @@ def main(
     args, unknown = parser.parse_known_args(argv)
     if args.command == "eval":
         return _eval([*unknown, *cast(list[str], args.arguments)], out, err)
+    if args.command == "evidence":
+        return evidence_main([*unknown, *cast(list[str], args.arguments)], out=out, err=err)
     if unknown:
         parser.error(f"unrecognized arguments: {' '.join(unknown)}")
     if args.command == "run" and args.scenario in SANDBOX_SCENARIOS:

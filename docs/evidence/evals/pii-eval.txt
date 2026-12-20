@@ -1,0 +1,19 @@
+$ uv run --locked amp eval pii
+PII eval over 200 postings
+
+entity type     lang labels  found  recall  base precision  base
+PERSON          de      134    175    0.89  0.89      0.68  0.68
+PERSON          en      186    291    0.96  0.96      0.61  0.61
+PERSON          all     320    466    0.93  0.93      0.64  0.64
+EMAIL_ADDRESS   de       66     60    0.91  0.91      1.00  1.00
+EMAIL_ADDRESS   en       69     63    0.91  0.91      1.00  1.00
+EMAIL_ADDRESS   all     135    123    0.91  0.91      1.00  1.00
+PHONE_NUMBER    de       68     75    1.00  1.00      0.91  0.91
+PHONE_NUMBER    en       50     50    1.00  1.00      1.00  1.00
+PHONE_NUMBER    all     118    125    1.00  1.00      0.94  0.94
+IBAN_CODE       de       39     39    1.00  1.00      1.00  1.00
+IBAN_CODE       en       26     26    1.00  1.00      1.00  1.00
+IBAN_CODE       all      65     65    1.00  1.00      1.00  1.00
+
+
+PASS: every metric is within 0.01 of the baseline
