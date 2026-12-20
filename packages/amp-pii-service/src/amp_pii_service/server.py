@@ -12,7 +12,7 @@ from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 import uvicorn
-from amp_common.limits import Limit, Limiter
+from amp_common.limits import Limit, Limiter, limit_argument
 from amp_common.logs import JsonLogger
 from prometheus_client import CollectorRegistry, start_http_server
 from redis.asyncio import Redis
@@ -24,17 +24,6 @@ from amp_pii_service.mapping import InMemoryMappingStore, MappingStore, RedisMap
 from amp_pii_service.streaming import STREAM_MODES
 
 _SERVICE_ACCOUNT = Path("/var/run/secrets/kubernetes.io/serviceaccount")
-
-
-def _limit(text: str) -> Limit:
-    """``PER_SECOND:BURST``, for example ``2:30``."""
-    rate, _, burst = text.partition(":")
-    try:
-        return Limit(per_second=float(rate), burst=int(burst))
-    except ValueError as problem:
-        raise argparse.ArgumentTypeError(
-            f"{text!r}: expected PER_SECOND:BURST ({problem})"
-        ) from None
 
 
 def _redis_url(text: str) -> str:
@@ -97,9 +86,9 @@ def parser() -> argparse.ArgumentParser:
         help="pass image blocks and documents without a text source to the upstream "
         "unscanned, instead of refusing them (off by default; logged as a warning)",
     )
-    p.add_argument("--limit-key", type=_limit, default=Limit(per_second=10, burst=100))
-    p.add_argument("--limit-session", type=_limit, default=Limit(per_second=2, burst=30))
-    p.add_argument("--limit-visitor", type=_limit, default=Limit(per_second=0.2, burst=10))
+    p.add_argument("--limit-key", type=limit_argument, default=Limit(per_second=10, burst=100))
+    p.add_argument("--limit-session", type=limit_argument, default=Limit(per_second=2, burst=30))
+    p.add_argument("--limit-visitor", type=limit_argument, default=Limit(per_second=0.2, burst=10))
     return p
 
 
