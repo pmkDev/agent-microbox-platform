@@ -300,7 +300,7 @@ Every building block ships its evidence as code: VHS tapes, Playwright shots, ev
 - Everything is pinned: lockfiles, image digests, chart versions, Action SHAs, and the plain-text pins (k3s, microbox, `msb`, spaCy models, Ollama model tag).
 - Renovate (the hosted app, this repository only) updates them:
   - regex managers for the plain-text pins
-  - a minimum release age of 3 days
+  - a minimum release age of 3 days, except for a fix of a known vulnerability, which names its advisories and is never automerged (owner decision, 2026-12-20; AGENTS.md, Pins)
   - no automerge for the key proxy and forwarder crates or for the microbox and `msb` pins
   - automerge only for dev tooling, with green CI
 - Required checks: `cargo-deny` (advisories, licenses, sources), `pip-audit`, and an image vulnerability scan.
