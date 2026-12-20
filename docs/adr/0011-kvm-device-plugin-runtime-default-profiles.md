@@ -1,6 +1,6 @@
 # ADR-0011: /dev/kvm through a device plugin; run pods under restricted Pod Security and the runtime's default profiles
 
-- Status: proposed (implements ADR-0004; T2 green on 2026-12-20, the owner confirms)
+- Status: accepted (owner decision, 2026-12-20; implements ADR-0004, T2 green on 2026-12-20)
 - Date: 2026-12-20
 - Spec: [Setup and teardown](../spec/amp.md#setup-and-teardown), [Facts to verify during implementation](../spec/amp.md#facts-to-verify-during-implementation); ticket #18
 

@@ -1,6 +1,6 @@
 # ADR-0013: The CI evidence run federates in its own environment, with its own rule
 
-- Status: proposed (needs an owner decision)
+- Status: accepted (owner decision, 2026-12-20, with a required reviewer on `evidence` and the mock path's unauthenticated `count_tokens` probe kept)
 - Date: 2026-12-20
 - Spec: [Evidence](../spec/amp.md#evidence) ("Real-Claude evidence of full mode comes from a CI workflow ... federated credentials"), user story 76; [ADR-0006](0006-no-real-credential-on-developer-machine.md); ticket #23
 
