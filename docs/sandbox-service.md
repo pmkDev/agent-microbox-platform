@@ -44,12 +44,12 @@ secret_source = "key-proxy"
 
 | Endpoint | Behaviour |
 |---|---|
-| `POST /runs` | Body: exactly `agent` (a deployed definition's name), `workspace_repository`, `base_commit`, `task`. Answers 202 `{"run_id", "status": "running"}`. Any other field (`image`, `profiles`, `secret_source`, an inline definition, ...) and an unknown agent are refused with 422; a body that is not JSON with 400. |
+| `POST /runs` | Body: exactly `agent` (a deployed definition's name), `workspace_repository`, `base_commit`, `task`, and optionally `scenario` (1-63 characters of `a-z`, `0-9`, `-`: the scenario the run belongs to, which its [drift baseline](setup.md#monitoring) is kept per). Answers 202 `{"run_id", "status": "running"}`. Any other field (`image`, `profiles`, `secret_source`, an inline definition, ...) and an unknown agent are refused with 422; a body that is not JSON with 400. |
 | `GET /runs` | All runs. |
-| `GET /runs/<id>` | One run: request fields, `status` (`running`, an agent-microbox status, or `killed`), `exit_code`, `error`, and `outputs` (object keys of `patch`, `events`, `summary`). 404 for an unknown id. |
+| `GET /runs/<id>` | One run: request fields (`scenario` is `null` when none was given), `status` (`running`, an agent-microbox status, or `killed`), `exit_code`, `error`, and `outputs` (object keys of `patch`, `events`, `summary`, `metadata`). 404 for an unknown id. |
 | `POST /kill` | Marks every running run `killed` and destroys every sandbox of the backend. Answers `{"killed_runs", "destroyed_sandboxes"}`. Making the key proxy refuse calls joins with the key proxy. |
 
-Run ids have agent-microbox's format (`YYYYMMDDTHHMMSSZ-<16 hex>`). Outputs are stored under `runs/<run id>/` (`patch.diff`, `events.jsonl`, `summary.json`) through the `ObjectStore` interface: in memory or on a filesystem now, MinIO later. Object keys that could leave the store (`..`, absolute, empty segments) are refused. Runs are executed on worker threads (2 by default); stopping the service destroys every sandbox.
+Run ids have agent-microbox's format (`YYYYMMDDTHHMMSSZ-<16 hex>`). Outputs are stored under `runs/<run id>/` (`patch.diff`, `events.jsonl`, `summary.json`) through the `ObjectStore` interface: in memory or on a filesystem now, MinIO later. Beside them, `run.json` holds AMP's run metadata, `{"amp_run_metadata": 1, "run_id", "scenario", "agent"}`: the event file and the summary stay exactly agent-microbox's, so the scenario never enters its event schema. In the cluster the store directory is a PersistentVolumeClaim the exporter mounts read-only. Object keys that could leave the store (`..`, absolute, empty segments) are refused. Runs are executed on worker threads (2 by default); stopping the service destroys every sandbox.
 
 ## `amp`
 

@@ -23,6 +23,11 @@ COPY packages ./packages
 RUN uv sync --locked --no-dev --no-editable --package amp-sandbox-service
 
 FROM docker.io/library/python:3.13.18-slim-trixie@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7
+# git: the backends check out workspaces (the container backend bundles the base commit
+# for the Worker). Debian's package from the pinned base's release.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends git \
+    && rm -rf /var/lib/apt/lists/*
 COPY --from=build /opt/amp/venv /opt/amp/venv
 ENV PATH=/opt/amp/venv/bin:$PATH \
     PYTHONDONTWRITEBYTECODE=1 \

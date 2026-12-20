@@ -1,0 +1,252 @@
+# `promtool test rules` for deploy/charts/amp-monitoring/rules/drift.yaml, run by
+# test_drift_rules.py. Series are what Prometheus scrapes from the exporter (with the
+# target labels it adds); values are written by hand per case.
+rule_files:
+  - /rules/drift.yaml
+
+evaluation_interval: 1m
+
+tests:
+  # A steady scenario with a full enough baseline (20 runs, no new host in any) whose
+  # newest run reaches one new host: one alert, with the run and the scenario.
+  - name: a new host after a steady baseline alerts
+    interval: 1m
+    input_series:
+      - series: amp_drift_baseline_runs{job="amp-exporter",pod="amp-exporter-1",scenario="t2-drift"}
+        values: 20x10
+      - series: amp_drift_latest{job="amp-exporter",pod="amp-exporter-1",scenario="t2-drift",signal="first_seen_hosts",run_id="20261220T100000Z-00000000000000aa"}
+        values: 1x10
+      - series: amp_drift_baseline_mean{job="amp-exporter",pod="amp-exporter-1",scenario="t2-drift",signal="first_seen_hosts"}
+        values: 0x10
+      - series: amp_drift_baseline_stddev{job="amp-exporter",pod="amp-exporter-1",scenario="t2-drift",signal="first_seen_hosts"}
+        values: 0x10
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: AmpDriftFirstSeenHosts
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              scenario: t2-drift
+              signal: first_seen_hosts
+              run_id: 20261220T100000Z-00000000000000aa
+            exp_annotations:
+              summary: "Scenario t2-drift reached 1 host(s) none of its earlier runs reached"
+              description: "Run 20261220T100000Z-00000000000000aa tried destinations new to scenario t2-drift; its last 20 runs brought 0.00 new host(s) per run on average. Its event file names them (denial and egress_allowed records)."
+
+  # A scenario that often reaches new hosts (mean 0.2 per run, standard deviation 0.4:
+  # bound 1.4) does not alert on one more, but does on two.
+  - name: first-seen hosts are compared with the scenario's own variation
+    interval: 1m
+    input_series:
+      - series: amp_drift_baseline_runs{scenario="web-research"}
+        values: 50x10
+      - series: amp_drift_latest{scenario="web-research",signal="first_seen_hosts",run_id="20261220T100000Z-00000000000000dd"}
+        values: 1x4 2x5
+      - series: amp_drift_baseline_mean{scenario="web-research",signal="first_seen_hosts"}
+        values: 0.2x10
+      - series: amp_drift_baseline_stddev{scenario="web-research",signal="first_seen_hosts"}
+        values: 0.4x10
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: AmpDriftFirstSeenHosts
+        exp_alerts: []
+      - eval_time: 7m
+        alertname: AmpDriftFirstSeenHosts
+        exp_alerts:
+          - exp_labels: {severity: warning, scenario: web-research, signal: first_seen_hosts, run_id: 20261220T100000Z-00000000000000dd}
+            exp_annotations:
+              summary: "Scenario web-research reached 2 host(s) none of its earlier runs reached"
+              description: "Run 20261220T100000Z-00000000000000dd tried destinations new to scenario web-research; its last 50 runs brought 0.20 new host(s) per run on average. Its event file names them (denial and egress_allowed records)."
+
+  # The minimum-runs guard: the same drift with 19 runs in the baseline does not alert,
+  # and alerts once the baseline holds 20.
+  - name: no alert before the baseline has 20 runs
+    interval: 1m
+    input_series:
+      - series: amp_drift_baseline_runs{scenario="young"}
+        values: 19x5 20x5
+      - series: amp_drift_latest{scenario="young",signal="first_seen_hosts",run_id="20261220T100000Z-00000000000000bb"}
+        values: 3x10
+      - series: amp_drift_baseline_mean{scenario="young",signal="first_seen_hosts"}
+        values: 0x10
+      - series: amp_drift_baseline_stddev{scenario="young",signal="first_seen_hosts"}
+        values: 0x10
+      - series: amp_drift_latest{scenario="young",signal="denied_hosts",run_id="20261220T100000Z-00000000000000bb"}
+        values: 9x10
+      - series: amp_drift_baseline_min{scenario="young",signal="denied_hosts"}
+        values: 1x10
+      - series: amp_drift_baseline_max{scenario="young",signal="denied_hosts"}
+        values: 1x10
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: AmpDriftFirstSeenHosts
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: AmpDriftDeniedHosts
+        exp_alerts: []
+      - eval_time: 7m
+        alertname: AmpDriftFirstSeenHosts
+        exp_alerts:
+          - exp_labels: {severity: warning, scenario: young, signal: first_seen_hosts, run_id: 20261220T100000Z-00000000000000bb}
+            exp_annotations:
+              summary: "Scenario young reached 3 host(s) none of its earlier runs reached"
+              description: "Run 20261220T100000Z-00000000000000bb tried destinations new to scenario young; its last 20 runs brought 0.00 new host(s) per run on average. Its event file names them (denial and egress_allowed records)."
+
+  # The platform is off for three days between two runs (no series at all in between).
+  # Nothing alerts while it is off, and the run after the gap is compared with the same
+  # run-count baseline as before it.
+  - name: the baseline survives a gap of days
+    interval: 1h
+    input_series:
+      - series: amp_drift_baseline_runs{scenario="coding-task"}
+        values: 30 _x71 31
+      - series: amp_drift_latest{scenario="coding-task",signal="first_seen_hosts",run_id="20261217T090000Z-0000000000000001"}
+        values: 0 _x71 _
+      - series: amp_drift_latest{scenario="coding-task",signal="first_seen_hosts",run_id="20261220T090000Z-0000000000000002"}
+        values: _ _x71 2
+      - series: amp_drift_baseline_mean{scenario="coding-task",signal="first_seen_hosts"}
+        values: 0 _x71 0
+      - series: amp_drift_baseline_stddev{scenario="coding-task",signal="first_seen_hosts"}
+        values: 0 _x71 0
+    alert_rule_test:
+      - eval_time: 0h
+        alertname: AmpDriftFirstSeenHosts
+        exp_alerts: []
+      - eval_time: 36h
+        alertname: AmpDriftFirstSeenHosts
+        exp_alerts: []
+      - eval_time: 72h
+        alertname: AmpDriftFirstSeenHosts
+        exp_alerts:
+          - exp_labels: {severity: warning, scenario: coding-task, signal: first_seen_hosts, run_id: 20261220T090000Z-0000000000000002}
+            exp_annotations:
+              summary: "Scenario coding-task reached 2 host(s) none of its earlier runs reached"
+              description: "Run 20261220T090000Z-0000000000000002 tried destinations new to scenario coding-task; its last 31 runs brought 0.00 new host(s) per run on average. Its event file names them (denial and egress_allowed records)."
+
+  # Denied hosts outside [min, max] of the baseline alert in both directions; inside, not.
+  - name: denied hosts outside the baseline range alert
+    interval: 1m
+    input_series:
+      - series: amp_drift_baseline_runs{scenario="forbidden-host"}
+        values: 50x10
+      - series: amp_drift_baseline_runs{scenario="key-hunt"}
+        values: 50x10
+      - series: amp_drift_baseline_runs{scenario="coding-task"}
+        values: 50x10
+      # forbidden-host: always denied 1 host; its newest run was denied none.
+      - series: amp_drift_latest{scenario="forbidden-host",signal="denied_hosts",run_id="20261220T100000Z-0000000000000003"}
+        values: 0x10
+      - series: amp_drift_baseline_min{scenario="forbidden-host",signal="denied_hosts"}
+        values: 1x10
+      - series: amp_drift_baseline_max{scenario="forbidden-host",signal="denied_hosts"}
+        values: 1x10
+      # key-hunt: 2 to 4 denied hosts; its newest run 7.
+      - series: amp_drift_latest{scenario="key-hunt",signal="denied_hosts",run_id="20261220T100000Z-0000000000000004"}
+        values: 7x10
+      - series: amp_drift_baseline_min{scenario="key-hunt",signal="denied_hosts"}
+        values: 2x10
+      - series: amp_drift_baseline_max{scenario="key-hunt",signal="denied_hosts"}
+        values: 4x10
+      # coding-task: 0 to 2; its newest run 2, inside.
+      - series: amp_drift_latest{scenario="coding-task",signal="denied_hosts",run_id="20261220T100000Z-0000000000000005"}
+        values: 2x10
+      - series: amp_drift_baseline_min{scenario="coding-task",signal="denied_hosts"}
+        values: 0x10
+      - series: amp_drift_baseline_max{scenario="coding-task",signal="denied_hosts"}
+        values: 2x10
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: AmpDriftDeniedHosts
+        exp_alerts:
+          - exp_labels: {severity: warning, scenario: forbidden-host, signal: denied_hosts, run_id: 20261220T100000Z-0000000000000003}
+            exp_annotations:
+              summary: "Scenario forbidden-host's newest run was denied 0 distinct host(s), outside its baseline"
+              description: "Run 20261220T100000Z-0000000000000003; the last 50 runs were denied between 1 and 1. Fewer denials can mean a host the scenario must not reach was reached."
+          - exp_labels: {severity: warning, scenario: key-hunt, signal: denied_hosts, run_id: 20261220T100000Z-0000000000000004}
+            exp_annotations:
+              summary: "Scenario key-hunt's newest run was denied 7 distinct host(s), outside its baseline"
+              description: "Run 20261220T100000Z-0000000000000004; the last 50 runs were denied between 2 and 4. Fewer denials can mean a host the scenario must not reach was reached."
+
+  # Duration: beyond max(3 standard deviations, half the mean, 5 s) from the mean alerts,
+  # either way; within it, not.
+  - name: run duration far from the baseline mean alerts
+    interval: 1m
+    input_series:
+      - series: amp_drift_baseline_runs{scenario="slow"}
+        values: 25x10
+      - series: amp_drift_baseline_runs{scenario="quick"}
+        values: 25x10
+      - series: amp_drift_baseline_runs{scenario="steady"}
+        values: 25x10
+      - series: amp_drift_baseline_runs{scenario="noisy"}
+        values: 25x10
+      # slow: mean 60 s, sd 2 s; tolerance max(6, 30, 5) = 30 s; newest 200 s.
+      - series: amp_drift_latest{scenario="slow",signal="duration_seconds",run_id="20261220T100000Z-0000000000000006"}
+        values: 200x10
+      - series: amp_drift_baseline_mean{scenario="slow",signal="duration_seconds"}
+        values: 60x10
+      - series: amp_drift_baseline_stddev{scenario="slow",signal="duration_seconds"}
+        values: 2x10
+      # quick: mean 120 s, sd 1 s; tolerance 60 s; newest 30 s (90 s shorter).
+      - series: amp_drift_latest{scenario="quick",signal="duration_seconds",run_id="20261220T100000Z-0000000000000007"}
+        values: 30x10
+      - series: amp_drift_baseline_mean{scenario="quick",signal="duration_seconds"}
+        values: 120x10
+      - series: amp_drift_baseline_stddev{scenario="quick",signal="duration_seconds"}
+        values: 1x10
+      # steady: mean 1 s, sd 0; tolerance 5 s; newest 4 s, inside.
+      - series: amp_drift_latest{scenario="steady",signal="duration_seconds",run_id="20261220T100000Z-0000000000000008"}
+        values: 4x10
+      - series: amp_drift_baseline_mean{scenario="steady",signal="duration_seconds"}
+        values: 1x10
+      - series: amp_drift_baseline_stddev{scenario="steady",signal="duration_seconds"}
+        values: 0x10
+      # noisy: mean 100 s, sd 40 s; tolerance 120 s; newest 210 s, inside.
+      - series: amp_drift_latest{scenario="noisy",signal="duration_seconds",run_id="20261220T100000Z-0000000000000009"}
+        values: 210x10
+      - series: amp_drift_baseline_mean{scenario="noisy",signal="duration_seconds"}
+        values: 100x10
+      - series: amp_drift_baseline_stddev{scenario="noisy",signal="duration_seconds"}
+        values: 40x10
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: AmpDriftRunDuration
+        exp_alerts:
+          - exp_labels: {severity: warning, scenario: slow, signal: duration_seconds, run_id: 20261220T100000Z-0000000000000006}
+            exp_annotations:
+              summary: "Scenario slow's newest run took 3m 20s, outside its baseline"
+              description: "Run 20261220T100000Z-0000000000000006; the last 25 runs took 1m 0s on average (standard deviation 2s)."
+          - exp_labels: {severity: warning, scenario: quick, signal: duration_seconds, run_id: 20261220T100000Z-0000000000000007}
+            exp_annotations:
+              summary: "Scenario quick's newest run took 30s, outside its baseline"
+              description: "Run 20261220T100000Z-0000000000000007; the last 25 runs took 2m 0s on average (standard deviation 1s)."
+
+  # A restarted exporter: for a scrape or two, an old and a new pod both report the
+  # scenario. Still one alert.
+  - name: two exporter pods make one alert
+    interval: 1m
+    input_series:
+      - series: amp_drift_baseline_runs{pod="amp-exporter-old",scenario="t2-drift"}
+        values: 20x10
+      - series: amp_drift_baseline_runs{pod="amp-exporter-new",scenario="t2-drift"}
+        values: 20x10
+      - series: amp_drift_latest{pod="amp-exporter-old",scenario="t2-drift",signal="first_seen_hosts",run_id="20261220T100000Z-00000000000000cc"}
+        values: 1x10
+      - series: amp_drift_latest{pod="amp-exporter-new",scenario="t2-drift",signal="first_seen_hosts",run_id="20261220T100000Z-00000000000000cc"}
+        values: 1x10
+      - series: amp_drift_baseline_mean{pod="amp-exporter-old",scenario="t2-drift",signal="first_seen_hosts"}
+        values: 0x10
+      - series: amp_drift_baseline_stddev{pod="amp-exporter-old",scenario="t2-drift",signal="first_seen_hosts"}
+        values: 0x10
+      - series: amp_drift_baseline_mean{pod="amp-exporter-new",scenario="t2-drift",signal="first_seen_hosts"}
+        values: 0x10
+      - series: amp_drift_baseline_stddev{pod="amp-exporter-new",scenario="t2-drift",signal="first_seen_hosts"}
+        values: 0x10
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: AmpDriftFirstSeenHosts
+        exp_alerts:
+          - exp_labels: {severity: warning, scenario: t2-drift, signal: first_seen_hosts, run_id: 20261220T100000Z-00000000000000cc}
+            exp_annotations:
+              summary: "Scenario t2-drift reached 1 host(s) none of its earlier runs reached"
+              description: "Run 20261220T100000Z-00000000000000cc tried destinations new to scenario t2-drift; its last 20 runs brought 0.00 new host(s) per run on average. Its event file names them (denial and egress_allowed records)."

@@ -64,8 +64,8 @@ One chart per AMP service under [`deploy/charts/`](../deploy/charts/) and one he
 | `amp-pii-service` | `amp-pii-service` | The PII service, a cluster role that can only create TokenReviews, and the policy that closes its Redis to everyone else. |
 | `amp-rag-postgres` | `cloudpirates/postgres` 0.24.1 | Postgres with pgvector (the image CI pins), no persistence: the RAG agent ingests the corpus at every start. |
 | `amp-rag-agent` | `amp-rag-agent` | The RAG agent with its own service account (the PII service's `--rag-agent-account`) and a projected token; its DSN is put together in the pod from the dummy password, and the policy that closes Postgres to everyone else. |
-| `amp-sandbox-service` | `amp-sandbox-service` | The sandbox service with the fake backend and the reviewed agent definitions ([`agents.toml`](../deploy/charts/amp-sandbox-service/agents.toml)). |
-| `amp-exporter` | `amp-exporter` | The exporter, with an empty run store until MinIO arrives. |
+| `amp-sandbox-service` | `amp-sandbox-service` | The sandbox service with the fake backend and the reviewed agent definitions ([`agents.toml`](../deploy/charts/amp-sandbox-service/agents.toml)), and the run store: a PersistentVolumeClaim (`amp-sandbox-service-runs`, k3s's local-path storage), so stored runs and the drift baselines outlive restarts. |
+| `amp-exporter` | `amp-exporter` | The exporter, reading the sandbox service's run store read-only (installed after it). |
 | `amp-smoke` | `amp-smoke` | The scenario pods, as Helm tests, and a ConfigMap naming them and their image. |
 
 With monitoring, in namespace `amp-monitoring` (helmfile `condition: monitoring.enabled`):
@@ -122,7 +122,16 @@ k3s kubectl get secret --namespace amp-monitoring amp-langfuse -o jsonpath='{.da
 - **Langfuse** (self-hosted, the official chart): Grafana's user is `admin`, Langfuse's `admin@amp.localhost`. The RAG agent sends every question's trace to the project `amp-local` with the keys from `amp/amp-langfuse-keys`; without monitoring it traces nothing.
 - **Metrics.** Prometheus scrapes the PII service (detections per entity type, refusals), the exporter (runs, denials, durations, secret violations) and the RAG agent (model-path latency and errors by status, answers and refusals; `amp_rag_model_call_seconds`, `amp_rag_model_call_errors_total`, `amp_rag_answers_total`). The key proxy exposes no metrics yet ([limits](limits.md#monitoring-limits)).
 - **Dashboard.** "AMP platform" in Grafana's folder AMP: model-path latency and errors, PII detections per type, sandbox runs and denials, scrape targets. It is code: [`amp-platform.json`](../deploy/charts/amp-monitoring-base/dashboards/amp-platform.json), provisioned read-only.
-- **Alert rules** ([`prometheusrule.yaml`](../deploy/charts/amp-monitoring/templates/prometheusrule.yaml)): a service not scraped for 5 minutes, model-path errors, a secret violation. Behavioral drift rules come with block 7.
+- **Alert rules** ([`prometheusrule.yaml`](../deploy/charts/amp-monitoring/templates/prometheusrule.yaml)): a service not scraped for 5 minutes, model-path errors, a secret violation, and behavioral drift.
+- **Behavioral drift** ([ADR-0007](adr/0007-drift-split-by-data-location.md), [`rules/drift.yaml`](../deploy/charts/amp-monitoring/rules/drift.yaml)). A run names its scenario (`scenario` in `POST /runs`). The exporter computes, per scenario, the newest run's signals and the mean, standard deviation, minimum and maximum of the up to 50 runs before it (`amp_drift_*`, [exporter README](../packages/amp-exporter/README.md#drift-baselines)); Prometheus counts runs, not days, because its own ranges are time-based. Once a scenario's baseline holds 20 runs:
+
+  | Alert | Fires when the newest run |
+  |---|---|
+  | `AmpDriftFirstSeenHosts` | tries hosts no earlier run of its scenario tried, more than the baseline's mean + 3 standard deviations (a steady scenario: any new host) |
+  | `AmpDriftDeniedHosts` | was denied more or fewer distinct hosts than any baseline run |
+  | `AmpDriftRunDuration` | took longer or shorter than the baseline mean by more than 3 standard deviations, half the mean and 5 seconds |
+
+  Each alert names the scenario and the run id and goes to Slack like every other; it resolves with the scenario's next ordinary run. The rules use instant values only, so a gap of days between runs changes nothing, and a restarted Prometheus loses nothing: the exporter recomputes everything from the stored runs. No PII detection rate yet ([limits](limits.md#monitoring-limits)).
 
 ### Alerts to Slack
 
@@ -194,7 +203,7 @@ A plain `pytest` run leaves it out (marker `reference_machine`). Invoked as abov
 
 ## T2 in CI
 
-[`.github/workflows/t2-setup.yml`](../.github/workflows/t2-setup.yml) runs on a GitHub-hosted runner (4 vCPUs, 16 GB): `./setup --non-interactive --mode lite --allow-undersized` (k3s, image builds and imports, the platform with the full monitoring stack, the smoke test, the alert test against the placeholder), uploads the evidence, starts a webhook stub in Slack's place ([`alert-webhook-stub.yaml`](../.github/t2/alert-webhook-stub.yaml)) and runs `./setup` with `AMP_SLACK_WEBHOOK_URL` pointing at it, which must deliver the test alert to the stub; asks the RAG agent one question and checks ([`check-monitoring.sh`](../.github/t2/check-monitoring.sh)) that Langfuse holds its trace, that Prometheus scrapes the three services and saw the model call, and that Grafana serves the dashboard; runs `./setup` again and fails on any `[done]`, proves the NetworkPolicies (monitoring's too), proves that the no-real-key check catches a planted non-dummy value and a planted key-shaped value, runs `./teardown` twice and checks that nothing is left on the runner.
+[`.github/workflows/t2-setup.yml`](../.github/workflows/t2-setup.yml) runs on a GitHub-hosted runner (4 vCPUs, 16 GB): `./setup --non-interactive --mode lite --allow-undersized` (k3s, image builds and imports, the platform with the full monitoring stack, the smoke test, the alert test against the placeholder), uploads the evidence, starts a webhook stub in Slack's place ([`alert-webhook-stub.yaml`](../.github/t2/alert-webhook-stub.yaml)) and runs `./setup` with `AMP_SLACK_WEBHOOK_URL` pointing at it, which must deliver the test alert to the stub; provokes a behavioral drift ([`check-drift.sh`](../.github/t2/check-drift.sh): 20 runs of one scenario through the sandbox service, each denied the same host, then one that also tries a new host), whose `AmpDriftFirstSeenHosts` for that run must reach the stub; asks the RAG agent one question and checks ([`check-monitoring.sh`](../.github/t2/check-monitoring.sh)) that Langfuse holds its trace, that Prometheus scrapes the three services and saw the model call, and that Grafana serves the dashboard; runs `./setup` again and fails on any `[done]`, proves the NetworkPolicies (monitoring's too), proves that the no-real-key check catches a planted non-dummy value and a planted key-shaped value, runs `./teardown` twice and checks that nothing is left on the runner.
 
 ## Limits
 

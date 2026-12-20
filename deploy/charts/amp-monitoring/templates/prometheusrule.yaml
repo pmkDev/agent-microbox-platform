@@ -1,5 +1,5 @@
-# AMP's alert rules so far. Behavioral drift (per-scenario baselines over the last 50
-# runs, ADR-0007) joins with the exporter's run history in block 7.
+# AMP's alert rules. Behavioral drift (per-scenario baselines over the last 50 runs,
+# ADR-0007) is the second object, amp-drift, below.
 apiVersion: monitoring.coreos.com/v1
 kind: PrometheusRule
 metadata:
@@ -30,3 +30,14 @@ spec:
           annotations:
             summary: "A run sent a secret placeholder to a host it is not bound to"
             description: "The runtime blocked it; the exporter counted it in the stored run history."
+---
+# Behavioral drift: rules/drift.yaml, a plain Prometheus rule file embedded unchanged (not
+# rendered by Helm, so its alert templates need no escaping), the same file
+# `promtool test rules` checks in T1 (packages/amp-exporter/tests/test_drift_rules.py).
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: amp-drift
+  labels: {{- include "amp-monitoring.labels" . | nindent 4 }}
+spec:
+{{ .Files.Get "rules/drift.yaml" | indent 2 }}

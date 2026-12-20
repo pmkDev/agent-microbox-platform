@@ -1,18 +1,22 @@
 """The sandbox service's HTTP API (ASGI, cluster-internal only).
 
 - ``POST /runs`` with exactly ``agent`` (the name of a deployed agent definition),
-  ``workspace_repository``, ``base_commit`` and ``task`` starts a run and answers
-  202 with its run id. Any other field, and an agent given as anything but a name,
-  is refused with 422: a caller can never supply or extend an agent definition.
+  ``workspace_repository``, ``base_commit`` and ``task``, and optionally ``scenario``,
+  starts a run and answers 202 with its run id. Any other field, and an agent given as
+  anything but a name, is refused with 422: a caller can never supply or extend an agent
+  definition.
 - ``GET /runs`` lists runs, ``GET /runs/<id>`` shows one.
 - ``POST /kill`` ends every running run and destroys every sandbox of the backend.
 
 Each run goes through the SandboxBackend (start, exec, collect, destroy) on a
 worker thread; its patch, event file and run summary go to the object store under
-``runs/<run id>/``.
+``runs/<run id>/``, next to AMP's run metadata (``run.json``: the scenario the run
+belongs to, which drift baselines are kept per). The event file and the run summary
+stay exactly agent-microbox's; the metadata is AMP's own.
 """
 
 import json
+import re
 import secrets
 import threading
 from collections.abc import AsyncGenerator, Callable, Mapping
@@ -45,6 +49,11 @@ from amp_sandbox_service.storage import ObjectStore
 RUNNING = "running"
 KILLED = "killed"
 _REQUEST_FIELDS = ("agent", "workspace_repository", "base_commit", "task")
+_OPTIONAL_FIELDS = ("scenario",)
+#: A scenario names a drift baseline and becomes a metric label: a short lower-case name.
+_SCENARIO = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
+#: The version of the run metadata object (``run.json``) this service writes.
+RUN_METADATA_VERSION = 1
 _MAX_FIELD_BYTES = 64 * 1024
 _MAX_BODY_BYTES = 4 * _MAX_FIELD_BYTES
 
@@ -60,14 +69,22 @@ def new_run_id() -> str:
     return f"{datetime.now(UTC):%Y%m%dT%H%M%SZ}-{secrets.token_hex(8)}"
 
 
+@dataclass(frozen=True)
+class Submission:
+    """A parsed ``POST /runs``: what the backend runs, and what AMP records about it."""
+
+    request: RunRequest
+    scenario: str | None
+
+
 def parse_run_request(
     body: object, agents: Mapping[str, AgentDefinition], run_id: str
-) -> RunRequest:
-    """Turn a ``POST /runs`` body into a RunRequest, using only deployed agent definitions."""
+) -> Submission:
+    """Turn a ``POST /runs`` body into a submission, using only deployed agent definitions."""
     if not isinstance(body, dict):
         raise RequestRefusedError(422, "the body must be a JSON object")
     fields = cast(dict[str, object], body)
-    unknown = sorted(set(fields) - set(_REQUEST_FIELDS))
+    unknown = sorted(set(fields) - set(_REQUEST_FIELDS) - set(_OPTIONAL_FIELDS))
     if unknown:
         raise RequestRefusedError(
             422,
@@ -83,11 +100,19 @@ def parse_run_request(
             hint = " (the name of a deployed agent definition)" if name == "agent" else ""
             raise RequestRefusedError(422, f"{name} must be a non-empty string{hint}")
         values[name] = value
+    scenario = fields.get("scenario")
+    if scenario is not None and (
+        not isinstance(scenario, str) or not _SCENARIO.fullmatch(scenario)
+    ):
+        raise RequestRefusedError(
+            422,
+            "scenario must be 1-63 characters of a-z, 0-9 and '-', not starting or ending in '-'",
+        )
     agent = agents.get(values["agent"])
     if agent is None:
         raise RequestRefusedError(422, f"unknown agent definition {values['agent']!r}")
     try:
-        return RunRequest(
+        request = RunRequest(
             run_id=run_id,
             agent=agent,
             workspace_repository=values["workspace_repository"],
@@ -96,16 +121,18 @@ def parse_run_request(
         )
     except ValueError as invalid:
         raise RequestRefusedError(422, str(invalid)) from invalid
+    return Submission(request, scenario)
 
 
 @dataclass
 class _Run:
     request: RunRequest
+    scenario: str | None
     status: str = RUNNING
     error: str | None = None
     exit_code: int | None = None
     outputs: dict[str, str | None] = field(
-        default_factory=lambda: {"patch": None, "events": None, "summary": None}
+        default_factory=lambda: {"patch": None, "events": None, "summary": None, "metadata": None}
     )
     kill_requested: bool = False
 
@@ -116,6 +143,7 @@ class _Run:
             "workspace_repository": self.request.workspace_repository,
             "base_commit": self.request.base_commit,
             "task": self.request.task,
+            "scenario": self.scenario,
             "status": self.status,
             "exit_code": self.exit_code,
             "error": self.error,
@@ -133,10 +161,10 @@ class _Runs:
         self._lock = threading.Lock()
         self._executor = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="amp-run")
 
-    def submit(self, request: RunRequest) -> _Run:
-        run = _Run(request=request)
+    def submit(self, submission: Submission) -> _Run:
+        run = _Run(request=submission.request, scenario=submission.scenario)
         with self._lock:
-            self._runs[request.run_id] = run
+            self._runs[run.request.run_id] = run
         self._executor.submit(self._execute, run)
         return run
 
@@ -204,6 +232,14 @@ class _Runs:
         summary = json.dumps(outputs.summary.to_json()).encode()
         self._store.put(f"{prefix}/summary.json", summary)
         keys["summary"] = f"{prefix}/summary.json"
+        metadata = {
+            "amp_run_metadata": RUN_METADATA_VERSION,
+            "run_id": run.request.run_id,
+            "scenario": run.scenario,
+            "agent": run.request.agent.name,
+        }
+        self._store.put(f"{prefix}/run.json", json.dumps(metadata).encode())
+        keys["metadata"] = f"{prefix}/run.json"
         with self._lock:
             run.outputs = keys
 
@@ -237,10 +273,10 @@ def create_app(
         except (json.JSONDecodeError, UnicodeDecodeError):
             return _error(400, "the body must be JSON")
         try:
-            run_request = parse_run_request(body, agents, run_id())
+            submission = parse_run_request(body, agents, run_id())
         except RequestRefusedError as refused:
             return _error(refused.status_code, str(refused))
-        run = runs.submit(run_request)
+        run = runs.submit(submission)
         return JSONResponse({"run_id": run.request.run_id, "status": RUNNING}, status_code=202)
 
     async def list_runs(_: Request) -> JSONResponse:

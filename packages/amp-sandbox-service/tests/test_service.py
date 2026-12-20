@@ -111,6 +111,54 @@ def test_a_run_is_executed_and_its_outputs_are_stored(
     assert json.loads(stored(store, run, "summary"))["status"] == "success"
 
 
+def test_a_runs_scenario_is_stored_as_run_metadata_beside_its_outputs(
+    client: TestClient, store: InMemoryObjectStore, workspace: tuple[str, str]
+) -> None:
+    body = {**run_body(workspace), "scenario": "forbidden-host"}
+
+    run = wait_for(client, client.post("/runs", json=body).json()["run_id"])
+
+    assert run["scenario"] == "forbidden-host"
+    assert json.loads(stored(store, run, "metadata")) == {
+        "amp_run_metadata": 1,
+        "run_id": run["run_id"],
+        "scenario": "forbidden-host",
+        "agent": "claude-code",
+    }
+    # The run summary stays exactly agent-microbox's: the scenario is AMP's, not the box's.
+    assert "scenario" not in json.loads(stored(store, run, "summary"))
+
+
+def test_a_run_without_a_scenario_has_none_in_its_metadata(
+    client: TestClient, store: InMemoryObjectStore, workspace: tuple[str, str]
+) -> None:
+    run = wait_for(client, client.post("/runs", json=run_body(workspace)).json()["run_id"])
+
+    assert run["scenario"] is None
+    assert json.loads(stored(store, run, "metadata"))["scenario"] is None
+
+
+@pytest.mark.parametrize(
+    "scenario",
+    [
+        pytest.param("", id="empty"),
+        pytest.param("Forbidden Host", id="spaces-and-capitals"),
+        pytest.param("-leading-hyphen", id="leading-hyphen"),
+        pytest.param("x" * 64, id="too-long"),
+        pytest.param('a"}', id="quote"),
+        pytest.param(7, id="not-a-string"),
+    ],
+)
+def test_a_scenario_that_is_not_a_short_name_is_refused(
+    client: TestClient, workspace: tuple[str, str], scenario: object
+) -> None:
+    response = client.post("/runs", json={**run_body(workspace), "scenario": scenario})
+
+    assert response.status_code == 422
+    assert "scenario" in response.json()["error"]
+    assert client.get("/runs").json() == []
+
+
 def test_the_run_uses_the_deployed_agent_definition(
     client: TestClient, store: InMemoryObjectStore, workspace: tuple[str, str]
 ) -> None:

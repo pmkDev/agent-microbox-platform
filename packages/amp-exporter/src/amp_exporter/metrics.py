@@ -5,8 +5,11 @@ and serves the result on each scrape. The metrics are recomputed from the whole 
 time, so reading a run twice never counts it twice, and counters only grow because stored
 runs are only added.
 
-A run whose event file or summary is rejected by the parser contributes nothing but one
-``amp_exporter_parse_errors_total`` sample: its other records are not guessed at.
+A run whose event file, summary or run metadata is rejected by the parser contributes
+nothing but one ``amp_exporter_parse_errors_total`` sample: its other records are not
+guessed at.
+
+Runs with a scenario (AMP's run metadata) also feed the drift baselines (:mod:`drift`).
 """
 
 from collections import Counter
@@ -21,12 +24,14 @@ from prometheus_client.core import (
 )
 from prometheus_client.registry import Collector
 
+from amp_exporter.drift import DEFAULT_BASELINE_RUNS, SIGNALS, ScenarioHistory
 from amp_exporter.events import (
     ACCEPTED_SCHEMA_VERSIONS,
     EventFile,
     RejectedFileError,
     RejectReason,
     parse_event_file,
+    parse_run_metadata,
     parse_run_summary,
 )
 from amp_exporter.labels import OTHER, BoundedLabel, sanitize_destination, sanitize_secret
@@ -56,21 +61,31 @@ class LabelLimits:
 
     destinations: int = 200
     secrets: int = 20
+    scenarios: int = 50
 
 
 @dataclass(frozen=True)
 class _Run:
+    run_id: str
     events: EventFile | None
     status: str | None
     duration_ms: int | None
+    scenario: str | None
 
 
 class RunHistoryCollector(Collector):
     """A Prometheus collector over a :class:`RunStore`."""
 
-    def __init__(self, store: RunStore, limits: LabelLimits | None = None) -> None:
+    def __init__(
+        self,
+        store: RunStore,
+        limits: LabelLimits | None = None,
+        *,
+        baseline_runs: int = DEFAULT_BASELINE_RUNS,
+    ) -> None:
         self._store = store
         self._limits = limits or LabelLimits()
+        self._baseline_runs = baseline_runs
         self._snapshot: list[Metric] = []
         self._refresh_errors = 0
 
@@ -81,7 +96,7 @@ class RunHistoryCollector(Collector):
         except OSError:
             self._refresh_errors += 1
             return
-        history = _History(self._limits)
+        history = _History(self._limits, self._baseline_runs)
         for run_id in run_ids:
             try:
                 history.add(self._load(run_id))
@@ -100,9 +115,11 @@ class RunHistoryCollector(Collector):
     def _load(self, run_id: str) -> _Run:
         events_data = _read(self._store.read_events, run_id)
         summary_data = _read(self._store.read_summary, run_id)
+        metadata_data = _read(self._store.read_metadata, run_id)
         events = parse_event_file(events_data) if events_data is not None else None
         summary = parse_run_summary(summary_data) if summary_data is not None else None
-        for parsed in (events, summary):
+        metadata = parse_run_metadata(metadata_data) if metadata_data is not None else None
+        for parsed in (events, summary, metadata):
             if parsed is not None and parsed.run_id != run_id:
                 raise RejectedFileError(RejectReason.RUN_ID_MISMATCH, "stored under another id")
         finished = events.finished if events is not None else None
@@ -116,7 +133,8 @@ class RunHistoryCollector(Collector):
             )
         status = finished.status if finished else summary.status if summary else None
         duration = finished.duration_ms if finished else None
-        return _Run(events, status, duration)
+        scenario = metadata.scenario if metadata is not None else None
+        return _Run(run_id, events, status, duration, scenario)
 
 
 def _read(read: Callable[[str], bytes | None], run_id: str) -> bytes | None:
@@ -131,10 +149,13 @@ def _read(read: Callable[[str], bytes | None], run_id: str) -> bytes | None:
 class _History:
     """Aggregates over the accepted runs, in the order they are added."""
 
-    def __init__(self, limits: LabelLimits) -> None:
+    def __init__(self, limits: LabelLimits, baseline_runs: int) -> None:
         self.rejected: Counter[RejectReason] = Counter()
         self._destinations = BoundedLabel(limits.destinations)
         self._secrets = BoundedLabel(limits.secrets)
+        self._scenarios = BoundedLabel(limits.scenarios)
+        self._baseline_runs = baseline_runs
+        self._drift: dict[str, ScenarioHistory] = {}
         self._denials: Counter[tuple[str, str]] = Counter()
         self._violations: Counter[tuple[str, str]] = Counter()
         self._statuses: Counter[str] = Counter()
@@ -159,7 +180,18 @@ class _History:
         hosts += events.egress_allowed
         hosts += [v.destination for v in events.secret_violations]
         # Counted before folding into "(other)", so it stays exact past the label limit.
-        self._seen_hosts.update(sanitize_destination(host) for host in hosts)
+        reached = {sanitize_destination(host) for host in hosts}
+        self._seen_hosts.update(reached)
+        if run.scenario is not None and events.finished is not None:
+            # Scenarios past the label limit share no baseline: "(other)" mixes them.
+            scenario = self._scenarios.admit(run.scenario)
+            if scenario != OTHER:
+                self._drift.setdefault(scenario, ScenarioHistory(self._baseline_runs)).add(
+                    run.run_id,
+                    denied=(sanitize_destination(d.destination) for d in events.denials),
+                    reached=reached,
+                    seconds=events.finished.duration_ms / 1000,
+                )
 
     def _destination(self, raw: str) -> str:
         return self._destinations.admit(sanitize_destination(raw))
@@ -218,6 +250,7 @@ class _History:
         )
         folded.add_metric(["destination"], self._destinations.folded)
         folded.add_metric(["secret"], self._secrets.folded)
+        folded.add_metric(["scenario"], self._scenarios.folded)
 
         accepted = GaugeMetricFamily(
             "amp_exporter_accepted_schema_version",
@@ -227,7 +260,58 @@ class _History:
         for version in sorted(ACCEPTED_SCHEMA_VERSIONS):
             accepted.add_metric([str(version)], 1)
 
-        return [denials, violations, first_seen, runs, duration, errors, folded, accepted]
+        return [
+            denials,
+            violations,
+            first_seen,
+            runs,
+            duration,
+            errors,
+            folded,
+            accepted,
+            *self._drift_families(),
+        ]
+
+    def _drift_families(self) -> list[Metric]:
+        baseline_runs = GaugeMetricFamily(
+            "amp_drift_baseline_runs",
+            f"Runs in the scenario's drift baseline: the up to {self._baseline_runs} runs "
+            "before its newest.",
+            labels=["scenario"],
+        )
+        latest = GaugeMetricFamily(
+            "amp_drift_latest",
+            "The scenario's newest run's drift signal.",
+            labels=["scenario", "signal", "run_id"],
+        )
+        stats = {
+            name: GaugeMetricFamily(
+                f"amp_drift_baseline_{name}",
+                f"{text} of the drift signal over the scenario's baseline runs.",
+                labels=["scenario", "signal"],
+            )
+            for name, text in (
+                ("mean", "Mean"),
+                ("stddev", "Population standard deviation"),
+                ("min", "Minimum"),
+                ("max", "Maximum"),
+            )
+        }
+        for scenario, history in self._drift.items():
+            newest = history.latest
+            if newest is None:
+                continue
+            baseline_runs.add_metric([scenario], history.baseline_runs)
+            for signal in SIGNALS:
+                latest.add_metric([scenario, signal, newest.run_id], newest.values[signal])
+                baseline = history.baseline(signal)
+                if baseline is None:
+                    continue
+                stats["mean"].add_metric([scenario, signal], baseline.mean)
+                stats["stddev"].add_metric([scenario, signal], baseline.stddev)
+                stats["min"].add_metric([scenario, signal], baseline.min)
+                stats["max"].add_metric([scenario, signal], baseline.max)
+        return [baseline_runs, latest, *stats.values()]
 
 
 def _le(bound: float) -> str:

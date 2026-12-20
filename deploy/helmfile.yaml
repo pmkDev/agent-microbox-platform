@@ -100,10 +100,11 @@ releases:
     values:
       - values/images.yaml.gotmpl
 
+  # Reads the sandbox service's run store (its PersistentVolumeClaim), read-only.
   - name: amp-exporter
     namespace: amp
     chart: ./charts/amp-exporter
-    needs: [amp/amp-base]
+    needs: [amp/amp-base, amp/amp-sandbox-service]
     values:
       - values/images.yaml.gotmpl
       - values/monitoring.yaml.gotmpl
