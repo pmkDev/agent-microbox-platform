@@ -1,0 +1,21 @@
+image:
+  # AMP's own image, built from this repository and imported into k3s by ./setup.
+  # Built from main, it is also published signed as ghcr.io/pmkdev/amp-mock-model (docs/setup.md,
+  # Published images); ./setup does not pull it.
+  repository: localhost/amp/mock-model
+  tag: ""
+  # When set, the image is referenced by digest instead of tag.
+  digest: ""
+  pullPolicy: Never
+
+port: 8080
+
+# Who may call the mock: the key proxy, its only client (NetworkPolicy peers).
+callers:
+  - podSelector:
+      matchLabels:
+        app.kubernetes.io/name: amp-key-proxy
+
+resources:
+  requests: {cpu: 50m, memory: 64Mi}
+  limits: {memory: 256Mi}

@@ -1,3 +1,20 @@
 # Decision records
 
-One file per decision, `NNNN-short-title.md`, with status, date, context, decision and consequences.
+One file per decision, `NNNN-short-title.md`, with status, date, context, decision and consequences. Each links the spec section it comes from. Decisions that touch the box build on [agent-microbox's ADRs](https://github.com/pmkDev/agent-microbox/tree/main/docs/adr), which AMP never overrides.
+
+| ADR | Decision |
+|---|---|
+| [0001](0001-separate-repository-pinned-microbox.md) | Separate repository, agent-microbox as a pinned release |
+| [0002](0002-model-path-forwarder-pii-service-key-proxy.md) | The model path: forwarder, PII service, key proxy |
+| [0003](0003-two-sandbox-backends.md) | Two sandbox backends; lite mode isolates less |
+| [0004](0004-kvm-pod-non-agent-uid.md) | A pod with /dev/kvm, microbox under a non-agent UID |
+| [0005](0005-rust-for-credential-path-components.md) | Rust for credential-path components |
+| [0006](0006-no-real-credential-on-developer-machine.md) | No real credential on the developer machine |
+| [0007](0007-drift-split-by-data-location.md) | Drift split by data location, with a run-count baseline |
+| [0008](0008-invented-corpus-as-public-default.md) | The invented corpus as the public default |
+| [0009](0009-typescript-for-the-container-backend-worker.md) | TypeScript for the container backend's Worker |
+| [0010](0010-live-demo-deploy-credential.md) | The live demo's deploy credential: a scoped, expiring Cloudflare token in a protected environment |
+| [0011](0011-kvm-device-plugin-runtime-default-profiles.md) | /dev/kvm through a device plugin; run pods under restricted Pod Security and the runtime's default profiles |
+| [0012](0012-microvm-run-pods-fetch-their-image.md) | microVM run pods reach public HTTPS for microbox's image fetch and signature check |
+| [0013](0013-ci-evidence-federates-in-its-own-environment.md) | The CI evidence run federates in its own environment, with its own rule |
+| [0014](0014-lite-mode-worker-calls-the-pii-service.md) | In local lite mode the Worker calls the PII service as a forwarder |

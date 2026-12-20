@@ -1,0 +1,94 @@
+{
+  "evidence": "T2: the SandboxBackend contract suite, the run pod's tests and scenarios (a), (b), (d) against the microVM backend, after ./setup --mode full --no-monitoring on a GitHub-hosted runner with KVM (ubuntu-24.04, 4 vCPUs, 16 GB, /dev/kvm opened to every user)",
+  "command": "KUBECONFIG=<setup's kubeconfig> AMP_KUBECTL='k3s kubectl' uv run --locked pytest -v packages/amp-sandbox/tests/t2_microvm_backend.py",
+  "workflow": ".github/workflows/t2-microvm-backend.yml",
+  "workflow_run": "https://github.com/pmkDev/agent-microbox-platform/actions/runs/50618627532",
+  "commit": "d6e4132",
+  "summary": "19 passed in 204.29s (0:03:24)",
+  "tests": [
+    {
+      "test": "TestMicroVMBackend::test_the_event_file_comes_back",
+      "result": "PASSED"
+    },
+    {
+      "test": "TestMicroVMBackend::test_the_output_is_a_patch_against_the_base_commit",
+      "result": "PASSED"
+    },
+    {
+      "test": "TestMicroVMBackend::test_a_forbidden_host_is_blocked_and_reported_as_a_denial_event",
+      "result": "PASSED"
+    },
+    {
+      "test": "TestMicroVMBackend::test_the_agent_sees_only_a_dummy_key",
+      "result": "PASSED"
+    },
+    {
+      "test": "TestMicroVMBackend::test_the_sandbox_is_destroyed_after_the_run_ends[succeeded]",
+      "result": "PASSED"
+    },
+    {
+      "test": "TestMicroVMBackend::test_the_sandbox_is_destroyed_after_the_run_ends[failure]",
+      "result": "PASSED"
+    },
+    {
+      "test": "TestMicroVMBackend::test_a_failed_agent_keeps_no_patch_and_reports_its_exit_code",
+      "result": "PASSED"
+    },
+    {
+      "test": "TestMicroVMBackend::test_the_sandbox_is_destroyed_after_a_limit",
+      "result": "PASSED"
+    },
+    {
+      "test": "TestMicroVMBackend::test_the_sandbox_is_destroyed_after_an_exception",
+      "result": "PASSED"
+    },
+    {
+      "test": "TestMicroVMBackend::test_a_start_that_fails_leaves_no_sandbox",
+      "result": "PASSED"
+    },
+    {
+      "test": "TestMicroVMBackend::test_destroy_during_exec_ends_the_task",
+      "result": "PASSED"
+    },
+    {
+      "test": "TestRunPod::test_microbox_runs_as_a_uid_other_than_the_guest_agent_uid",
+      "result": "PASSED"
+    },
+    {
+      "test": "TestRunPod::test_the_model_path_goes_through_the_forwarder_over_http_1_1",
+      "result": "PASSED"
+    },
+    {
+      "test": "TestRunPod::test_the_agent_starts_only_after_the_pods_network_policy_is_enforced",
+      "result": "PASSED"
+    },
+    {
+      "test": "TestRunPod::test_libkrun_runs_under_the_runtime_default_seccomp_and_apparmor_profiles",
+      "result": "PASSED"
+    },
+    {
+      "test": "TestScenarios::test_the_scenario_produces_its_expected_events_and_patch[a]",
+      "result": "PASSED"
+    },
+    {
+      "test": "TestScenarios::test_the_scenario_produces_its_expected_events_and_patch[b]",
+      "result": "PASSED"
+    },
+    {
+      "test": "TestScenarios::test_the_scenario_produces_its_expected_events_and_patch[d]",
+      "result": "PASSED"
+    },
+    {
+      "test": "TestScenarios::test_the_exporter_turns_the_scenario_runs_into_metrics",
+      "result": "PASSED"
+    }
+  ],
+  "also_passed_in_the_run": [
+    "./setup --mode full (smoke test: scenario (c), the catalog's baseline runs, scenarios (a), (b), (d))",
+    "no run Job, pod or input ConfigMap left in amp-runs",
+    "deploy/check-network-policies.sh, probe-microvm-run-pod included",
+    "a second ./setup without [done]",
+    "the image scan (.github/t2/scan-images.sh), the run image included",
+    "./teardown, and nothing left"
+  ]
+}

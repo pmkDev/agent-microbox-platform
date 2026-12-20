@@ -1,0 +1,20 @@
+# Agent definitions (GLOSSARY): the reviewed source of every agent's image, profiles and
+# secret source. The sandbox service reads them only from this file, mounted from the
+# ConfigMap the chart renders, never from a request.
+
+# profiles are agent-microbox profiles of the pinned release: amp-forwarder opens only the
+# host service on the pod's loopback, the forwarder (its configuration.md).
+[agents.claude-code]
+image = "microbox-claude"
+profiles = ["amp-forwarder"]
+secret_source = "key-proxy"
+
+# The scenarios' scripted agents (amp run forbidden-host | key-hunt | coding-task): shell
+# scripts as the task, no model credential of their own. In lite mode the Worker runs them
+# in its sandbox image (workers/sandbox, AGENT_IMAGES) and holds the credential; in full
+# mode microbox runs them in microbox-base (the amp-sandbox-service chart's
+# microvm.agentImages) with the amp-forwarder profile, and the key proxy holds it.
+[agents.scripted]
+image = "scripted"
+profiles = ["amp-forwarder"]
+secret_source = "key-proxy"

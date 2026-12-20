@@ -23,7 +23,53 @@ AMP (Agent Microbox Platform) is a self-hosted AI platform on k3s. It runs a RAG
 
 ## Commands
 
-None yet. The spec defines the setup (`./setup`, `./teardown`) and the test commands.
+Python is a uv workspace: shared libraries and services are members under `packages/` (`packages/amp-common` holds shared helpers). Rust is a Cargo workspace under `crates/` (`crates/amp-secret` holds the secret type for the credential path, `crates/amp-hop` what the key proxy and the forwarder share). Each service has a `Dockerfile` next to it; `deploy/` holds the Helm charts, `deploy/helmfile.yaml` and what `./setup` and `./teardown` share ([docs/setup.md](docs/setup.md)).
+
+```sh
+# Python
+uv sync --locked --all-packages               # install the workspace and dev tools
+uv run --locked ruff check                    # lint
+uv run --locked ruff format --check           # format check (ruff format to fix)
+uv run --locked pyright                       # types (strict)
+uv run --locked pytest                        # T1 tests
+uv run --locked amp eval pii                  # PII eval against its committed baseline
+uv run --locked amp eval rag                  # RAG eval against its committed baseline
+uv run --locked amp evidence list             # every building block's evidence (docs/evidence/README.md)
+uv run --locked amp evidence render <block>   # re-render it (VHS, Playwright in pinned images)
+uv run --locked amp evidence index            # rewrite docs/evidence/README.md from the catalog
+
+# Rust
+cargo fmt --all --check                       # format check (cargo fmt to fix)
+cargo clippy --locked --all-targets -- -D warnings   # lint
+cargo test --locked                           # T1 tests
+
+# Scripts
+git ls-files -z -- '*.sh' setup teardown | xargs -0 --no-run-if-empty shellcheck
+
+# Platform (T2: needs Docker, sudo and systemd, or a running k3s)
+./setup --non-interactive --mode lite         # k3s, images, one helmfile apply, smoke test
+./teardown --non-interactive                  # removes everything setup created
+
+# Supply chain
+cargo deny --locked check                     # advisories, licenses, sources (deny.toml)
+uv export --locked --all-packages --all-groups --no-emit-workspace \
+  --format requirements.txt --output-file /tmp/amp-requirements.txt
+uv run --locked pip-audit --strict --disable-pip --require-hashes \
+  --requirement /tmp/amp-requirements.txt     # known vulnerabilities in uv.lock
+```
+
+CI (`.github/workflows/ci.yml`) runs all of these except the platform lines on every push and pull request; `.github/workflows/t2-setup.yml` runs `./setup` and `./teardown` on a GitHub-hosted runner and scans every image `./setup` builds with Grype (`.github/t2/scan-images.sh`): a HIGH or CRITICAL vulnerability with a fix fails it, unless `.github/image-scan-ignore.json` ignores it with a reason. `.github/workflows/images.yml` builds every AMP image and runs the same scan on every push and pull request; on a push to `main` only, it publishes the scanned images to GHCR (`ghcr.io/pmkdev/amp-<name>`, by digest), signed keyless with cosign, with SBOM and provenance attestations ([docs/setup.md](docs/setup.md#published-images)). A new Dockerfile joins its matrix. `.github/workflows/evidence.yml` re-renders the evidence that needs no platform (evals, scenario recordings, the live demo's page) when it or its sources change; `t2-setup` renders the platform's (setup recording, monitoring, trace, PII and drift shots). A change to a block's behaviour updates its evidence in the same PR: re-render it and copy the changed files from the workflow's artefact.
+
+## Pins
+
+Everything is pinned: `Cargo.lock`, `uv.lock`, the Rust toolchain (`rust-toolchain.toml`, which the Dockerfiles' Rust image must match), exact dev-tool versions, image digests, chart versions, and GitHub Actions by full commit SHA with the version as a comment. Renovate (`renovate.json`) proposes updates after a minimum release age of 3 days; its vulnerability alerts wait for none. A plain-text pin (k3s, microbox, `msb`, spaCy models, Ollama model tag, CI tool versions) sits on the line below a comment that tells Renovate where to look:
+
+```sh
+# renovate: datasource=github-releases depName=k3s-io/k3s
+K3S_VERSION="v1.34.2+k3s1"
+```
+
+Add ` versioning=<scheme>` to the comment when the version is not semver-like. Renovate reads these pins in `setup`, `teardown`, `*.sh`, `*.yml`/`*.yaml`, `Dockerfile*`, `*.env` and `rust-toolchain.toml` (the tools `./setup` installs are in `deploy/pins.env`, each with its SHA-256, which a bump must update by hand). When you add or raise a pin, pick a release at least 3 days old. The one exception is a pin that fixes a known vulnerability: it may be younger, its commit and PR say so and name the advisories (CVE, GHSA or DSA IDs), and a dated comment next to the pin says why it is younger. Such a pin is reviewed like any other; on the credential path it never automerges.
 
 ## Agent skills
 

@@ -1,0 +1,4 @@
+# Pages the tapes show, written by amp evidence render.
+view/
+# Clips stay artefacts of the workflows that render them.
+*.webm

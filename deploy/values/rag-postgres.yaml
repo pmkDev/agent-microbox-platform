@@ -1,0 +1,30 @@
+# Postgres with pgvector for the RAG agent's posting vectors (cloudpirates/postgres, with
+# the pgvector image CI pins in ci.yml). No persistence: the agent ingests the corpus at
+# every start, so the table always holds the corpus it serves. The password is a dummy
+# from the Secret ./setup creates; the only way in is the NetworkPolicy in the
+# amp-rag-agent chart, which admits the RAG agent alone.
+image:
+  repository: pgvector/pgvector
+  tag: "1.0.0-pg17@sha256:5b07d56d9dff59b4dcfa6bb385f1870c9c4a2f30389bab4444e8d361e0739061"
+  imagePullPolicy: IfNotPresent
+auth:
+  database: amp
+  existingSecret: amp-rag-postgres
+  secretKeys:
+    adminPasswordKey: password
+persistence:
+  enabled: false
+# The restricted Pod Security Standard also wants the runtime's seccomp profile.
+containerSecurityContext:
+  allowPrivilegeEscalation: false
+  runAsNonRoot: true
+  runAsUser: 999
+  runAsGroup: 999
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop: ["ALL"]
+  seccompProfile:
+    type: RuntimeDefault
+resources:
+  requests: {cpu: 50m, memory: 128Mi}
+  limits: {memory: 512Mi}

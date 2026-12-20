@@ -1,0 +1,504 @@
+"""The sandbox service at its HTTP interface, with the fake backend (seam 2, T1)."""
+
+import dataclasses
+import json
+import subprocess
+import time
+from collections.abc import Iterator
+from pathlib import Path
+from typing import cast
+
+import pytest
+from amp_exporter.metrics import RunHistoryCollector
+from amp_exporter.store import SandboxServiceRunStore
+from amp_sandbox.backend import PiiCounts, RunOutputs, SandboxId
+from amp_sandbox.fake import FakeBackend
+from amp_sandbox_service.agents import ConfigError
+from amp_sandbox_service.app import create_app
+from amp_sandbox_service.server import main as server_main
+from amp_sandbox_service.storage import FilesystemObjectStore, InMemoryObjectStore
+from prometheus_client import CollectorRegistry, generate_latest
+from prometheus_client.parser import text_string_to_metric_families
+from starlette.testclient import TestClient
+
+AGENTS_TOML = """
+[agents.claude-code]
+image = "microbox-claude"
+profiles = ["amp-host-service"]
+secret_source = "key-proxy"
+"""
+
+
+def git(cwd: Path, *args: str) -> str:
+    done = subprocess.run(  # noqa: S603
+        ["git", "-c", "core.hooksPath=/dev/null", *args],  # noqa: S607
+        cwd=cwd,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return done.stdout.strip()
+
+
+@pytest.fixture
+def workspace(tmp_path: Path) -> tuple[str, str]:
+    repo = tmp_path / "workspace"
+    repo.mkdir()
+    git(repo, "init", "--quiet", "--initial-branch=main")
+    (repo / "README.md").write_text("hello\n")
+    git(repo, "add", "README.md")
+    git(repo, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "base")
+    return repo.as_uri(), git(repo, "rev-parse", "HEAD")
+
+
+@pytest.fixture
+def agents_file(tmp_path: Path) -> Path:
+    path = tmp_path / "agents.toml"
+    path.write_text(AGENTS_TOML)
+    return path
+
+
+@pytest.fixture
+def backend() -> FakeBackend:
+    return FakeBackend(model_credential="dummy-planted-credential-0000", wall_clock_limit_s=30)
+
+
+@pytest.fixture
+def store() -> InMemoryObjectStore:
+    return InMemoryObjectStore()
+
+
+@pytest.fixture
+def client(
+    agents_file: Path, backend: FakeBackend, store: InMemoryObjectStore
+) -> Iterator[TestClient]:
+    with TestClient(create_app(agents_file=agents_file, backend=backend, store=store)) as client:
+        yield client
+
+
+def run_body(workspace: tuple[str, str], task: str = "true") -> dict[str, object]:
+    repository, base_commit = workspace
+    return {
+        "agent": "claude-code",
+        "workspace_repository": repository,
+        "base_commit": base_commit,
+        "task": task,
+    }
+
+
+def wait_for(client: TestClient, run_id: str, timeout: float = 30) -> dict[str, object]:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        run = client.get(f"/runs/{run_id}").json()
+        if run["status"] != "running":
+            return run
+        time.sleep(0.05)
+    raise AssertionError(f"run {run_id} still running after {timeout}s")
+
+
+def stored(store: InMemoryObjectStore, run: dict[str, object], output: str) -> bytes:
+    """The output ``output`` of ``run``, read from the object store by its reported key."""
+    keys = cast(dict[str, str], run["outputs"])
+    return store.get(keys[output])
+
+
+def test_a_run_is_executed_and_its_outputs_are_stored(
+    client: TestClient, store: InMemoryObjectStore, workspace: tuple[str, str]
+) -> None:
+    response = client.post("/runs", json=run_body(workspace, "echo changed > README.md"))
+
+    assert response.status_code == 202
+    run_id = response.json()["run_id"]
+    run = wait_for(client, run_id)
+    assert run["status"] == "succeeded"
+    assert run["exit_code"] == 0
+    assert b"+changed" in stored(store, run, "patch")
+    events = [json.loads(line) for line in stored(store, run, "events").splitlines()]
+    assert events[-1]["type"] == "run_finished"
+    assert json.loads(stored(store, run, "summary"))["status"] == "succeeded"
+
+
+def test_a_runs_scenario_is_stored_as_run_metadata_beside_its_outputs(
+    client: TestClient, store: InMemoryObjectStore, workspace: tuple[str, str]
+) -> None:
+    body = {**run_body(workspace), "scenario": "forbidden-host"}
+
+    run = wait_for(client, client.post("/runs", json=body).json()["run_id"])
+
+    assert run["scenario"] == "forbidden-host"
+    assert json.loads(stored(store, run, "metadata")) == {
+        "amp_run_metadata": 1,
+        "run_id": run["run_id"],
+        "scenario": "forbidden-host",
+        "agent": "claude-code",
+    }
+    # The run summary stays exactly agent-microbox's: the scenario is AMP's, not the box's.
+    assert "scenario" not in json.loads(stored(store, run, "summary"))
+
+
+@pytest.mark.parametrize(
+    "scenario", ["forbidden-host", "key-hunt", "pii-round-trip", "coding-task"]
+)
+def test_every_catalog_scenario_is_accepted(
+    client: TestClient, workspace: tuple[str, str], scenario: str
+) -> None:
+    response = client.post("/runs", json={**run_body(workspace), "scenario": scenario})
+
+    assert response.status_code == 202
+    assert wait_for(client, response.json()["run_id"])["scenario"] == scenario
+
+
+def test_a_run_without_a_scenario_has_none_in_its_metadata(
+    client: TestClient, store: InMemoryObjectStore, workspace: tuple[str, str]
+) -> None:
+    run = wait_for(client, client.post("/runs", json=run_body(workspace)).json()["run_id"])
+
+    assert run["scenario"] is None
+    assert json.loads(stored(store, run, "metadata"))["scenario"] is None
+
+
+@pytest.mark.parametrize(
+    "scenario",
+    [
+        pytest.param("", id="empty"),
+        pytest.param("Forbidden Host", id="spaces-and-capitals"),
+        pytest.param("-leading-hyphen", id="leading-hyphen"),
+        pytest.param("x" * 64, id="too-long"),
+        pytest.param('a"}', id="quote"),
+        pytest.param(7, id="not-a-string"),
+        pytest.param("t2-drift", id="not-in-the-catalog"),
+        pytest.param("forbidden_host", id="catalog-name-misspelled"),
+    ],
+)
+def test_a_scenario_that_is_not_in_the_catalog_is_refused(
+    client: TestClient, workspace: tuple[str, str], scenario: object
+) -> None:
+    response = client.post("/runs", json={**run_body(workspace), "scenario": scenario})
+
+    assert response.status_code == 422
+    assert "forbidden-host, key-hunt, pii-round-trip, coding-task" in response.json()["error"]
+    assert client.get("/runs").json() == []
+
+
+def test_a_runs_outputs_are_served(
+    client: TestClient, store: InMemoryObjectStore, workspace: tuple[str, str]
+) -> None:
+    run_id = client.post("/runs", json=run_body(workspace, "echo changed > README.md")).json()[
+        "run_id"
+    ]
+    run = wait_for(client, run_id)
+
+    for output in ("patch", "events", "summary"):
+        response = client.get(f"/runs/{run_id}/outputs/{output}")
+        assert response.status_code == 200
+        assert response.content == stored(store, run, output)
+    assert client.get(f"/runs/{run_id}/outputs/secrets").status_code == 404
+    assert client.get("/runs/no-such-run/outputs/events").status_code == 404
+
+
+def test_an_output_a_run_did_not_keep_is_not_found(
+    client: TestClient, workspace: tuple[str, str]
+) -> None:
+    run_id = client.post("/runs", json=run_body(workspace, "exit 3")).json()["run_id"]
+    wait_for(client, run_id)
+
+    assert client.get(f"/runs/{run_id}/outputs/patch").status_code == 404
+    assert client.get(f"/runs/{run_id}/outputs/events").status_code == 200
+
+
+def test_the_run_uses_the_deployed_agent_definition(
+    client: TestClient, store: InMemoryObjectStore, workspace: tuple[str, str]
+) -> None:
+    run_id = client.post("/runs", json=run_body(workspace)).json()["run_id"]
+
+    run = wait_for(client, run_id)
+    started = json.loads(stored(store, run, "events").splitlines()[0])
+    assert started["type"] == "run_started"
+    assert started["image"] == "microbox-claude"
+    assert started["policy"]["profiles"] == ["amp-host-service"]
+
+
+@pytest.mark.parametrize(
+    "smuggled",
+    [
+        pytest.param({"image": "attacker/image"}, id="image"),
+        pytest.param({"profiles": ["llm-anthropic"]}, id="profiles"),
+        pytest.param({"secret_source": "env:REAL_KEY"}, id="secret-source"),
+        pytest.param(
+            {"agent_definition": {"image": "attacker/image", "profiles": []}},
+            id="agent-definition",
+        ),
+        pytest.param(
+            {
+                "agent": {
+                    "name": "claude-code",
+                    "image": "attacker/image",
+                    "profiles": ["llm-anthropic"],
+                    "secret_source": "env:REAL_KEY",
+                }
+            },
+            id="inline-agent",
+        ),
+        pytest.param({"priority": "high"}, id="unknown-field"),
+    ],
+)
+def test_a_request_that_supplies_an_agent_definition_or_unknown_field_is_refused(
+    client: TestClient,
+    backend: FakeBackend,
+    workspace: tuple[str, str],
+    smuggled: dict[str, object],
+) -> None:
+    response = client.post("/runs", json={**run_body(workspace), **smuggled})
+
+    assert response.status_code == 422
+    assert client.get("/runs").json() == []
+    assert backend.live() == frozenset()
+
+
+@pytest.mark.parametrize(
+    ("change", "reason"),
+    [
+        pytest.param({"agent": "not-deployed"}, "unknown agent", id="unknown-agent"),
+        pytest.param({"base_commit": "main"}, "base_commit", id="ref-not-commit"),
+        pytest.param({"workspace_repository": "--upload-pack=x"}, "workspace", id="option"),
+        pytest.param({"task": 7}, "task", id="task-not-string"),
+    ],
+)
+def test_an_invalid_request_is_refused(
+    client: TestClient, workspace: tuple[str, str], change: dict[str, object], reason: str
+) -> None:
+    response = client.post("/runs", json={**run_body(workspace), **change})
+
+    assert response.status_code == 422
+    assert reason in response.json()["error"]
+    assert client.get("/runs").json() == []
+
+
+def test_a_request_missing_a_field_is_refused(
+    client: TestClient, workspace: tuple[str, str]
+) -> None:
+    body = run_body(workspace)
+    del body["task"]
+
+    assert client.post("/runs", json=body).status_code == 422
+
+
+def test_a_body_that_is_not_json_is_refused(client: TestClient) -> None:
+    response = client.post("/runs", content=b"agent=claude-code")
+
+    assert response.status_code == 400
+
+
+@pytest.mark.parametrize(
+    "config",
+    [
+        pytest.param(AGENTS_TOML + 'extra = "x"\n', id="unknown-key"),
+        pytest.param(
+            '[agents.a]\nimage = "i"\nprofiles = "offline"\nsecret_source = "s"\n', id="type"
+        ),
+        pytest.param('[agents.a]\nimage = "i"\nprofiles = []\n', id="missing-key"),
+        pytest.param("[agents\n", id="not-toml"),
+    ],
+)
+def test_a_bad_agent_definition_file_stops_startup(
+    tmp_path: Path, backend: FakeBackend, config: str
+) -> None:
+    path = tmp_path / "agents.toml"
+    path.write_text(config)
+
+    with pytest.raises(ConfigError):
+        create_app(agents_file=path, backend=backend, store=InMemoryObjectStore())
+
+
+def test_an_unknown_run_is_not_found(client: TestClient) -> None:
+    assert client.get("/runs/20261219T000000Z-0000000000000000").status_code == 404
+
+
+def test_runs_are_listed(client: TestClient, workspace: tuple[str, str]) -> None:
+    first = client.post("/runs", json=run_body(workspace)).json()["run_id"]
+    second = client.post("/runs", json=run_body(workspace, "exit 1")).json()["run_id"]
+    wait_for(client, first)
+    wait_for(client, second)
+
+    runs = client.get("/runs").json()
+
+    assert {(run["run_id"], run["status"]) for run in runs} == {
+        (first, "succeeded"),
+        (second, "agent_failed"),
+    }
+
+
+def test_a_run_whose_sandbox_cannot_start_ends_as_internal_error(
+    client: TestClient, backend: FakeBackend, workspace: tuple[str, str]
+) -> None:
+    body = {**run_body(workspace), "base_commit": "0" * 40}
+
+    run = wait_for(client, client.post("/runs", json=body).json()["run_id"])
+
+    assert run["status"] == "internal_error"
+    assert run["exit_code"] == 1
+    assert run["error"]
+    assert backend.live() == frozenset()
+
+
+def test_kill_destroys_every_sandbox_and_ends_running_runs(
+    client: TestClient, backend: FakeBackend, workspace: tuple[str, str]
+) -> None:
+    run_id = client.post("/runs", json=run_body(workspace, "sleep 60")).json()["run_id"]
+    deadline = time.monotonic() + 10
+    while not backend.live() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert backend.live(), "the run never started a sandbox"
+
+    response = client.post("/kill")
+
+    assert response.status_code == 200
+    assert response.json()["killed_runs"] == [run_id]
+    run = wait_for(client, run_id, timeout=10)
+    assert run["status"] == "killed"
+    assert backend.live() == frozenset()
+
+
+def test_after_kill_no_run_starts_until_the_kill_is_released(
+    client: TestClient, backend: FakeBackend, workspace: tuple[str, str]
+) -> None:
+    assert client.post("/kill").status_code == 200
+
+    refused = client.post("/runs", json=run_body(workspace))
+
+    assert refused.status_code == 503
+    assert "amp kill --release" in refused.json()["error"]
+    assert client.get("/runs").json() == []
+    assert backend.live() == frozenset()
+
+    released = client.post("/kill/release")
+
+    assert released.status_code == 200
+    assert released.json() == {"released": True}
+    accepted = client.post("/runs", json=run_body(workspace))
+    assert accepted.status_code == 202
+    assert wait_for(client, accepted.json()["run_id"])["status"] == "succeeded"
+
+
+def test_a_kill_is_idempotent_and_a_release_without_a_kill_is_harmless(
+    client: TestClient, workspace: tuple[str, str]
+) -> None:
+    assert client.post("/kill/release").json() == {"released": True}
+    assert client.post("/runs", json=run_body(workspace)).status_code == 202
+
+    for _ in range(2):
+        assert client.post("/kill").status_code == 200
+    assert client.post("/runs", json=run_body(workspace)).status_code == 503
+
+
+def exported_runs_by_status(store_dir: Path) -> dict[str, float]:
+    """``amp_microbox_runs_total`` as the exporter reads ``store_dir`` in the cluster."""
+    collector = RunHistoryCollector(SandboxServiceRunStore(store_dir))
+    collector.refresh()
+    registry = CollectorRegistry()
+    registry.register(collector)
+    return {
+        sample.labels["status"]: sample.value
+        for family in text_string_to_metric_families(generate_latest(registry).decode())
+        for sample in family.samples
+        if sample.name == "amp_microbox_runs_total" and sample.value
+    }
+
+
+def test_the_exporter_counts_stored_runs_under_agent_microbox_statuses(
+    tmp_path: Path, agents_file: Path, backend: FakeBackend, workspace: tuple[str, str]
+) -> None:
+    # The exporter knows agent-microbox's v1 run statuses by name; a status it does not
+    # know would land under "(other)".
+    store_dir = tmp_path / "store"
+    app = create_app(
+        agents_file=agents_file, backend=backend, store=FilesystemObjectStore(store_dir)
+    )
+    with TestClient(app) as client:
+        for task in ("true", "exit 3"):
+            wait_for(client, client.post("/runs", json=run_body(workspace, task)).json()["run_id"])
+
+    assert exported_runs_by_status(store_dir) == {"succeeded": 1, "agent_failed": 1}
+
+
+class PiiCountingBackend(FakeBackend):
+    """The fake backend, with the PII counts a backend on the PII service's path reports."""
+
+    def __init__(self, pii: PiiCounts | None) -> None:
+        super().__init__(model_credential="dummy-planted-credential-0000", wall_clock_limit_s=30)
+        self.pii = pii
+
+    def collect(self, sandbox: SandboxId) -> RunOutputs:
+        return dataclasses.replace(super().collect(sandbox), pii=self.pii)
+
+
+def test_a_runs_pii_counts_are_stored_in_its_metadata_and_become_its_detection_rate(
+    tmp_path: Path, agents_file: Path, workspace: tuple[str, str]
+) -> None:
+    store_dir = tmp_path / "store"
+    backend = PiiCountingBackend(PiiCounts(model_requests=2, detections=10))
+    store = FilesystemObjectStore(store_dir)
+    body = {**run_body(workspace), "scenario": "pii-round-trip"}
+    # Fixed ids: the exporter orders runs by id, and two made in one second sort at random.
+    ids = iter(f"20261220T100000Z-{n:016x}" for n in range(1, 3))
+    app = create_app(
+        agents_file=agents_file, backend=backend, store=store, run_id=lambda: next(ids)
+    )
+    with TestClient(app) as client:
+        first = wait_for(client, client.post("/runs", json=body).json()["run_id"])
+        backend.pii = None
+        second = wait_for(client, client.post("/runs", json=body).json()["run_id"])
+
+    metadata = json.loads(store.get(cast(dict[str, str], first["outputs"])["metadata"]))
+    # Counts only: the run's metadata names no value and no entity type.
+    assert metadata["pii"] == {"model_requests": 2, "detections": 10}
+    assert "pii" not in json.loads(store.get(cast(dict[str, str], second["outputs"])["metadata"]))
+    collector = RunHistoryCollector(SandboxServiceRunStore(store_dir))
+    collector.refresh()
+    registry = CollectorRegistry()
+    registry.register(collector)
+    baseline = {
+        sample.labels["signal"]: sample.value
+        for family in text_string_to_metric_families(generate_latest(registry).decode())
+        for sample in family.samples
+        if sample.name == "amp_drift_baseline_mean"
+    }
+    assert baseline["pii_detection_rate"] == 5.0
+
+
+MICROVM_CONFIG = """
+namespace = "amp-runs"
+runner_image = "localhost/amp/microvm-runner:src-test"
+forwarder_image = "localhost/amp/forwarder:src-test"
+runner_uid = RUNNER_UID
+policy_canary = "10.0.0.4:6443"
+
+[images.scripted]
+microbox_image = "microbox-base"
+agent_uid = 1000
+"""
+
+
+def test_the_service_does_not_start_when_microbox_would_run_as_the_agent_uid(
+    tmp_path: Path, agents_file: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The deployment fails: the sandbox service's pod never serves, helmfile's wait fails."""
+    config = tmp_path / "microvm.toml"
+    config.write_text(MICROVM_CONFIG.replace("RUNNER_UID", "1000"))
+
+    with pytest.raises(SystemExit) as stopped:
+        server_main(
+            [
+                "--agents",
+                str(agents_file),
+                "--store-dir",
+                str(tmp_path / "runs"),
+                "--backend",
+                "microvm",
+                "--microvm-config",
+                str(config),
+            ]
+        )
+
+    assert stopped.value.code == 2
+    assert "guest agent UID" in capsys.readouterr().err

@@ -1,0 +1,91 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "description": "Renovate for AMP (spec, Supply chain). Every update waits 3 days, except a fix for a known vulnerability (AGENTS.md, Pins); only dev tooling automerges, and only with green CI; the credential path, the microbox and msb pins and vulnerability fixes never automerge.",
+  "extends": ["config:recommended", "helpers:pinGitHubActionDigests"],
+  "labels": ["dependencies"],
+  "minimumReleaseAge": "3 days",
+  "internalChecksFilter": "strict",
+  "automerge": false,
+  "vulnerabilityAlerts": {
+    "description": "A fix for a known vulnerability waits for no minimum release age (AGENTS.md, Pins), and is always reviewed: never automerged, on the credential path or anywhere else.",
+    "minimumReleaseAge": null,
+    "automerge": false
+  },
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "Plain-text pins (k3s, microbox, msb, spaCy models, Ollama model tag, CI tool versions). The line above a pin is `# renovate: datasource=<datasource> depName=<name>`, optionally followed by ` versioning=<versioning>`; the pin is `NAME=value`, `NAME: value` or `ARG NAME=value`, value optionally in double quotes.",
+      "managerFilePatterns": [
+        "/(^|/)setup$/",
+        "/(^|/)teardown$/",
+        "/\\.sh$/",
+        "/\\.ya?ml$/",
+        "/(^|/)Dockerfile[^/]*$/",
+        "/(^|/)[^/]*\\.env$/",
+        "/(^|/)rust-toolchain\\.toml$/"
+      ],
+      "matchStrings": [
+        "#\\s*renovate:\\s*datasource=(?<datasource>\\S+)\\s+depName=(?<depName>\\S+)(?:\\s+versioning=(?<versioning>\\S+))?\\s*\\n[^\\n]*?[:=]\\s*\"?(?<currentValue>[^\"\\s]+)\"?"
+      ],
+      "versioningTemplate": "{{#if versioning}}{{{versioning}}}{{else}}semver-coerced{{/if}}"
+    },
+    {
+      "customType": "regex",
+      "description": "The images amp evidence renders with (packages/amp-cli/src/amp_cli/evidence.py): VHS and Playwright, each a tag and a digest on two string lines.",
+      "managerFilePatterns": ["/(^|/)packages/amp-cli/src/amp_cli/evidence\\.py$/"],
+      "matchStrings": [
+        "\"(?<depName>(?:ghcr\\.io/charmbracelet/vhs|mcr\\.microsoft\\.com/playwright)):(?<currentValue>[^\"@]+)\"\\s*\\n\\s*\"@(?<currentDigest>sha256:[0-9a-f]{64})\""
+      ],
+      "datasourceTemplate": "docker"
+    }
+  ],
+  "packageRules": [
+    {
+      "description": "AMP's own images are built from this repository by ./setup (localhost/amp/<name>), never pulled: nothing to update.",
+      "matchPackageNames": ["localhost/amp/**"],
+      "enabled": false
+    },
+    {
+      "description": "Pin container images by digest.",
+      "matchDatasources": ["docker"],
+      "pinDigests": true
+    },
+    {
+      "description": "Dev tooling (linters, type checker, test libraries) automerges once CI is green. Installers and security gates (uv, pip-audit, cargo-deny) are not dev tooling here and need review.",
+      "matchPackageNames": ["ruff", "pyright", "pytest", "/^pytest-/"],
+      "matchUpdateTypes": ["minor", "patch", "pin", "digest"],
+      "automerge": true
+    },
+    {
+      "description": "The Rust toolchain moves as one: rust-toolchain.toml and the Dockerfiles' rust image (CI checks that they agree).",
+      "matchPackageNames": ["rust-lang/rust", "docker.io/library/rust"],
+      "groupName": "Rust toolchain",
+      "automerge": false
+    },
+    {
+      "description": "Credential path: never automerge Rust dependencies, nor anything in the key proxy or forwarder crates.",
+      "matchManagers": ["cargo"],
+      "automerge": false
+    },
+    {
+      "description": "Credential path: never automerge anything in the key proxy or forwarder crates.",
+      "matchFileNames": ["crates/key-proxy*/**", "crates/forwarder*/**"],
+      "automerge": false
+    },
+    {
+      "description": "The microbox and msb pins never automerge. msb must equal the runtime version the pinned microbox release requires (agent-microbox INV-03), so raise both together.",
+      "matchPackageNames": ["pmkDev/agent-microbox", "superradcompany/microsandbox"],
+      "automerge": false
+    },
+    {
+      "description": "Playwright moves as one: the npm package in docs/evidence/playwright and its image in amp_cli/evidence.py are the same version (a T1 test checks it).",
+      "matchPackageNames": ["playwright", "playwright-core", "mcr.microsoft.com/playwright"],
+      "groupName": "Playwright"
+    },
+    {
+      "description": "VHS moves as one: ci-evidence.yml and amp_cli/evidence.py pin the same image (a T1 test checks it).",
+      "matchPackageNames": ["ghcr.io/charmbracelet/vhs"],
+      "groupName": "VHS"
+    }
+  ]
+}

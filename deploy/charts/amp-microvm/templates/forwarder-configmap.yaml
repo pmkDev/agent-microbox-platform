@@ -1,0 +1,22 @@
+# The forwarder's configuration (crates/forwarder/README.md), mounted into every microVM
+# run pod. Its TLS certificate for host.microsandbox.internal (Secret amp-forwarder-tls)
+# and the CA microbox verifies it with (ConfigMap amp-forwarder-ca) are made by ./setup,
+# so no key passes through Helm.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: amp-forwarder
+  labels: {{- include "amp-microvm.labels" . | nindent 4 }}
+data:
+  config.toml: |
+    listen = {{ .Values.forwarder.listen | quote }}
+
+    [tls]
+    certificate = "/etc/forwarder/tls/tls.crt"
+    key = "/etc/forwarder/tls/tls.key"
+
+    [pii_service]
+    url = {{ .Values.forwarder.piiService.url | quote }}
+
+    [token]
+    file = "/var/run/secrets/amp/forwarder/token"

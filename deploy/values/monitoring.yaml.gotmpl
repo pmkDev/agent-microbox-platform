@@ -1,0 +1,14 @@
+# What AMP's services get when monitoring is deployed (state value monitoring.enabled;
+# ./setup --no-monitoring turns it off): Prometheus may scrape their metrics port, and
+# the RAG agent sends its traces to Langfuse. Charts ignore the keys they do not have.
+{{- if .Values.monitoring.enabled }}
+metricsScrapers:
+  - namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: amp-monitoring
+    podSelector:
+      matchLabels:
+        app.kubernetes.io/name: prometheus
+langfuse:
+  enabled: true
+{{- end }}

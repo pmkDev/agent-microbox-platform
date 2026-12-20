@@ -1,0 +1,119 @@
+//! AMP's forwarder: next to microbox in a run's pod
+//! ([ADR-0002](../../../docs/adr/0002-model-path-forwarder-pii-service-key-proxy.md)).
+//!
+//! `forwarder --config <file> --run-id <id>` listens on loopback for the Messages API over
+//! TLS, as the box reaches it through agent-microbox's host-service entry. It drops every
+//! credential the agent sends, adds `X-Run-Id` and the pod's projected service-account
+//! token, forwards to the PII service, and streams the answer back unchanged. See the
+//! crate's README for configuration, log lines and exit codes.
+
+mod config;
+mod forward;
+mod tls;
+
+use std::ffi::OsString;
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::sync::Arc;
+use std::time::Duration;
+
+use amp_hop::credential::{CredentialFile, CredentialHeader};
+use amp_hop::log;
+use amp_hop::serve::{self, EXIT_INVALID, EXIT_START_FAILED, fail};
+use hyper::header::HeaderValue;
+use tokio_rustls::TlsAcceptor;
+
+use crate::config::Config;
+use crate::forward::Forwarder;
+
+/// How long a TLS handshake may take before the connection is dropped.
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+
+const USAGE: &str = "usage: forwarder --config <file> --run-id <id>";
+
+fn main() -> ExitCode {
+    let loaded = parse_args(std::env::args_os().skip(1)).and_then(|(path, id)| {
+        let config = Config::load(&path).map_err(|e| e.to_string())?;
+        let run_id = config::run_id(&id).map_err(|e| e.to_string())?;
+        let run_id = HeaderValue::from_str(&run_id).map_err(|e| e.to_string())?;
+        Ok((config, run_id))
+    });
+    let (config, run_id) = match loaded {
+        Ok(loaded) => loaded,
+        Err(reason) => return fail(EXIT_INVALID, "invalid_config", &reason),
+    };
+    let token = match CredentialFile::open(config.token_file.clone(), CredentialHeader::Bearer) {
+        Ok(token) => token,
+        Err(error) => return fail(EXIT_INVALID, "invalid_token", error.reason()),
+    };
+    let acceptor = match tls::acceptor(&config.tls) {
+        Ok(acceptor) => acceptor,
+        Err(error) => return fail(EXIT_INVALID, "invalid_tls", error.reason()),
+    };
+    let runtime = match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(error) => return fail(EXIT_START_FAILED, "start_failed", &error.to_string()),
+    };
+    runtime.block_on(run(config, run_id, token, acceptor))
+}
+
+fn parse_args(mut args: impl Iterator<Item = OsString>) -> Result<(PathBuf, String), String> {
+    let mut config = None;
+    let mut run_id = None;
+    while let Some(flag) = args.next() {
+        let slot = if flag == "--config" {
+            &mut config
+        } else if flag == "--run-id" {
+            &mut run_id
+        } else {
+            return Err(USAGE.into());
+        };
+        match (slot.is_none(), args.next()) {
+            (true, Some(value)) => *slot = Some(value),
+            _ => return Err(USAGE.into()),
+        }
+    }
+    match (config, run_id.map(OsString::into_string)) {
+        (Some(config), Some(Ok(run_id))) => Ok((PathBuf::from(config), run_id)),
+        _ => Err(USAGE.into()),
+    }
+}
+
+async fn run(
+    config: Config,
+    run_id: HeaderValue,
+    token: CredentialFile,
+    acceptor: TlsAcceptor,
+) -> ExitCode {
+    let client = match amp_hop::messages::client() {
+        Ok(client) => client,
+        Err(error) => return fail(EXIT_START_FAILED, "start_failed", &error.to_string()),
+    };
+    let forwarder = Arc::new(Forwarder::new(config.pii_service, run_id, token, client));
+    let fields = [("run_id", forwarder.run_id().into())];
+    serve::serve(config.listen, fields, move |stream| {
+        let forwarder = Arc::clone(&forwarder);
+        let acceptor = acceptor.clone();
+        async move {
+            let handshake = tokio::time::timeout(HANDSHAKE_TIMEOUT, acceptor.accept(stream));
+            let Ok(Ok(stream)) = handshake.await else {
+                // Not TLS, a client that does not trust the certificate, or too slow: only
+                // this connection ends.
+                log::event("tls_handshake_failed", []);
+                return;
+            };
+            // What the runtime negotiated: `http/1.1`, or null when it offered no ALPN.
+            let alpn = stream
+                .get_ref()
+                .1
+                .alpn_protocol()
+                .map(|protocol| String::from_utf8_lossy(protocol).into_owned());
+            log::event("tls_established", [("alpn", alpn.into())]);
+            serve::http1(stream, forwarder).await;
+        }
+    })
+    .await
+}

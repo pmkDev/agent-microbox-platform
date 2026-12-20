@@ -1,0 +1,229 @@
+"""Full mode's microVM backend in the rendered charts (T1).
+
+The run pods are not in any chart: the sandbox service creates one Job per run
+(:func:`amp_sandbox.microvm.job_manifest`) from the configuration the amp-sandbox-service
+chart renders. So these tests read that configuration back with the backend's own loader,
+build a run pod from it, and evaluate the rendered NetworkPolicies for that pod.
+"""
+
+import subprocess
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any, cast
+
+import pytest
+from amp_charts import Address, Pod, Policies, Renderer, helm_binary, state_values, workload_pods
+from amp_charts.render import DEPLOY
+from amp_sandbox.backend import AgentDefinition, RunRequest
+from amp_sandbox.microvm import MicroVMConfig, job_manifest, new_sandbox_id
+
+API = Address("10.0.0.4")
+API_PORT = 6443
+OUTSIDE = Address("1.1.1.1")
+NODE = Address("10.1.0.7")
+FULL_MODE = {
+    "images": {"tag": "src-test"},
+    "kubeApiServer": {"endpoints": [{"address": API.ip, "port": API_PORT}]},
+    "sandbox": {"backend": "microvm"},
+    "microvm": {"enabled": True, "kvmGroup": 993},
+}
+Manifest = dict[str, Any]
+
+
+@pytest.fixture(scope="session")
+def helm() -> Path:
+    """The pinned helm (``AMP_HELM``, setup's, or downloaded and checked); never skipped."""
+    return helm_binary()
+
+
+@pytest.fixture(scope="session")
+def manifests(helm: Path) -> list[Manifest]:
+    return Renderer(helm, state_values(FULL_MODE)).platform()
+
+
+def find(manifests: list[Manifest], kind: str, name: str) -> Manifest:
+    [found] = [m for m in manifests if m["kind"] == kind and m["metadata"]["name"] == name]
+    return found
+
+
+@pytest.fixture(scope="session")
+def config(manifests: list[Manifest]) -> MicroVMConfig:
+    configmap = find(manifests, "ConfigMap", "amp-sandbox-service-microvm")
+    return MicroVMConfig.from_toml(configmap["data"]["microvm.toml"])
+
+
+def run_pod(config: MicroVMConfig) -> Pod:
+    request = RunRequest(
+        run_id="20261220T120000Z-0123456789abcdef",
+        agent=AgentDefinition("scripted", "scripted", ("amp-forwarder",), "key-proxy"),
+        workspace_repository="file:///opt/amp/scenario-workspace",
+        base_commit="30e65ce43cc44d196627f55174470980fe94634f",
+        task="true",
+    )
+    job = cast(Manifest, job_manifest(config, new_sandbox_id(), request, 60_000))
+    labels = cast(dict[str, str], job["spec"]["template"]["metadata"]["labels"])
+    return Pod("microvm-run", config.namespace, labels)
+
+
+def test_the_rendered_configuration_is_one_the_backend_accepts(config: MicroVMConfig) -> None:
+    assert config.namespace == "amp-runs"
+    assert config.runner_image == "localhost/amp/microvm-runner:src-test"
+    assert config.forwarder_image == "localhost/amp/forwarder:src-test"
+    assert config.policy_canary == f"{API.ip}:{API_PORT}"
+    assert config.kvm_group == 993
+    # The resource the device plugin offers: --domain=devic.es, device kvm.
+    assert config.kvm_resource == "devic.es/kvm"
+    assert config.owner == "amp-sandbox-service"
+    assert {name: image.microbox_image for name, image in config.images.items()} == {
+        "scripted": "microbox-base",
+        "microbox-claude": "microbox-claude",
+    }
+    assert config.runner_uid not in {image.agent_uid for image in config.images.values()}
+
+
+def _render_sandbox_service(
+    helm: Path, tmp_path: Path, extra: str
+) -> subprocess.CompletedProcess[str]:
+    values = tmp_path / "values.yaml"
+    values.write_text(
+        "backend: microvm\n"
+        "image: {tag: src-test}\n"
+        f"kubeApiServer: {{endpoints: [{{address: {API.ip}, port: {API_PORT}}}]}}\n"
+        "microvm:\n"
+        f"  policyCanary: {API.ip}:{API_PORT}\n"
+        f"{extra}"
+    )
+    return subprocess.run(  # noqa: S603 - the pinned helm, fixed arguments
+        [
+            str(helm), "template", "amp-sandbox-service",
+            str(DEPLOY / "charts" / "amp-sandbox-service"),
+            "--namespace", "amp", "--values", str(values),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )  # fmt: skip
+
+
+def test_the_deployment_fails_when_microbox_runs_as_the_guest_agent_uid(
+    helm: Path, tmp_path: Path
+) -> None:
+    """Named test of the spec: microbox's UID equal to an agent UID fails the deployment."""
+    assert _render_sandbox_service(helm, tmp_path, "").returncode == 0
+
+    colliding = _render_sandbox_service(helm, tmp_path, "  runnerUid: 1000\n")
+
+    assert colliding.returncode != 0
+    assert "guest agent UID" in colliding.stderr
+
+
+def test_a_microvm_run_pod_reaches_the_pii_service_and_public_https_only(
+    manifests: list[Manifest], config: MicroVMConfig
+) -> None:
+    policies = Policies(manifests)
+    pods = workload_pods(manifests)
+    pod = run_pod(config)
+
+    expected = [
+        (pods["amp-pii-service"], 8080, True),
+        # microbox fetches the agent image and checks its signature (ADR-0012).
+        (OUTSIDE, 443, True),
+        (OUTSIDE, 80, False),
+        (pods["amp-key-proxy"], 8080, False),
+        (pods["amp-mock-model"], 8080, False),
+        (pods["amp-sandbox-service"], 8080, False),
+        (API, API_PORT, False),
+        (NODE, 443, False),
+    ]
+    got = [(dst, port, policies.connects(pod, dst, port)) for dst, port, _ in expected]
+    assert got == expected
+
+
+def test_with_the_microvm_backend_the_sandbox_service_reaches_only_the_api_server(
+    manifests: list[Manifest], config: MicroVMConfig
+) -> None:
+    policies = Policies(manifests)
+    pods = workload_pods(manifests)
+    service = pods["amp-sandbox-service"]
+
+    assert policies.connects(service, API, API_PORT)
+    for destination, port in [
+        (run_pod(config), 8443),
+        (pods["amp-pii-service"], 8080),
+        (OUTSIDE, 443),
+    ]:
+        assert not policies.connects(service, destination, port)
+
+
+def test_the_sandbox_service_may_manage_only_run_jobs_their_input_and_logs(
+    manifests: list[Manifest],
+) -> None:
+    role = find(manifests, "Role", "amp-sandbox-service-runs")
+    assert role["metadata"]["namespace"] == "amp-runs"
+    granted = {
+        (group, resource, verb)
+        for rule in role["rules"]
+        for group in rule["apiGroups"]
+        for resource in rule["resources"]
+        for verb in rule["verbs"]
+    }
+    assert granted == {
+        ("batch", "jobs", "create"),
+        ("batch", "jobs", "get"),
+        ("batch", "jobs", "list"),
+        ("batch", "jobs", "delete"),
+        ("", "configmaps", "create"),
+        ("", "configmaps", "delete"),
+        ("", "pods", "get"),
+        ("", "pods", "list"),
+        ("", "pods", "deletecollection"),
+        ("", "pods/log", "get"),
+    }
+    # Nothing cluster-wide for it.
+    assert not [
+        m
+        for m in manifests
+        if m["kind"] in ("ClusterRole", "ClusterRoleBinding")
+        and "amp-sandbox-service" in m["metadata"]["name"]
+    ]
+
+
+def test_only_the_device_plugin_is_privileged_and_it_runs_outside_amps_namespaces(
+    manifests: list[Manifest],
+) -> None:
+    privileged: list[tuple[str, str]] = []
+    for manifest in manifests:
+        if manifest["kind"] not in ("Deployment", "DaemonSet", "StatefulSet", "Job", "Pod"):
+            continue
+        template = manifest if manifest["kind"] == "Pod" else manifest["spec"]["template"]
+        pod_spec = cast(dict[str, Any], template["spec"])
+        containers = cast(
+            list[dict[str, Any]],
+            [*pod_spec.get("initContainers", []), *pod_spec.get("containers", [])],
+        )
+        for container in containers:
+            context = cast(dict[str, Any], container.get("securityContext") or {})
+            if context.get("privileged"):
+                privileged.append((manifest["metadata"]["namespace"], manifest["metadata"]["name"]))
+    assert privileged == [("kube-system", "amp-kvm-device-plugin")]
+    plugin = find(manifests, "DaemonSet", "amp-kvm-device-plugin")
+    [container] = plugin["spec"]["template"]["spec"]["containers"]
+    assert "@sha256:" in container["image"]
+    assert container["args"][0] == "--domain=devic.es"
+    assert "path: /dev/kvm" in container["args"][2]
+
+
+def test_without_full_mode_nothing_of_the_microvm_backend_is_deployed(helm: Path) -> None:
+    lite: Callable[[], list[Manifest]] = Renderer(
+        helm,
+        state_values(
+            {
+                "images": {"tag": "src-test"},
+                "kubeApiServer": {"endpoints": [{"address": API.ip, "port": API_PORT}]},
+            }
+        ),
+    ).platform
+    names = {(m["kind"], m["metadata"]["name"]) for m in lite()}
+    assert ("DaemonSet", "amp-kvm-device-plugin") not in names
+    assert ("ConfigMap", "amp-forwarder") not in names
+    assert ("ConfigMap", "amp-sandbox-service-microvm") not in names

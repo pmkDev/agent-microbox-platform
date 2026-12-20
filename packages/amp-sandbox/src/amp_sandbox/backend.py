@@ -1,0 +1,186 @@
+"""The SandboxBackend interface: what the sandbox service needs from any sandbox.
+
+A backend runs one run in one sandbox through four steps: ``start`` creates the
+sandbox with the workspace at the base commit, ``exec`` runs the task as the agent,
+``collect`` returns the run's outputs (patch, event file, run summary) and
+``destroy`` removes the sandbox. The microVM backend (agent-microbox in a
+Kubernetes Job) and the container backend (a Cloudflare Sandbox SDK Worker) both
+implement it; the fake backend stands in for them in T1.
+
+The outputs have the shape agent-microbox gives them: the event file is JSONL in
+microbox's event schema, the run summary carries microbox's status names and exit
+codes, and the patch is ``git diff --binary`` against the base commit.
+"""
+
+import re
+from dataclasses import dataclass
+from enum import IntEnum
+from typing import NewType, Protocol
+
+from amp_common.ids import DUMMY_CREDENTIAL
+
+#: Identifies one sandbox of a backend (a Job name, a Worker sandbox id, ...).
+SandboxId = NewType("SandboxId", str)
+
+#: The model key every agent sees. The real credential never enters a sandbox.
+DUMMY_MODEL_KEY = DUMMY_CREDENTIAL
+
+#: The event schema version agent-microbox writes and AMP reads.
+EVENT_SCHEMA_VERSION = 1
+
+_COMMIT = re.compile(r"[0-9a-f]{40}([0-9a-f]{24})?")
+
+
+class RunStatus(IntEnum):
+    """A run's outcome: agent-microbox's v1 run status names and exit codes (its
+    configuration.md). The member's lower-case name is the status agent-microbox writes."""
+
+    SUCCEEDED = 0
+    INTERNAL_ERROR = 1
+    POLICY_REJECTED = 4
+    LIMIT_REACHED = 5
+    PATCH_REJECTED = 6
+    AGENT_FAILED = 7
+    IMAGE_REJECTED = 9
+    LOGIN_STATE_FOUND = 10
+
+    @property
+    def label(self) -> str:
+        """The status name as agent-microbox writes it, e.g. ``agent_failed``."""
+        return self.name.lower()
+
+
+@dataclass(frozen=True)
+class AgentDefinition:
+    """A reviewed agent definition, read from deployed configuration only."""
+
+    name: str
+    image: str
+    profiles: tuple[str, ...]
+    secret_source: str
+
+
+@dataclass(frozen=True)
+class RunRequest:
+    """One run: which agent solves which task on which workspace at which commit."""
+
+    run_id: str
+    agent: AgentDefinition
+    workspace_repository: str
+    base_commit: str
+    task: str
+
+    def __post_init__(self) -> None:
+        if not _COMMIT.fullmatch(self.base_commit):
+            raise ValueError("base_commit must be a full lower-case hex commit id")
+        if self.workspace_repository.startswith("-"):
+            raise ValueError("workspace_repository must not start with '-'")
+
+
+@dataclass(frozen=True)
+class ExecResult:
+    """How the agent's task ended inside the sandbox."""
+
+    exit_code: int | None
+    """The agent's exit code, ``None`` when it did not exit on its own."""
+    limit_reached: bool
+
+
+@dataclass(frozen=True)
+class DenialCounts:
+    """Denial counts as in agent-microbox's ``run_finished`` event."""
+
+    dns: int
+    tcp: int
+    secret_violation: int
+
+
+@dataclass(frozen=True)
+class RunSummary:
+    """The run summary: the facts of agent-microbox's ``run_finished`` event."""
+
+    run_id: str
+    status: RunStatus
+    error: str | None
+    duration_ms: int
+    denials: DenialCounts
+
+    @property
+    def exit_code(self) -> int:
+        return int(self.status)
+
+    def to_json(self) -> dict[str, object]:
+        return {
+            "schema_version": EVENT_SCHEMA_VERSION,
+            "run_id": self.run_id,
+            "status": self.status.label,
+            "exit_code": self.exit_code,
+            "error": self.error,
+            "duration_ms": self.duration_ms,
+            "denials": {
+                "dns": self.denials.dns,
+                "tcp": self.denials.tcp,
+                "secret_violation": self.denials.secret_violation,
+            },
+        }
+
+
+@dataclass(frozen=True)
+class PiiCounts:
+    """A run's model requests the PII service scanned, and the PII values it detected.
+
+    Counts only, never which values or of which type: they are AMP's run metadata, from
+    which the exporter takes the run's PII detection rate (a drift signal, ADR-0007).
+    """
+
+    model_requests: int
+    detections: int
+
+
+@dataclass(frozen=True)
+class RunOutputs:
+    """What ``collect`` returns. ``patch`` is empty when the run kept no patch.
+
+    ``pii`` is set by a backend whose model path goes through the PII service and only for
+    a run with at least one model request the PII service scanned; otherwise None.
+    """
+
+    patch: bytes
+    events: bytes
+    summary: RunSummary
+    pii: PiiCounts | None = None
+
+
+class BackendError(Exception):
+    """A backend step failed. The run ends as ``internal_error``."""
+
+
+class SandboxGoneError(BackendError):
+    """The sandbox was destroyed (for example by ``amp kill``) while it was in use."""
+
+
+class SandboxBackend(Protocol):
+    """A place to run runs. Every method may raise :class:`BackendError`."""
+
+    def start(self, request: RunRequest) -> SandboxId:
+        """Create a sandbox holding the workspace at the base commit.
+
+        A start that fails leaves no sandbox behind.
+        """
+        ...
+
+    def exec(self, sandbox: SandboxId) -> ExecResult:
+        """Run the task as the agent until it exits or a limit is reached."""
+        ...
+
+    def collect(self, sandbox: SandboxId) -> RunOutputs:
+        """Return the run's patch, event file and run summary."""
+        ...
+
+    def destroy(self, sandbox: SandboxId) -> None:
+        """Remove the sandbox and everything in it. Idempotent; safe during ``exec``."""
+        ...
+
+    def live(self) -> frozenset[SandboxId]:
+        """The sandboxes of this backend that exist right now."""
+        ...

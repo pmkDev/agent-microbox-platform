@@ -1,0 +1,20 @@
+image:
+  # AMP's own image, built from this repository and imported into k3s by ./setup.
+  # Built from main, it is also published signed as ghcr.io/pmkdev/amp-cli (docs/setup.md,
+  # Published images); ./setup does not pull it.
+  repository: localhost/amp/cli
+  tag: ""
+  # When set, the image is referenced by digest instead of tag.
+  digest: ""
+  pullPolicy: Never
+
+piiService:
+  url: http://amp-pii-service.amp.svc:8080
+  audience: amp-pii-service
+
+# The run identity a scenario pod uses: the forwarder's service account (amp-base).
+serviceAccount: forwarder
+
+resources:
+  requests: {cpu: 50m, memory: 64Mi}
+  limits: {memory: 256Mi}

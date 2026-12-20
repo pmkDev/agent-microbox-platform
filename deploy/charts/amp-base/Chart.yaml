@@ -1,0 +1,6 @@
+apiVersion: v2
+name: amp-base
+description: "Namespace-wide policies of AMP: default deny, cluster DNS, and the run namespace's identity."
+type: application
+version: 0.1.0
+appVersion: "0.1.0"

@@ -1,0 +1,124 @@
+# Langfuse (the official chart), self-hosted for the RAG agent's traces. The chart's
+# bundled stores are off; AMP deploys them as releases of their own (amp-langfuse-postgres,
+# -redis, -minio, -clickhouse), so each is pinned, sized and fenced by NetworkPolicy like
+# the platform's other stores. Every credential comes from the Secret amp-langfuse that
+# ./setup generates, so the chart generates none and a diff stays stable.
+langfuse:
+  logging:
+    level: warn
+  salt:
+    secretKeyRef: {name: amp-langfuse, key: salt}
+  encryptionKey:
+    secretKeyRef: {name: amp-langfuse, key: encryption-key}
+  nextauth:
+    # The UI through a port-forward (./setup prints the command).
+    url: http://localhost:3000
+    secret:
+      secretKeyRef: {name: amp-langfuse, key: nextauth-secret}
+  features:
+    telemetryEnabled: false
+    signUpDisabled: true
+  # Headless initialization: the organization, the project with the RAG agent's keys and
+  # the admin login exist from the first start (Postgres has no persistence).
+  additionalEnv:
+    - {name: LANGFUSE_INIT_ORG_ID, value: amp}
+    - {name: LANGFUSE_INIT_ORG_NAME, value: AMP}
+    - {name: LANGFUSE_INIT_PROJECT_ID, value: amp-local}
+    - {name: LANGFUSE_INIT_PROJECT_NAME, value: amp-local}
+    - name: LANGFUSE_INIT_PROJECT_PUBLIC_KEY
+      valueFrom: {secretKeyRef: {name: amp-langfuse, key: public-key}}
+    - name: LANGFUSE_INIT_PROJECT_SECRET_KEY
+      valueFrom: {secretKeyRef: {name: amp-langfuse, key: secret-key}}
+    - {name: LANGFUSE_INIT_USER_EMAIL, value: admin@amp.localhost}
+    - {name: LANGFUSE_INIT_USER_NAME, value: admin}
+    - name: LANGFUSE_INIT_USER_PASSWORD
+      valueFrom: {secretKeyRef: {name: amp-langfuse, key: admin-password}}
+  # The images' own non-root user (uid 1001), stated numerically so runAsNonRoot can be
+  # verified; the restricted Pod Security Standard.
+  podSecurityContext:
+    runAsNonRoot: true
+    runAsUser: 1001
+    runAsGroup: 1001
+    seccompProfile: {type: RuntimeDefault}
+  securityContext:
+    allowPrivilegeEscalation: false
+    privileged: false
+    capabilities:
+      drop: ["ALL"]
+  image:
+    pullPolicy: IfNotPresent
+  web:
+    image:
+      registry: docker.io
+      repository: langfuse/langfuse
+      tag: "4.98.0@sha256:20a501766b7b0d06e4f6f00482a6481f27d292889749918f8e504ca0041842ed"
+    # The web server migrates Postgres and ClickHouse before it answers.
+    startupProbe:
+      enabled: true
+      periodSeconds: 10
+      failureThreshold: 60
+    pdb:
+      create: false
+    resources:
+      requests: {cpu: 100m, memory: 512Mi}
+      limits: {memory: 1536Mi}
+  worker:
+    image:
+      registry: docker.io
+      repository: langfuse/langfuse-worker
+      tag: "4.98.0@sha256:b1bfe08d18ca8e5347e21750228a0440e9178e5436ff25f0b0ac98ce548daf86"
+    startupProbe:
+      enabled: true
+      periodSeconds: 10
+      failureThreshold: 60
+    pdb:
+      create: false
+    resources:
+      requests: {cpu: 100m, memory: 384Mi}
+      limits: {memory: 1Gi}
+
+postgresql:
+  deploy: false
+  host: amp-langfuse-postgres
+  port: 5432
+  auth:
+    username: postgres
+    existingSecret: amp-langfuse
+    secretKeys:
+      userPasswordKey: postgres-password
+    database: langfuse
+
+redis:
+  deploy: false
+  host: amp-langfuse-redis
+  port: 6379
+  # No password: the NetworkPolicy admits Langfuse alone (like the PII service's Redis).
+  auth:
+    username: ""
+
+clickhouse:
+  deploy: false
+  host: amp-langfuse-clickhouse
+  httpPort: 8123
+  nativePort: 9000
+  auth:
+    username: default
+    existingSecret: amp-langfuse
+    existingSecretKey: clickhouse-password
+  # A single node (amp-clickhouse), not a cluster.
+  cluster:
+    enabled: false
+  migration:
+    ssl: false
+    autoMigrate: true
+
+s3:
+  deploy: false
+  bucket: langfuse
+  region: us-east-1
+  endpoint: http://amp-langfuse-minio:9000
+  forcePathStyle: true
+  accessKeyId:
+    secretKeyRef: {name: amp-langfuse, key: s3-user}
+  secretAccessKey:
+    secretKeyRef: {name: amp-langfuse, key: s3-password}

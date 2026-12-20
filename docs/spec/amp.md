@@ -2,6 +2,7 @@
 
 Status: draft
 Date: 2026-12-19
+Revised: 2026-12-20 after the review of the integration branch: `POST /runs` takes an optional `scenario`; run outputs are stored on a volume the exporter reads read-only, not in MinIO (MinIO exists only with monitoring, for Langfuse); the PII service refuses image and non-text document blocks unless explicitly configured; behavioral drift baselines are computed by the exporter ([ADR-0007](../adr/0007-drift-split-by-data-location.md)); the PII service's internal `/amp/v1/pseudonymize` for the RAG agent's traces ([ADR-0002](../adr/0002-model-path-forwarder-pii-service-key-proxy.md)).
 
 The design comes from the grilling session of 2026-12-19 with the owner. It builds on [agent-microbox](https://github.com/pmkDev/agent-microbox): its `SECURITY_INVARIANTS.md`, ADR-0001 to ADR-0011 and its spec `docs/spec/poc.md`. Terms are as in [GLOSSARY.md](../../GLOSSARY.md), and agent-microbox terms keep their meaning.
 
@@ -97,14 +98,14 @@ Every building block ships its evidence as code: VHS tapes, Playwright shots, ev
 
 ### Sandbox service and backends
 
-40. As a developer, I want to start a run with `POST /runs` (agent, workspace, base commit, task), so that runs are a service, not a manual CLI call.
+40. As a developer, I want to start a run with `POST /runs` (agent, workspace, base commit, task, optionally its catalog scenario), so that runs are a service, not a manual CLI call.
 41. As a developer, I want each run to execute as one Kubernetes Job that is destroyed after the run, so that runs are isolated from each other and leave nothing behind.
 42. As a developer, I want the sandbox service to depend only on the `SandboxBackend` interface (start, exec, collect, destroy), so that the microVM and container backends are interchangeable.
 43. As a developer, I want the run's outputs (patch, event file, run summary) collected and stored, so that they can be reviewed, measured and kept as evidence.
 44. As a security reviewer, I want each agent's image, profiles and secret source defined in a reviewed agent definition read from deployed configuration, never from request input, so that a caller cannot grant an agent more access.
 45. As a security reviewer, I want each workspace's allowlist to come from its `.microbox.toml` at the base commit, as agent-microbox does, so that per-task access stays reviewed.
 46. As a developer, I want a small `amp` CLI that reaches the cluster-internal sandbox service API through a port-forward, so that I can start and inspect runs without exposing the API.
-47. As a developer, I want lite mode's container backend to block every host without an outbound handler and to inject the model credential in the Worker, so that lite mode keeps deny-by-default egress and credentials outside the sandbox.
+47. As a developer, I want lite mode's container backend to block every host without an outbound handler and to keep the model credential outside the sandbox: the live demo's Worker injects it, and locally the Worker hands each model call to the PII service as the run's forwarder ([ADR-0014](../adr/0014-lite-mode-worker-calls-the-pii-service.md)), so that lite mode keeps deny-by-default egress and credentials outside the sandbox.
 48. As a developer, I want a contract test proving that a forbidden host is blocked in lite mode, run against local `wrangler dev` and against the deployed Worker, so that a regression like cloudflare/sandbox-sdk#844 cannot go unnoticed.
 
 ### RAG agent and corpus
@@ -119,7 +120,7 @@ Every building block ships its evidence as code: VHS tapes, Playwright shots, ev
 53. As a developer, I want a required pull-request check that runs the RAG agent against the mock model and measures retrieval recall@k and MRR, citation validity and refusal on missing answers against a committed baseline, so that regressions block the merge at no cost.
 54. As a developer, I want the PII eval (recall and precision per entity type and language) in the same required check, so that detector changes are gated too.
 55. As a developer, I want a real-model eval (RAG agent on Claude Haiku 5.5, judged by Claude Sonnet 5.5) weekly, on demand and on pull requests that touch prompts, models or retrieval, with a cost ceiling of $1 per run, so that quality is measured against the real model without blocking merges.
-56. As a security reviewer, I want the real-model eval to authenticate with Workload Identity Federation (GitHub's OIDC token exchanged for a short-lived Anthropic token, bound to `main` and a protected environment), so that no long-lived model key is stored in CI.
+56. As a security reviewer, I want the real-model eval to authenticate with Workload Identity Federation (GitHub's OIDC token exchanged for a short-lived Anthropic token, bound to a protected environment and to `main`, or to a pull request from this repository that a required reviewer approved; ADR-0006), so that no long-lived model key is stored in CI.
 57. As an engineer, I want eval results recorded as Langfuse dataset runs and as a committed baseline, so that I can compare runs over time.
 
 ### Monitoring, drift and alerts
@@ -188,7 +189,7 @@ Every building block ships its evidence as code: VHS tapes, Playwright shots, ev
 - `./setup` and `./teardown` are bash scripts, because they must run before anything else is installed. They are checked with `shellcheck` in CI.
 - `./setup` checks, in order: KVM (device present, user in `kvm`, opens read-write), machine size, tools, then the mode choice. It installs k3s, applies the cluster with one `helmfile apply`, creates placeholder secrets, runs the scenario catalog as a smoke test, and writes the results under the evidence directory.
 - `./setup` is idempotent: every step checks its target state first.
-- The Ollama step is offered when a GPU is found. Ollama runs on the host (WSL2 or Linux), outside k3s. The key proxy reaches it at the node address, and its NetworkPolicy allows exactly that endpoint.
+- The Ollama step is offered when a GPU is found. Ollama runs on the host (WSL2 or Linux), outside k3s. Ollama listens only on the k3s pod-network gateway (`cni0`), which pods reach and the LAN does not; the key proxy reaches it there, and its NetworkPolicy allows exactly that endpoint.
 - In full mode, the Job pod runs microbox as a UID that differs from the guest agent UID (e.g. 10001). A test fails the deployment otherwise.
 - The pod needs `/dev/kvm` through a KVM device plugin. That the container runtime's default seccomp and AppArmor profiles allow libkrun is verified in block 1. A pod with `/dev/kvm` is more powerful than a normal pod; this is recorded as an ADR.
 
@@ -201,6 +202,8 @@ Every building block ships its evidence as code: VHS tapes, Playwright shots, ev
 - **PII service** (Python, Presidio and spaCy for German and English, FastAPI):
   - It pseudonymizes requests and re-identifies responses for `POST /v1/messages`, and passes `count_tokens` through after pseudonymization.
   - It authenticates callers by service-account token (from forwarders) or in-cluster identity (from the RAG agent).
+  - *Revised:* it refuses media it cannot scan: image blocks and documents without a plain text source get `400 invalid_request_error`. Only an explicit `--allow-unscanned-media` (off by default, logged as a warning at startup) passes them through unscanned. Thinking blocks pass unchanged, as replayed model output.
+  - *Revised:* one internal endpoint besides the Messages API, `POST /amp/v1/pseudonymize`, for the RAG agent only: its texts pseudonymized with the session's pseudonyms, for its traces; nothing goes upstream ([ADR-0002](../adr/0002-model-path-forwarder-pii-service-key-proxy.md)).
   - The pseudonym mapping lives in Redis inside the service's network boundary, keyed by session, with a TTL. Sessions are a run id for boxed agents and a chat session for the RAG agent.
   - It exposes detection counters as metrics.
   - It hosts the limits and logging middleware.
@@ -216,12 +219,12 @@ Every building block ships its evidence as code: VHS tapes, Playwright shots, ev
 - **Limits and logging middleware** (Python modules): limits per key, per session and per visitor, and structured logs with redaction. Used by the PII service and the RAG agent.
 - **Local kill switch:** `amp kill` makes the key proxy refuse every call and deletes every run Job (and runs `microbox stop --all` through the backend).
 - **Sandbox service** (Python):
-  - API: `POST /runs` (agent definition name, workspace repository, base commit, task) and `GET /runs/<id>`. It is cluster-internal only.
-  - It creates one Kubernetes Job per run through `SandboxBackend` and collects the patch, event file and run summary into MinIO (which the Langfuse stack brings).
+  - API: `POST /runs` (agent definition name, workspace repository, base commit, task, and optionally `scenario`, the catalog scenario the run belongs to, whose drift baseline it joins) and `GET /runs/<id>`. It is cluster-internal only.
+  - It creates one Kubernetes Job per run through `SandboxBackend` and collects the patch, event file and run summary into its run store, a volume the exporter mounts read-only. *Revised:* not MinIO, which exists only with monitoring, as Langfuse's store; the run store must work without it.
   - It reads agent definitions only from deployed configuration.
 - **`SandboxBackend`** (start, exec, collect, destroy):
   - **microVM backend:** agent-microbox in a Job with the forwarder.
-  - **container backend:** a Worker using Cloudflare Sandbox SDK 1.0 with `enableInternet: false`, one outbound handler per allowed host, and the Cloudflare CA trusted in the container image. The outbound handler for the model plays the key proxy's role and injects the credential from a Cloudflare secret. Locally it runs under `wrangler dev`, and the live demo runs the same Worker code.
+  - **container backend:** a Worker using Cloudflare Sandbox SDK 1.0 with `enableInternet: false`, one outbound handler per allowed host, and the Cloudflare CA trusted in the container image. In the live demo the outbound handler for the model plays the key proxy's role and injects the credential from a Cloudflare secret. Locally, under `wrangler dev`, it plays the forwarder's role instead: it sends each model call with the run's id and the Worker's own token to the PII service, and from there through the key proxy, like every other model call ([ADR-0014](../adr/0014-lite-mode-worker-calls-the-pii-service.md)). Both use the same Worker code.
   - Denial events in lite mode are logged by the handlers in the same schema the exporter reads.
 - **Exporter** (Python, a separate service): reads stored event files and run summaries and exposes `/metrics` (denials by destination and type, first-seen hosts, run duration, exit status, secret violations). Its parser is tested against real agent-microbox event files and pins the event `schema_version` it accepts.
 - **RAG agent** (Python, FastAPI, pgvector, Anthropic SDK, Langfuse SDK):
@@ -260,7 +263,7 @@ Every building block ships its evidence as code: VHS tapes, Playwright shots, ev
 
 ### Drift and alerts
 
-- **Behavioral drift is local.** Prometheus recording rules compute per-scenario baselines over the last 50 runs (denied hosts, first-seen hosts, run duration, PII detection rate), and Alertmanager rules fire on deviation. Seeded smoke-test runs fill the baseline.
+- **Behavioral drift is local.** Per-scenario baselines over the last 50 runs (denied hosts, first-seen hosts, run duration, PII detection rate), and Alertmanager rules fire on deviation. Seeded smoke-test runs fill the baseline: `./setup` stores one run of each catalog scenario per setup run. *Revised:* the exporter computes the baselines from the stored runs and Prometheus's rules only compare ([ADR-0007](../adr/0007-drift-split-by-data-location.md)).
 - **Quality drift lives in CI:** the weekly eval.
 - **Live-demo alerts:** a scheduled Cloudflare Worker alerts on spend and kill-switch trips.
 - **One channel: Slack**, through an incoming webhook. Alertmanager uses its native Slack receiver. GitHub Actions and the Worker post over HTTPS.
@@ -297,7 +300,7 @@ Every building block ships its evidence as code: VHS tapes, Playwright shots, ev
 - Everything is pinned: lockfiles, image digests, chart versions, Action SHAs, and the plain-text pins (k3s, microbox, `msb`, spaCy models, Ollama model tag).
 - Renovate (the hosted app, this repository only) updates them:
   - regex managers for the plain-text pins
-  - a minimum release age of 3 days
+  - a minimum release age of 3 days, except for a fix of a known vulnerability, which names its advisories and is never automerged (owner decision, 2026-12-20; AGENTS.md, Pins)
   - no automerge for the key proxy and forwarder crates or for the microbox and `msb` pins
   - automerge only for dev tooling, with green CI
 - Required checks: `cargo-deny` (advisories, licenses, sources), `pip-audit`, and an image vulnerability scan.
@@ -363,7 +366,7 @@ The exporter's event-file parser is the one module tested below these seams, aga
 - A per-run placeholder token through microbox's secret mechanism inside the box (a later upgrade of the identity design, not part of this spec).
 - GPU scheduling inside k3s. Ollama runs on the host.
 - Changes to agent-microbox other than the listed prerequisites, which go through that repository's own process.
-- Production-grade disaster recovery for Langfuse, Postgres or MinIO data.
+- Production-grade disaster recovery for Langfuse, Postgres, MinIO or run store data.
 
 ## Further Notes
 
@@ -399,7 +402,7 @@ Blocks 1 to 5 and 10 are the core.
 - Whether Langfuse Cloud Hobby can use the EU region (block 2).
 - GitHub's size limit for video attachments (block 10).
 - WSL2's default memory limit and the right `.wslconfig` advice (block 1).
-- That libkrun works under the pod's seccomp and AppArmor defaults (block 1).
+- That libkrun works under the pod's seccomp and AppArmor defaults (block 1). *Settled 2026-12-20:* it does, on a GitHub-hosted runner with k3s and containerd's defaults (`test_libkrun_runs_under_the_runtime_default_seccomp_and_apparmor_profiles` and the contract suite in `t2-microvm-backend`, [ADR-0011](../adr/0011-kvm-device-plugin-runtime-default-profiles.md)); the reference machine's WSL2 is not yet checked.
 - Ollama's Anthropic API compatibility with Claude Code on the chosen model, including `count_tokens` (block 5).
 
 ### Order of work

@@ -1,0 +1,25 @@
+image:
+  # AMP's own image, built from this repository and imported into k3s by ./setup.
+  # Built from main, it is also published signed as ghcr.io/pmkdev/amp-exporter (docs/setup.md,
+  # Published images); ./setup does not pull it.
+  repository: localhost/amp/exporter
+  tag: ""
+  # When set, the image is referenced by digest instead of tag.
+  digest: ""
+  pullPolicy: Never
+
+port: 9464
+refreshSeconds: 30
+# Runs before a scenario's newest in its drift baseline (ADR-0007).
+baselineRuns: 50
+
+# The sandbox service's run store (its chart's PersistentVolumeClaim), mounted read-only.
+runStore:
+  claimName: amp-sandbox-service-runs
+
+# Who may scrape /metrics (Prometheus joins with the monitoring block).
+metricsScrapers: []
+
+resources:
+  requests: {cpu: 20m, memory: 64Mi}
+  limits: {memory: 256Mi}

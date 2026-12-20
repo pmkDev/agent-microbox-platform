@@ -1,0 +1,57 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}
+  labels: {{- include "amp-key-proxy.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {{- include "amp-key-proxy.selector" . | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "amp-key-proxy.labels" . | nindent 8 }}
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+    spec:
+      serviceAccountName: {{ .Release.Name }}
+      automountServiceAccountToken: false
+      securityContext: {{- include "amp-key-proxy.podSecurityContext" . | nindent 8 }}
+      containers:
+        - name: key-proxy
+          image: {{ include "amp-key-proxy.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          ports:
+            - {name: http, containerPort: {{ .Values.port }}}
+          readinessProbe:
+            tcpSocket: {port: http}
+            periodSeconds: 5
+          securityContext: {{- include "amp-key-proxy.containerSecurityContext" . | nindent 12 }}
+          resources: {{- toYaml .Values.resources | nindent 12 }}
+          volumeMounts:
+            - {name: config, mountPath: /etc/key-proxy, readOnly: true}
+            {{- if .Values.credential.enabled }}
+            # A directory mount, not subPath: the kubelet's ..data swap reaches the proxy,
+            # which re-reads the credential when it changes.
+            - {name: credential, mountPath: /run/secrets/model-credential, readOnly: true}
+            {{- end }}
+            {{- if .Values.killSwitch.enabled }}
+            # A directory mount too, so that amp kill reaches the running proxy.
+            - {name: kill-switch, mountPath: /run/amp/kill-switch, readOnly: true}
+            {{- end }}
+      volumes:
+        - name: config
+          configMap:
+            name: {{ .Release.Name }}
+        {{- if .Values.credential.enabled }}
+        - name: credential
+          secret:
+            secretName: {{ .Values.credential.secretName }}
+            defaultMode: 0440
+            items:
+              - {key: {{ .Values.credential.secretKey }}, path: {{ .Values.credential.secretKey }}}
+        {{- end }}
+        {{- if .Values.killSwitch.enabled }}
+        - name: kill-switch
+          configMap:
+            name: {{ .Release.Name }}-kill-switch
+        {{- end }}

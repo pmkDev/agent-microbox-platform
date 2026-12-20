@@ -1,0 +1,13 @@
+{
+  "dataset": "rag",
+  "corpus_sha256": "ac0265e400b4c43e7792d0dced435a78361653fd0e8ca385a4c69f0be9cceb69",
+  "dataset_sha256": "e14759f81bf8f9791e01dd18a8ab41f99fa716cdfbbf77ce3c1941f2efc9e66a",
+  "k": 5,
+  "tolerance": 0.01,
+  "metrics": {
+    "recall_at_k": 0.9583,
+    "mrr": 0.9467,
+    "citation_validity": 0.9,
+    "refusal_accuracy": 1.0
+  }
+}

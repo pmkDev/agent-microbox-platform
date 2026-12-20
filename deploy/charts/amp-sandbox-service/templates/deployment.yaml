@@ -1,0 +1,86 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}
+  labels: {{- include "amp-sandbox-service.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {{- include "amp-sandbox-service.selector" . | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "amp-sandbox-service.labels" . | nindent 8 }}
+      annotations:
+        checksum/agents: {{ .Files.Get "agents.toml" | sha256sum }}
+        {{- if eq .Values.backend "microvm" }}
+        checksum/microvm: {{ include (print $.Template.BasePath "/microvm-configmap.yaml") . | sha256sum }}
+        {{- end }}
+        {{- if eq .Values.backend "container" }}
+        # It reads the Worker's token once, at start: a new token restarts it.
+        amp.pmkdev.github.io/worker-token-digest: {{ .Values.worker.tokenDigest | quote }}
+        {{- end }}
+    spec:
+      {{- if eq .Values.backend "microvm" }}
+      # Its own token, for the API server: the microVM backend's Jobs (templates/rbac.yaml).
+      serviceAccountName: {{ .Release.Name }}
+      automountServiceAccountToken: true
+      {{- else }}
+      automountServiceAccountToken: false
+      {{- end }}
+      securityContext: {{- include "amp-sandbox-service.podSecurityContext" . | nindent 8 }}
+      containers:
+        - name: sandbox-service
+          image: {{ include "amp-sandbox-service.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            - --host=0.0.0.0
+            - --port={{ .Values.port }}
+            - --backend={{ .Values.backend }}
+            - --wall-clock-limit={{ .Values.wallClockLimitSeconds }}
+            - --agents=/etc/amp-sandbox/agents.toml
+            - --store-dir=/var/lib/amp-sandbox/runs
+            {{- if eq .Values.backend "container" }}
+            - --worker-url=http://{{ required "worker.address is set by ./setup --mode lite" .Values.worker.address }}:{{ .Values.worker.port }}
+            - --worker-token-file=/var/run/secrets/amp/worker/token
+            {{- end }}
+            {{- if eq .Values.backend "microvm" }}
+            - --microvm-config=/etc/amp-microvm/microvm.toml
+            {{- end }}
+          ports:
+            - {name: http, containerPort: {{ .Values.port }}}
+          readinessProbe:
+            tcpSocket: {port: http}
+            periodSeconds: 5
+          securityContext: {{- include "amp-sandbox-service.containerSecurityContext" . | nindent 12 }}
+          resources: {{- toYaml .Values.resources | nindent 12 }}
+          volumeMounts:
+            - {name: agents, mountPath: /etc/amp-sandbox, readOnly: true}
+            # The run store, shared read-only with the exporter.
+            - {name: runs, mountPath: /var/lib/amp-sandbox/runs}
+            - {name: tmp, mountPath: /tmp}
+            {{- if eq .Values.backend "container" }}
+            - {name: worker-token, mountPath: /var/run/secrets/amp/worker, readOnly: true}
+            {{- end }}
+            {{- if eq .Values.backend "microvm" }}
+            - {name: microvm, mountPath: /etc/amp-microvm, readOnly: true}
+            {{- end }}
+      volumes:
+        - name: agents
+          configMap:
+            name: {{ .Release.Name }}-agents
+        - name: runs
+          persistentVolumeClaim:
+            claimName: {{ .Release.Name }}-runs
+        - name: tmp
+          emptyDir: {sizeLimit: 64Mi}
+        {{- if eq .Values.backend "container" }}
+        - name: worker-token
+          secret:
+            secretName: {{ .Values.worker.tokenSecret }}
+            defaultMode: 0400
+        {{- end }}
+        {{- if eq .Values.backend "microvm" }}
+        - name: microvm
+          configMap:
+            name: {{ .Release.Name }}-microvm
+        {{- end }}

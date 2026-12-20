@@ -1,0 +1,49 @@
+{{- range $namespace := list .Values.namespaces.platform .Values.namespaces.runs }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny
+  namespace: {{ $namespace }}
+  labels: {{- include "amp-base.labels" $ | nindent 4 }}
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-dns
+  namespace: {{ $namespace }}
+  labels: {{- include "amp-base.labels" $ | nindent 4 }}
+spec:
+  podSelector: {}
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ $.Values.dns.namespace }}
+          podSelector: {{- toYaml $.Values.dns.podSelector | nindent 12 }}
+      ports:
+        - {port: 53, protocol: UDP}
+        - {port: 53, protocol: TCP}
+{{- end }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: runs-to-pii-service
+  namespace: {{ .Values.namespaces.runs }}
+  labels: {{- include "amp-base.labels" . | nindent 4 }}
+spec:
+  podSelector: {{- toYaml .Values.runs.podSelector | nindent 4 }}
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Values.namespaces.platform }}
+          podSelector: {{- toYaml .Values.runs.piiService.podSelector | nindent 12 }}
+      ports:
+        - {port: {{ .Values.runs.piiService.port }}, protocol: TCP}

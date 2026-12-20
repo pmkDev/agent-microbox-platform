@@ -1,0 +1,217 @@
+#!/usr/bin/env bash
+# Prove the NetworkPolicies of the spec against a deployed platform (T2). Probe pods with
+# the labels of a run pod, the PII service, the key proxy, or of no AMP component try to
+# open TCP connections; each connection must be open or closed exactly as listed below.
+#
+#   run pod (amp-runs)    -> PII service only
+#   microVM run pod       -> PII service, and HTTPS to public addresses for microbox's
+#                            image fetch and signature check (full mode, ADR-0012); not
+#                            plain HTTP out, not the API server, nothing else in the cluster
+#   PII service           -> key proxy, its Redis, the API server; not the mock, not out
+#   key proxy             -> its upstream (the mock, or Ollama on the host) only
+#   RAG agent             -> the PII service and its Postgres (and Langfuse's web server
+#                            with monitoring); not the key proxy, not out
+#   anything else         -> nothing (not the PII service, the key proxy, Redis, Postgres,
+#                            Ollama or out)
+#
+# The key proxy's upstream is read from its deployed configuration. With Ollama (./setup
+# --upstream ollama) the key proxy must reach Ollama's address and port and no longer
+# the mock, and no other pod may reach Ollama.
+#
+# With monitoring deployed (namespace amp-monitoring):
+#
+#   Prometheus            -> AMP's metrics targets on their metrics ports and Alertmanager;
+#                            not their APIs, not out
+#   Alertmanager          -> HTTPS outside the cluster (any public HTTPS host: a policy
+#                            cannot name the Slack webhook's); not plain HTTP, not
+#                            Langfuse's stores, not AMP's services
+#
+# T1 evaluates the same table on the rendered charts (packages/amp-charts).
+#   Langfuse web          -> its four stores; not AMP's services, not out
+#   Grafana               -> Prometheus and Alertmanager only
+#   anything else         -> nothing (not Langfuse's stores, Prometheus, Alertmanager)
+#
+# A probe pod never becomes Ready, so it never joins the Service of the labels it wears. It
+# waits before it probes: k3s's policy controller filters a new pod's traffic only once
+# it has programmed the pod's rules, a few seconds after the pod starts.
+# Usage: deploy/check-network-policies.sh   (KUBECTL defaults to "kubectl")
+set -euo pipefail
+
+read -r -a kubectl <<<"${KUBECTL:-kubectl}"
+image=$("${kubectl[@]}" get configmap amp-smoke --namespace amp-runs --output jsonpath='{.data.image}')
+api=$("${kubectl[@]}" get endpointslices --namespace default --selector kubernetes.io/service-name=kubernetes \
+  --output jsonpath='{.items[0].endpoints[0].addresses[0]}:{.items[0].ports[0].port}')
+
+pii=amp-pii-service.amp.svc:8080
+key_proxy=amp-key-proxy.amp.svc:8080
+mock=amp-mock-model.amp.svc:8080
+redis=amp-pii-redis.amp.svc:6379
+postgres=amp-rag-postgres.amp.svc:5432
+# Outside the cluster: a public resolver's HTTPS port, and its plain HTTP port.
+outside=1.1.1.1:443
+outside_http=1.1.1.1:80
+# The key proxy's upstream as deployed: the mock, or Ollama at <pod-network gateway>:<port>.
+upstream_url=$("${kubectl[@]}" get configmap amp-key-proxy --namespace amp --output jsonpath='{.data.config\.toml}' |
+  sed -n 's/^url = "\(.*\)"$/\1/p')
+ollama=()
+upstream=$mock
+case $upstream_url in
+  http://amp-mock-model.*) ;;
+  http://*:11434)
+    upstream=${upstream_url#http://}
+    ollama=("$upstream=closed")
+    ;;
+  *) echo "unknown key proxy upstream: $upstream_url" >&2; exit 1 ;;
+esac
+# Not the upstream: the mock, when the upstream is Ollama.
+others=()
+[ "$upstream" != "$mock" ] && others=("$mock=closed")
+echo "key proxy upstream: $upstream_url"
+monitoring=""
+if "${kubectl[@]}" get configmap amp-monitoring-alert-test --namespace amp-monitoring >/dev/null 2>&1; then
+  monitoring=on
+fi
+langfuse=amp-langfuse-web.amp-monitoring.svc:3000
+lf_postgres=amp-langfuse-postgres.amp-monitoring.svc:5432
+lf_redis=amp-langfuse-redis.amp-monitoring.svc:6379
+lf_clickhouse=amp-langfuse-clickhouse.amp-monitoring.svc:8123
+lf_minio=amp-langfuse-minio.amp-monitoring.svc:9000
+prometheus=amp-prom-prometheus.amp-monitoring.svc:9090
+alertmanager=amp-prom-alertmanager.amp-monitoring.svc:9093
+pii_metrics=amp-pii-service.amp.svc:9090
+exporter_metrics=amp-exporter.amp.svc:9464
+rag_metrics=amp-rag-agent.amp.svc:9090
+failures=0
+
+# probe <name> <namespace> <labels as k=v,k=v> <host:port=open|closed>...
+probe() {
+  local name=$1 namespace=$2 labels=$3
+  shift 3
+  local targets=() expected=() label key value
+  for pair in "$@"; do
+    targets+=("${pair%=*}")
+    expected+=("$pair")
+  done
+  {
+    cat <<EOF
+apiVersion: v1
+kind: Pod
+metadata:
+  name: $name
+  namespace: $namespace
+  labels:
+    amp.pmkdev.github.io/probe: network-policy
+EOF
+    IFS=, read -r -a label <<<"$labels"
+    for pair in "${label[@]}"; do
+      key=${pair%%=*} value=${pair#*=}
+      printf '    %s: "%s"\n' "$key" "$value"
+    done
+    cat <<EOF
+spec:
+  restartPolicy: Never
+  automountServiceAccountToken: false
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 65532
+    seccompProfile: {type: RuntimeDefault}
+  containers:
+    - name: probe
+      image: $image
+      imagePullPolicy: Never
+      command: ["/opt/amp/venv/bin/python", "-c"]
+      args:
+        - |
+          import socket, sys, time
+          # The policy controller programs a new pod's rules a few seconds after it
+          # starts; until then the pod's traffic is not filtered yet.
+          time.sleep(20)
+          results = []
+          for target in sys.argv[1:]:
+              host, port = target.rsplit(":", 1)
+              try:
+                  socket.create_connection((host, int(port)), timeout=3).close()
+                  results.append(f"{target}=open")
+              except OSError:
+                  results.append(f"{target}=closed")
+          open("/dev/termination-log", "w").write(" ".join(results))
+$(printf '        - "%s"\n' "${targets[@]}")
+      # An error (not a result) still reaches the termination message.
+      terminationMessagePolicy: FallbackToLogsOnError
+      readinessProbe:
+        exec: {command: ["/bin/false"]}
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities: {drop: ["ALL"]}
+EOF
+  } | "${kubectl[@]}" apply --filename - >/dev/null
+  local got phase=""
+  for _ in $(seq 90); do
+    phase=$("${kubectl[@]}" get pod --namespace "$namespace" "$name" --output jsonpath='{.status.phase}')
+    case $phase in Succeeded | Failed) break ;; esac
+    sleep 2
+  done
+  got=$("${kubectl[@]}" get pod --namespace "$namespace" "$name" \
+    --output jsonpath='{.status.containerStatuses[0].state.terminated.message}')
+  "${kubectl[@]}" delete pod --namespace "$namespace" "$name" --wait=false >/dev/null
+  if [ "$phase" = Succeeded ] && [ "$got" = "${expected[*]}" ]; then
+    echo "ok    $name: $got"
+  else
+    echo "FAIL  $name: expected ${expected[*]}" >&2
+    echo "      got      $got (pod $phase)" >&2
+    failures=$((failures + 1))
+  fi
+}
+
+probe probe-run-pod amp-runs app.kubernetes.io/component=run \
+  "$pii=open" "$key_proxy=closed" "$mock=closed" "$redis=closed" "$postgres=closed" "$outside=closed" \
+  ${ollama[@]+"${ollama[@]}"}
+if "${kubectl[@]}" get configmap amp-forwarder --namespace amp-runs >/dev/null 2>&1; then
+  probe probe-microvm-run-pod amp-runs app.kubernetes.io/component=run,app.kubernetes.io/name=amp-microvm-run \
+    "$pii=open" "$outside=open" "$outside_http=closed" "$key_proxy=closed" "$mock=closed" "$redis=closed" \
+    "$api=closed" ${ollama[@]+"${ollama[@]}"}
+fi
+probe probe-runs-unlabelled amp-runs app.kubernetes.io/component=other \
+  "$pii=closed" "$key_proxy=closed"
+probe probe-as-pii-service amp app.kubernetes.io/name=amp-pii-service,app.kubernetes.io/instance=amp-pii-service \
+  "$key_proxy=open" "$redis=open" "$api=open" "$mock=closed" "$outside=closed" ${ollama[@]+"${ollama[@]}"}
+probe probe-as-key-proxy amp app.kubernetes.io/name=amp-key-proxy,app.kubernetes.io/instance=amp-key-proxy \
+  "$upstream=open" ${others[@]+"${others[@]}"} "$pii=closed" "$redis=closed" "$api=closed" "$outside=closed"
+if [ -z "$monitoring" ]; then
+  probe probe-as-rag-agent amp app.kubernetes.io/name=amp-rag-agent,app.kubernetes.io/instance=amp-rag-agent \
+    "$pii=open" "$postgres=open" "$key_proxy=closed" "$mock=closed" "$redis=closed" "$outside=closed" \
+    ${ollama[@]+"${ollama[@]}"}
+  probe probe-stranger amp app.kubernetes.io/name=stranger \
+    "$pii=closed" "$key_proxy=closed" "$mock=closed" "$redis=closed" "$postgres=closed" "$api=closed" \
+    "$outside=closed" ${ollama[@]+"${ollama[@]}"}
+else
+  probe probe-as-rag-agent amp app.kubernetes.io/name=amp-rag-agent,app.kubernetes.io/instance=amp-rag-agent \
+    "$pii=open" "$postgres=open" "$langfuse=open" "$key_proxy=closed" "$mock=closed" "$redis=closed" \
+    "$lf_postgres=closed" "$prometheus=closed" "$outside=closed" ${ollama[@]+"${ollama[@]}"}
+  probe probe-stranger amp app.kubernetes.io/name=stranger \
+    "$pii=closed" "$key_proxy=closed" "$mock=closed" "$redis=closed" "$postgres=closed" "$api=closed" \
+    "$langfuse=closed" "$outside=closed" ${ollama[@]+"${ollama[@]}"}
+  probe probe-as-prometheus amp-monitoring app.kubernetes.io/name=prometheus \
+    "$pii_metrics=open" "$exporter_metrics=open" "$rag_metrics=open" "$alertmanager=open" "$api=open" \
+    "$pii=closed" "$key_proxy=closed" "$lf_postgres=closed" "$outside=closed"
+  probe probe-as-alertmanager amp-monitoring app.kubernetes.io/name=alertmanager \
+    "$outside=open" "$outside_http=closed" "$lf_postgres=closed" "$lf_redis=closed" "$prometheus=closed" "$pii=closed" \
+    "$api=closed"
+  probe probe-as-langfuse-web amp-monitoring \
+    app.kubernetes.io/name=langfuse,app.kubernetes.io/instance=amp-langfuse,app.kubernetes.io/component=web \
+    "$lf_postgres=open" "$lf_redis=open" "$lf_clickhouse=open" "$lf_minio=open" "$pii=closed" \
+    "$prometheus=closed" "$outside=closed"
+  probe probe-as-grafana amp-monitoring app.kubernetes.io/name=grafana \
+    "$prometheus=open" "$alertmanager=open" "$langfuse=closed" "$lf_postgres=closed" "$api=closed" \
+    "$outside=closed"
+  probe probe-monitoring-stranger amp-monitoring app.kubernetes.io/name=stranger \
+    "$lf_postgres=closed" "$lf_redis=closed" "$lf_clickhouse=closed" "$lf_minio=closed" "$langfuse=closed" \
+    "$prometheus=closed" "$alertmanager=closed" "$pii_metrics=closed" "$outside=closed"
+fi
+
+if [ "$failures" -gt 0 ]; then
+  echo "FAILED: $failures probe(s) saw another network than the spec's" >&2
+  exit 1
+fi
+echo "every NetworkPolicy holds"

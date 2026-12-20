@@ -1,0 +1,583 @@
+"""The microVM backend's runner: what runs in a run's Job pod, next to the forwarder.
+
+Two commands, both in the runner image (``packages/amp-sandbox/Dockerfile.microvm-runner``):
+
+``amp-microvm-runner gate --canary <host:port>``
+    The pod's first init container. It returns only once the pod's NetworkPolicy is
+    enforced: k3s's policy controller programs a new pod's rules a few seconds after the
+    pod starts, and until then its traffic is not filtered. The canary is an address
+    every run pod is denied (the API server); the gate waits until several connections
+    in a row to it fail, and fails the pod if they never do. Nothing else of the run
+    starts before it returns: not the forwarder, not microbox, not the agent.
+
+``amp-microvm-runner run``
+    The main container. It refuses to run when its own UID is the guest agent's UID
+    (microbox must run under a UID other than the guest agent UID, see the spec), checks
+    the workspace bundle out at the base commit, waits for the forwarder on the pod's
+    loopback, and runs ``microbox run`` with the agent definition's image and profiles,
+    ``--base`` the base commit and the task. The sandbox service's wall-clock limit covers
+    the whole run, setup included: when it is reached the runner kills microbox and
+    destroys the box with ``microbox stop --all``. It prints one result line on stdout
+    (:data:`RESULT_MARKER`), which the backend reads from the container's log.
+
+The event file is microbox's, with one change: every record's ``run_id`` is AMP's run id,
+and microbox's own id moves to ``microbox_run_id`` (additive, the schema version stays).
+When the runner itself ends the run (its UID guard, a failed checkout, the wall-clock
+limit), it writes the records microbox would have written, ``limit_reached`` and
+``run_finished``, marked ``"recorded_by": "amp-microvm-runner"``.
+"""
+
+import argparse
+import base64
+import contextlib
+import json
+import os
+import shlex
+import signal
+import socket
+import ssl
+import subprocess
+import sys
+import time
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import cast
+
+from amp_common.ids import DUMMY_CREDENTIAL
+
+#: The line the result is printed on: this prefix, then base64 of the result JSON.
+RESULT_MARKER = "AMP-MICROVM-RESULT "
+RESULT_VERSION = 1
+#: Where the run's input ConfigMap is mounted: ``run.json`` and ``workspace.bundle``.
+INPUT_DIR = Path("/var/run/amp/input")
+#: The run pod's emptyDir: the microsandbox home, the checkout, microbox's state and
+#: outputs. Kubelet makes an emptyDir world-writable without the sticky bit, which msb
+#: refuses above its home ("permits path substitution") unless a directory of its own
+#: user with mode 0700 lies between: the image's /amp is that directory. The paths are
+#: short on purpose: msb derives Unix socket paths from its home, and they must stay
+#: below 108 bytes.
+WORK_DIR = Path("/amp/w")
+#: The microsandbox runtime in the image, linked into the microsandbox home at start.
+MSB_DIR = Path("/opt/microsandbox")
+#: The forwarder on the pod's loopback, as microbox's amp-forwarder profile expects it,
+#: and the CA its certificate for the host-service name chains to.
+FORWARDER = ("127.0.0.1", 8443)
+FORWARDER_CA = Path("/var/run/amp/forwarder/ca.pem")
+FORWARDER_NAME = "host.microsandbox.internal"
+#: What the agent in the box sees: the dummy key, and the forwarder as its model API.
+MODEL_KEY = DUMMY_CREDENTIAL
+MODEL_BASE_URL = "https://host.microsandbox.internal:8443"
+RECORDED_BY = "amp-microvm-runner"
+EVENT_SCHEMA_VERSION = 1
+
+_BASE_REF = "refs/amp/base"
+_FORWARDER_WAIT_S = 60.0
+_STOP_TIMEOUT_S = 90.0
+_EXIT_INTERNAL_ERROR = 1
+_EXIT_LIMIT_REACHED = 5
+
+
+def _now() -> str:
+    return datetime.now(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+# --- gate ---------------------------------------------------------------------------------
+
+
+def _blocked(host: str, port: int, timeout_s: float) -> bool:
+    try:
+        socket.create_connection((host, port), timeout=timeout_s).close()
+    except OSError:
+        return True
+    return False
+
+
+def wait_for_policy(
+    canary: str,
+    *,
+    timeout_s: float = 120.0,
+    consecutive: int = 3,
+    interval_s: float = 1.0,
+    connect_timeout_s: float = 2.0,
+) -> bool:
+    """True once ``consecutive`` connections in a row to ``canary`` failed, False if
+    that did not happen within ``timeout_s``."""
+    host, port = split_address(canary)
+    deadline = time.monotonic() + timeout_s
+    streak = 0
+    while time.monotonic() < deadline:
+        streak = streak + 1 if _blocked(host, port, connect_timeout_s) else 0
+        if streak >= consecutive:
+            return True
+        time.sleep(interval_s)
+    return False
+
+
+def split_address(address: str) -> tuple[str, int]:
+    host, separator, port = address.rpartition(":")
+    if not separator or not host or not port.isdigit() or not 0 < int(port) < 65536:
+        raise ValueError(f"not a host:port address: {address!r}")
+    return host.strip("[]"), int(port)
+
+
+# --- run ----------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class RunInput:
+    """``run.json`` of the run's input ConfigMap, written by the backend."""
+
+    run_id: str
+    base_commit: str
+    task: str
+    microbox_image: str
+    profiles: tuple[str, ...]
+    agent_uid: int
+    wall_clock_limit_ms: int
+
+    @classmethod
+    def load(cls, path: Path) -> "RunInput":
+        document = cast(dict[str, object], json.loads(path.read_text(encoding="utf-8")))
+        profiles = document["profiles"]
+        if not isinstance(profiles, list) or not all(
+            isinstance(p, str) for p in cast(list[object], profiles)
+        ):
+            raise ValueError("profiles must be a list of strings")
+        values = {
+            "run_id": document["run_id"],
+            "base_commit": document["base_commit"],
+            "task": document["task"],
+            "microbox_image": document["microbox_image"],
+            "agent_uid": document["agent_uid"],
+            "wall_clock_limit_ms": document["wall_clock_limit_ms"],
+        }
+        for name in ("run_id", "base_commit", "task", "microbox_image"):
+            if not isinstance(values[name], str) or not values[name]:
+                raise ValueError(f"{name} must be a non-empty string")
+        for name in ("agent_uid", "wall_clock_limit_ms"):
+            value = values[name]
+            if type(value) is not int or value < 0:
+                raise ValueError(f"{name} must be a non-negative integer")
+        return cls(
+            run_id=cast(str, values["run_id"]),
+            base_commit=cast(str, values["base_commit"]),
+            task=cast(str, values["task"]),
+            microbox_image=cast(str, values["microbox_image"]),
+            profiles=tuple(cast(list[str], profiles)),
+            agent_uid=cast(int, values["agent_uid"]),
+            wall_clock_limit_ms=cast(int, values["wall_clock_limit_ms"]),
+        )
+
+
+@dataclass
+class Outcome:
+    """The run's result as the runner prints it."""
+
+    run_id: str
+    events: list[dict[str, object]] = field(default_factory=lambda: [])
+    patch: bytes = b""
+    microbox: dict[str, object] | None = None
+    runner_uid: int = field(default_factory=os.getuid)
+
+    def finish(self, status: str, exit_code: int, error: str, duration_ms: int) -> None:
+        """Write ``run_finished`` as the runner: microbox did not get to write it."""
+        self.record(
+            "run_finished",
+            status=status,
+            exit_code=exit_code,
+            error=error,
+            duration_ms=duration_ms,
+            denials=self.denial_counts(),
+        )
+
+    def record(self, event_type: str, **fields: object) -> None:
+        self.events.append(
+            {
+                "schema_version": EVENT_SCHEMA_VERSION,
+                "run_id": self.run_id,
+                "ts": _now(),
+                "type": event_type,
+                **fields,
+                "recorded_by": RECORDED_BY,
+            }
+        )
+
+    def denial_counts(self) -> dict[str, int]:
+        kinds = [e.get("kind") for e in self.events if e.get("type") == "denial"]
+        violations = sum(1 for e in self.events if e.get("type") == "secret_violation")
+        return {
+            "dns": kinds.count("dns"),
+            "tcp": kinds.count("tcp"),
+            "secret_violation": violations,
+        }
+
+    def summary(self) -> dict[str, object]:
+        finished = [e for e in self.events if e.get("type") == "run_finished"]
+        if not finished:
+            self.finish("internal_error", _EXIT_INTERNAL_ERROR, "microbox wrote no run_finished", 0)
+            finished = [self.events[-1]]
+        last = finished[-1]
+        return {
+            "schema_version": EVENT_SCHEMA_VERSION,
+            "run_id": self.run_id,
+            "status": last.get("status"),
+            "exit_code": last.get("exit_code"),
+            "error": last.get("error"),
+            "duration_ms": last.get("duration_ms"),
+            "denials": last.get("denials"),
+        }
+
+    def document(self) -> dict[str, object]:
+        summary = self.summary()
+        return {
+            "result_version": RESULT_VERSION,
+            "summary": summary,
+            "events": "".join(json.dumps(e, separators=(",", ":")) + "\n" for e in self.events),
+            "patch": base64.b64encode(self.patch).decode("ascii"),
+            "runner": {"uid": self.runner_uid, "gid": os.getgid()},
+            "confinement": confinement(),
+            "microbox": self.microbox,
+        }
+
+
+def confinement(proc: Path = Path("/proc/self")) -> dict[str, str]:
+    """The runner's own seccomp mode and AppArmor label, which microbox and msb inherit:
+    evidence of the profiles libkrun runs under (T2)."""
+    seccomp = ""
+    with contextlib.suppress(OSError):
+        for line in (proc / "status").read_text().splitlines():
+            if line.startswith("Seccomp:"):
+                seccomp = line.split(":", 1)[1].strip()
+    apparmor = ""
+    for name in ("attr/apparmor/current", "attr/current"):
+        with contextlib.suppress(OSError):
+            apparmor = (proc / name).read_text().strip("\x00\n ")
+            break
+    return {"seccomp": seccomp, "apparmor": apparmor}
+
+
+def relabel(event_file: bytes, run_id: str) -> list[dict[str, object]]:
+    """microbox's records with AMP's ``run_id``; microbox's own id as ``microbox_run_id``."""
+    records: list[dict[str, object]] = []
+    for line in event_file.decode("utf-8", errors="replace").splitlines():
+        if not line.strip():
+            continue
+        try:
+            record = cast(object, json.loads(line))
+        except ValueError:
+            continue
+        if not isinstance(record, dict):
+            continue
+        record = cast(dict[str, object], record)
+        microbox_id = record.get("run_id")
+        record["run_id"] = run_id
+        record["microbox_run_id"] = microbox_id
+        records.append(record)
+    return records
+
+
+def agent_command(task: str) -> str:
+    """The command microbox runs in the box: the task, with the dummy key and the forwarder."""
+    return (
+        f"ANTHROPIC_API_KEY={MODEL_KEY} ANTHROPIC_BASE_URL={MODEL_BASE_URL}"
+        f" exec /bin/sh -c {shlex.quote(task)}"
+    )
+
+
+class Runner:
+    """One run, in the pod: guard, checkout, microbox with the wall-clock limit, result."""
+
+    def __init__(
+        self,
+        run: RunInput,
+        *,
+        input_dir: Path = INPUT_DIR,
+        work_dir: Path = WORK_DIR,
+        msb_dir: Path = MSB_DIR,
+        microbox: str = "microbox",
+        forwarder: tuple[str, int] = FORWARDER,
+        forwarder_ca: Path = FORWARDER_CA,
+        forwarder_wait_s: float = _FORWARDER_WAIT_S,
+        uid: int | None = None,
+    ) -> None:
+        self.run = run
+        #: The UID microbox runs as: this process's (a test names another).
+        self.uid = os.getuid() if uid is None else uid
+        self.input_dir = input_dir
+        self.work = work_dir
+        self.msb_dir = msb_dir
+        self.microbox = microbox
+        self.forwarder = forwarder
+        self.forwarder_ca = forwarder_ca
+        self.forwarder_error = ""
+        self.forwarder_wait_s = forwarder_wait_s
+        self.home = work_dir / "home"
+        #: The microsandbox home (MSB_HOME): kept short, see WORK_DIR.
+        self.msb_home = work_dir / "msb"
+        self.tmp = work_dir / "tmp"
+        self.repo = work_dir / "repo"
+        self.events_dir = work_dir / "out"
+        self.state_dir = work_dir / "state"
+        self.outcome = Outcome(run.run_id, runner_uid=self.uid)
+        self.started = time.monotonic()
+
+    def elapsed_ms(self) -> int:
+        return int((time.monotonic() - self.started) * 1000)
+
+    def execute(self) -> Outcome:
+        uid = self.uid
+        if uid in (self.run.agent_uid, 0):
+            self.outcome.finish(
+                "internal_error",
+                _EXIT_INTERNAL_ERROR,
+                f"microbox would run as UID {uid}, which is "
+                + ("root" if uid == 0 else "the guest agent's UID")
+                + "; it must run under another UID (see the spec): refused",
+                self.elapsed_ms(),
+            )
+            return self.outcome
+        try:
+            self._prepare()
+        except (OSError, subprocess.CalledProcessError) as error:
+            self.outcome.finish(
+                "internal_error",
+                _EXIT_INTERNAL_ERROR,
+                f"the runner could not prepare the run: {_describe(error)}",
+                self.elapsed_ms(),
+            )
+            return self.outcome
+        if not self._forwarder_listens():
+            self.outcome.finish(
+                "internal_error",
+                _EXIT_INTERNAL_ERROR,
+                f"the forwarder did not answer on {self.forwarder[0]}:{self.forwarder[1]}"
+                f" within {int(self.forwarder_wait_s)} s ({self.forwarder_error})",
+                self.elapsed_ms(),
+            )
+            return self.outcome
+        self._microbox()
+        return self.outcome
+
+    # The steps --------------------------------------------------------------------------
+
+    def environment(self) -> dict[str, str]:
+        return {
+            "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
+            "HOME": str(self.home),
+            "MSB_HOME": str(self.msb_home),
+            "TMPDIR": str(self.tmp),
+            "LANG": "C.UTF-8",
+        }
+
+    def _prepare(self) -> None:
+        for directory in (
+            self.home, self.msb_home, self.tmp, self.repo, self.events_dir, self.state_dir,
+        ):  # fmt: skip
+            directory.mkdir(parents=True, exist_ok=True)
+        # microsandbox looks for its runtime pair in its home (MSB_HOME).
+        if self.msb_dir.exists():
+            home = self.msb_home
+            for sub in ("bin", "lib"):
+                (home / sub).mkdir(parents=True, exist_ok=True)
+                for item in sorted((self.msb_dir / sub).iterdir()):
+                    link = home / sub / item.name
+                    if not link.is_symlink():
+                        link.symlink_to(item)
+        self._git("init", "--quiet", "--initial-branch=amp-base")
+        self._git(
+            "fetch", "--quiet", "--no-tags", str(self.input_dir / "workspace.bundle"),
+            f"{_BASE_REF}:{_BASE_REF}",
+        )  # fmt: skip
+        self._git("checkout", "--quiet", "--detach", self.run.base_commit)
+
+    def _git(self, *args: str) -> None:
+        subprocess.run(  # noqa: S603 - fixed git arguments in the runner's own repository
+            ["git", "-c", "core.hooksPath=/dev/null", "-c", "protocol.ext.allow=never", *args],  # noqa: S607
+            cwd=self.repo,
+            env={**self.environment(), "GIT_CONFIG_NOSYSTEM": "1"},
+            check=True,
+            capture_output=True,
+        )
+
+    def _forwarder_listens(self) -> bool:
+        """The forwarder answers: a TLS handshake as the runtime makes it, verified for the
+        host-service name against the forwarder's CA (a plain connection where there is no
+        CA, in T1). A plain connection would be a failed handshake in the forwarder's log."""
+        context: ssl.SSLContext | None = None
+        if self.forwarder_ca.exists():
+            context = ssl.create_default_context(cafile=str(self.forwarder_ca))
+            context.set_alpn_protocols(["http/1.1"])
+        deadline = time.monotonic() + self.forwarder_wait_s
+        while True:
+            try:
+                with socket.create_connection(self.forwarder, timeout=2) as connection:
+                    if context is not None:
+                        context.wrap_socket(connection, server_hostname=FORWARDER_NAME).close()
+                return True
+            except OSError as error:
+                self.forwarder_error = f"{type(error).__name__}: {error}"
+            if time.monotonic() > deadline:
+                return False
+            time.sleep(0.5)
+
+    def microbox_command(self) -> list[str]:
+        command = [self.microbox, "run", "--task", agent_command(self.run.task)]
+        for profile in self.run.profiles:
+            command += ["--profile", profile]
+        return [
+            *command,
+            "--base", self.run.base_commit,
+            "--image", self.run.microbox_image,
+            "--events-dir", str(self.events_dir),
+            "--state-dir", str(self.state_dir),
+            "--json",
+        ]  # fmt: skip
+
+    def _microbox(self) -> None:
+        limit_s = self.run.wall_clock_limit_ms / 1000
+        process = subprocess.Popen(  # noqa: S603 - microbox with arguments built here
+            self.microbox_command(),
+            cwd=self.repo,
+            env=self.environment(),
+            stdout=subprocess.PIPE,
+            stderr=sys.stderr,
+            stdin=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+        try:
+            stdout, _ = process.communicate(timeout=max(0.0, limit_s - self.elapsed_ms() / 1000))
+        except subprocess.TimeoutExpired:
+            self._limit_reached(process)
+            return
+        summary = _json_object(stdout)
+        self.outcome.microbox = {"exit_code": process.returncode, "summary": summary}
+        events_file = summary.get("events_file") if summary else None
+        self.outcome.events = relabel(self._read_events(events_file), self.run.run_id)
+        patch_file = summary.get("patch_file") if summary else None
+        if isinstance(patch_file, str) and summary and summary.get("status") == "succeeded":
+            self.outcome.patch = self._resolve(patch_file).read_bytes()
+        if not any(e.get("type") == "run_finished" for e in self.outcome.events):
+            self.outcome.finish(
+                "internal_error",
+                _EXIT_INTERNAL_ERROR,
+                f"microbox exited {process.returncode} without a run_finished event",
+                self.elapsed_ms(),
+            )
+
+    def _limit_reached(self, process: "subprocess.Popen[bytes]") -> None:
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(process.pid, signal.SIGKILL)
+        process.wait()
+        # Destroys every box this state directory knows, running or left over (INV-41).
+        stopped = subprocess.run(  # noqa: S603 - microbox with fixed arguments
+            [self.microbox, "stop", "--all", "--state-dir", str(self.state_dir), "--json"],
+            cwd=self.repo,
+            env=self.environment(),
+            capture_output=True,
+            timeout=_STOP_TIMEOUT_S,
+            check=False,
+        )
+        self.outcome.microbox = {
+            "exit_code": None,
+            "stop_all": {"exit_code": stopped.returncode, "result": _json_object(stopped.stdout)},
+        }
+        written = sorted(self.events_dir.glob("*.jsonl"))
+        if written:
+            records = relabel(written[0].read_bytes(), self.run.run_id)
+            # A record microbox did not finish writing when it was killed is dropped.
+            self.outcome.events = [e for e in records if e.get("type") != "run_finished"]
+        limit_ms = self.run.wall_clock_limit_ms
+        self.outcome.record("limit_reached", limit="wall_clock", limit_ms=limit_ms)
+        error = (
+            f"the sandbox service's wall-clock limit of {limit_ms} ms (box setup included)"
+            " was reached; the box was stopped"
+        )
+        if stopped.returncode != 0:
+            self.outcome.finish(
+                "internal_error",
+                _EXIT_INTERNAL_ERROR,
+                f"{error}, but microbox stop --all exited {stopped.returncode}",
+                self.elapsed_ms(),
+            )
+            return
+        self.outcome.finish("limit_reached", _EXIT_LIMIT_REACHED, error, self.elapsed_ms())
+
+    def _resolve(self, path: str) -> Path:
+        candidate = Path(path)
+        return candidate if candidate.is_absolute() else self.repo / candidate
+
+    def _read_events(self, events_file: object) -> bytes:
+        if isinstance(events_file, str):
+            with contextlib.suppress(OSError):
+                return self._resolve(events_file).read_bytes()
+        written = sorted(self.events_dir.glob("*.jsonl"))
+        return written[0].read_bytes() if written else b""
+
+
+def _json_object(raw: bytes) -> dict[str, object] | None:
+    for line in reversed(raw.decode("utf-8", errors="replace").splitlines()):
+        with contextlib.suppress(ValueError):
+            value = cast(object, json.loads(line))
+            if isinstance(value, dict):
+                return cast(dict[str, object], value)
+    return None
+
+
+def _describe(error: BaseException) -> str:
+    if isinstance(error, subprocess.CalledProcessError):
+        stderr = cast(bytes | None, error.stderr) or b""
+        command = cast(Sequence[str], error.cmd)
+        step = next((part for part in command[5:] if not part.startswith("-")), "git")
+        return f"git {step} failed: {stderr.decode(errors='replace').strip()}"
+    return str(error)
+
+
+def result_line(document: dict[str, object]) -> str:
+    return RESULT_MARKER + base64.b64encode(json.dumps(document).encode()).decode("ascii")
+
+
+def parse_result(log: str) -> dict[str, object] | None:
+    """The result document from a container log, or ``None`` when there is none."""
+    for line in reversed(log.splitlines()):
+        if line.startswith(RESULT_MARKER):
+            try:
+                value = cast(object, json.loads(base64.b64decode(line[len(RESULT_MARKER) :])))
+            except ValueError:
+                return None
+            return cast(dict[str, object], value) if isinstance(value, dict) else None
+    return None
+
+
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(prog="amp-microvm-runner")
+    commands = parser.add_subparsers(dest="command", required=True)
+    gate = commands.add_parser("gate", help="wait until the pod's NetworkPolicy is enforced")
+    gate.add_argument("--canary", required=True, help="host:port every run pod is denied")
+    gate.add_argument("--timeout", type=float, default=120.0, help="seconds")
+    run = commands.add_parser("run", help="run microbox for the run in --input")
+    run.add_argument("--input", type=Path, default=INPUT_DIR)
+    run.add_argument("--work", type=Path, default=WORK_DIR)
+    args = parser.parse_args(argv)
+    if args.command == "gate":
+        if wait_for_policy(args.canary, timeout_s=args.timeout):
+            print(f"the pod's NetworkPolicy is enforced: {args.canary} is blocked", flush=True)
+            return
+        message = (
+            f"the pod's NetworkPolicy is not enforced: {args.canary} was still reachable"
+            f" after {int(args.timeout)} s; the run does not start"
+        )
+        with contextlib.suppress(OSError):
+            Path("/dev/termination-log").write_text(message)
+        raise SystemExit(message)
+    try:
+        run_input = RunInput.load(args.input / "run.json")
+    except (OSError, ValueError, KeyError) as error:
+        raise SystemExit(f"amp-microvm-runner: unusable run input: {error}") from error
+    outcome = Runner(run_input, input_dir=args.input, work_dir=args.work).execute()
+    print(result_line(outcome.document()), flush=True)
+
+
+if __name__ == "__main__":
+    main()

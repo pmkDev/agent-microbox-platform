@@ -1,0 +1,53 @@
+image:
+  # AMP's own image, built from this repository and imported into k3s by ./setup.
+  # Built from main, it is also published signed as ghcr.io/pmkdev/amp-key-proxy (docs/setup.md,
+  # Published images); ./setup does not pull it.
+  repository: localhost/amp/key-proxy
+  tag: ""
+  # When set, the image is referenced by digest instead of tag.
+  digest: ""
+  pullPolicy: Never
+
+port: 8080
+
+# The upstream the key proxy forwards to (spec: mock, Ollama or Anthropic) and the
+# NetworkPolicy egress that reaches exactly it and nothing else.
+upstream:
+  name: mock
+  url: http://amp-mock-model.amp.svc:8080
+  countTokens: true
+  egress:
+    to:
+      - podSelector:
+          matchLabels:
+            app.kubernetes.io/name: amp-mock-model
+    ports:
+      - {port: 8080, protocol: TCP}
+
+# The credential comes from a Secret that is NOT rendered by this chart, so its value never
+# passes through Helm values or release records. ./setup creates it with a dummy value;
+# a real value is injected at deploy time, only here, and never on a developer machine.
+credential:
+  # false for an upstream that needs no credential (Ollama): then the pod mounts no Secret
+  # and the proxy injects nothing.
+  enabled: true
+  secretName: amp-model-credential
+  secretKey: credential
+  # x-api-key for an API key; authorization (Bearer) for a federated token.
+  header: x-api-key
+
+# The kill switch (amp kill): a ConfigMap, <release>-kill-switch, that the proxy watches.
+# While its key `state` is `active`, the proxy refuses every call with 503 and forwards
+# nothing.
+killSwitch:
+  enabled: true
+
+# Who may call the key proxy: only the PII service (NetworkPolicy peers).
+callers:
+  - podSelector:
+      matchLabels:
+        app.kubernetes.io/name: amp-pii-service
+
+resources:
+  requests: {cpu: 50m, memory: 32Mi}
+  limits: {memory: 128Mi}

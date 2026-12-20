@@ -1,0 +1,1 @@
+{"schema_version":1,"run_id":"20261219T193214Z-b85fa8c258ae9afd","status":"limit_reached","exit_code":5,"events_file":"/tmp/microbox-test-amp-limit-30060-0/events/20261219T193214Z-b85fa8c258ae9afd.jsonl","patch_file":null,"error":"wall_clock limit reached; the box was destroyed"}

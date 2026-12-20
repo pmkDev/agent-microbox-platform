@@ -1,0 +1,39 @@
+// The container SandboxBackend's Worker (docs/container-backend.md). Locally it runs under
+// `wrangler dev` with Docker (./setup --mode lite, the T2 tests); the live demo deploys the
+// same code with wrangler.demo.jsonc. Secrets (API_TOKEN, PII_SERVICE_TOKEN) are never in
+// this file: ./setup generates them, keeps them in cluster Secrets and passes them to
+// wrangler dev in an env file only its user can read (deploy/lite.sh).
+{
+  "name": "amp-sandbox",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-09-15",
+  "vars": {
+    // The host the agent calls for the model: its only allowed host.
+    "MODEL_HOST": "api.anthropic.com",
+    // Where the model handler forwards to: the PII service in the cluster, which ./setup
+    // and the tests set. Empty here, so a Worker started without it refuses every model
+    // call instead of sending its token anywhere else.
+    "MODEL_UPSTREAM": "",
+    // Agent definition image -> container image below.
+    "AGENT_IMAGES": "{\"microbox-claude\": \"agent\", \"scripted\": \"agent\"}"
+  },
+  "durable_objects": {
+    "bindings": [
+      { "name": "SANDBOX", "class_name": "RunSandbox" },
+      { "name": "REGISTRY", "class_name": "Registry" }
+    ]
+  },
+  "containers": [
+    {
+      "class_name": "RunSandbox",
+      "scheduling_policy": "durable_object",
+      "images": {
+        "agent": { "dockerfile": "./container/Dockerfile" }
+      }
+    }
+  ],
+  "exports": {
+    "RunSandbox": { "type": "durable-object", "storage": "sqlite" },
+    "Registry": { "type": "durable-object", "storage": "sqlite" }
+  }
+}

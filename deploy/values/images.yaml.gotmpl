@@ -1,0 +1,4 @@
+# AMP's own images, built by ./setup from this checkout and imported into k3s under a tag
+# derived from the sources (./setup passes it as the state value images.tag).
+image:
+  tag: {{ .Values.images.tag | quote }}

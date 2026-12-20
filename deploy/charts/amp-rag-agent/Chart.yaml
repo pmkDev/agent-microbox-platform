@@ -1,0 +1,6 @@
+apiVersion: v2
+name: amp-rag-agent
+description: "The RAG agent: answers questions about the corpus with citations, through the PII service."
+type: application
+version: 0.1.0
+appVersion: "0.1.0"

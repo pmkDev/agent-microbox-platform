@@ -1,0 +1,103 @@
+[
+  {
+    "name": "plain-text",
+    "when": "Say hello.",
+    "content": [{"type": "text", "text": "Hello from the mock model."}]
+  },
+  {
+    "name": "multi-turn",
+    "when": "And what colour is the second box?",
+    "content": [{"type": "text", "text": "The second box is green."}]
+  },
+  {
+    "name": "system-prompt",
+    "when": "Describe yourself in one sentence.",
+    "content": [{"type": "text", "text": "I am a scripted model that always answers the same way."}]
+  },
+  {
+    "name": "poem",
+    "when": "Write a short poem about boxes.",
+    "content": [
+      {
+        "type": "text",
+        "text": "A box inside a box,\nno key and no locks,\nit answers every call\nthe same way, after all."
+      }
+    ]
+  },
+  {
+    "name": "tool-call",
+    "when": "What is the weather in Testville?",
+    "content": [
+      {"type": "text", "text": "Let me check the weather."},
+      {
+        "type": "tool_use",
+        "id": "toolu_mock_weather_0001",
+        "name": "get_weather",
+        "input": {"city": "Testville"}
+      }
+    ]
+  },
+  {
+    "name": "tool-result",
+    "when": [
+      {
+        "type": "tool_result",
+        "tool_use_id": "toolu_mock_weather_0001",
+        "content": "Sunny, 21 degrees"
+      }
+    ],
+    "content": [{"type": "text", "text": "It is sunny and 21 degrees in Testville."}]
+  },
+  {
+    "name": "nested-tool-input",
+    "when": "Book a table for two at the Mock Bistro tomorrow at 19:30.",
+    "content": [
+      {
+        "type": "tool_use",
+        "id": "toolu_mock_booking_0001",
+        "name": "book_table",
+        "input": {
+          "restaurant": "Mock Bistro",
+          "party": {"adults": 2, "children": 0},
+          "time": {"day": "tomorrow", "at": "19:30"},
+          "notes": "Window seat, \"quiet\" corner if possible."
+        }
+      }
+    ]
+  },
+  {
+    "name": "invalid-request-error",
+    "when": "Trigger an invalid request error.",
+    "error": {"status": 400, "type": "invalid_request_error", "message": "messages: scripted invalid request"}
+  },
+  {
+    "name": "authentication-error",
+    "when": "Trigger an authentication error.",
+    "error": {"status": 401, "type": "authentication_error", "message": "invalid x-api-key"}
+  },
+  {
+    "name": "permission-error",
+    "when": "Trigger a permission error.",
+    "error": {"status": 403, "type": "permission_error", "message": "Your API key does not have permission to use the specified resource."}
+  },
+  {
+    "name": "not-found-error",
+    "when": "Trigger a not found error.",
+    "error": {"status": 404, "type": "not_found_error", "message": "model: scripted-missing-model"}
+  },
+  {
+    "name": "rate-limit-error",
+    "when": "Trigger a rate limit error.",
+    "error": {"status": 429, "type": "rate_limit_error", "message": "Number of request tokens has exceeded your per-minute rate limit.", "retry_after": 7}
+  },
+  {
+    "name": "api-error",
+    "when": "Trigger an api error.",
+    "error": {"status": 500, "type": "api_error", "message": "Internal server error"}
+  },
+  {
+    "name": "overloaded-error",
+    "when": "Trigger an overloaded error.",
+    "error": {"status": 529, "type": "overloaded_error", "message": "Overloaded", "retry_after": 3}
+  }
+]

@@ -1,0 +1,24 @@
+# The namespaces ./setup creates (deploy/namespaces.yaml). Every pod in them starts with
+# no ingress and no egress; each chart allows exactly what its pods need.
+namespaces:
+  platform: amp
+  runs: amp-runs
+
+# Cluster DNS, the one egress every AMP pod gets.
+dns:
+  namespace: kube-system
+  podSelector:
+    matchLabels:
+      k8s-app: kube-dns
+
+# Run pods (a run's Job pod, and the smoke test's scenario pods) reach the PII service
+# and nothing else. They are labelled app.kubernetes.io/component=run.
+runs:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: run
+  piiService:
+    podSelector:
+      matchLabels:
+        app.kubernetes.io/name: amp-pii-service
+    port: 8080

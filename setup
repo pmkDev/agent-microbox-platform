@@ -1,0 +1,608 @@
+#!/usr/bin/env bash
+# ./setup: install, configure and verify AMP on this machine in one idempotent pass.
+#
+# Every step checks its target state first and reports [already done] when it is there,
+# so a second run changes nothing and a run after a failure repairs. Order (spec, Setup
+# and teardown): KVM, machine size, tools, mode, model upstream; then the pinned tools,
+# k3s, Ollama on the host (only with --upstream ollama), AMP's images, namespaces,
+# dummy secrets, the monitoring secrets, one `helmfile apply`, the smoke test (the
+# PII round trip and one run of each catalog scenario) and the alert test with their evidence, and the check that no real key is in the cluster.
+#
+# Full and lite mode deploy the same stack and differ in the sandbox backend: lite mode
+# runs the container backend's Worker under `wrangler dev` on this machine (deploy/lite.sh),
+# whose sandboxes' model calls take the same path as full mode's (PII service, key proxy);
+# full mode runs agent-microbox in one Kubernetes Job per run, with the forwarder and
+# /dev/kvm through the KVM device plugin (deploy/microvm.sh, docs/microvm-backend.md).
+# Nothing here needs or accepts a real API key.
+set -euo pipefail
+
+AMP_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=deploy/lib.sh
+. "$AMP_ROOT/deploy/lib.sh"
+# shellcheck source=deploy/ollama.sh
+. "$AMP_ROOT/deploy/ollama.sh"
+# shellcheck source=deploy/monitoring.sh
+. "$AMP_ROOT/deploy/monitoring.sh"
+# shellcheck source=deploy/scenarios.sh
+. "$AMP_ROOT/deploy/scenarios.sh"
+# shellcheck source=deploy/corpus.sh
+. "$AMP_ROOT/deploy/corpus.sh"
+# shellcheck source=deploy/lite.sh
+. "$AMP_ROOT/deploy/lite.sh"
+# shellcheck source=deploy/microvm.sh
+. "$AMP_ROOT/deploy/microvm.sh"
+
+usage() {
+  cat <<'EOF'
+Usage: ./setup [--mode full|lite] [--upstream mock|ollama] [--non-interactive]
+               [--allow-undersized] [--rerun-smoke] [--no-monitoring | --monitoring]
+               [--corpus job-radar=<snapshot.json>]
+
+  --mode full|lite     Full mode needs KVM (microVMs); lite mode runs without it.
+                       Default: the mode of the last run, else asked (full when KVM works).
+  --upstream mock|ollama
+                       The key proxy's model upstream: the mock model, or Ollama on this
+                       machine (needs an NVIDIA GPU). Default: the last run's, else asked
+                       when a GPU is here, else mock.
+  --non-interactive    Ask nothing; take the default mode, never prompt for sudo.
+  --allow-undersized   Continue on a machine below the minimum size, with a warning
+                       (CI runners; this ticket's stack fits in 4 cores and 16 GB).
+  --rerun-smoke        Run the smoke test and the alert test even if they passed for this
+                       deployment.
+  --no-monitoring      Skip Langfuse, Prometheus, Grafana and Alertmanager (small machines).
+  --monitoring         Deploy them again. Default: the choice of the last run, else deploy.
+  --corpus job-radar=<snapshot.json>
+                       Let the RAG agent answer from real postings: a snapshot made with
+                       job-radar's CLI, imported into the ignored folder local/corpus/ and
+                       the cluster, never committed. Without it: the invented corpus.
+
+  AMP_SLACK_WEBHOOK_URL=<incoming webhook URL> routes alerts to Slack; without it (and
+  without an answer to the prompt) alerts stay in Alertmanager.
+EOF
+}
+
+mode=""
+allow_undersized=0
+rerun_smoke=0
+monitoring_request=""
+upstream=""
+corpus=""
+while [ $# -gt 0 ]; do
+  case $1 in
+    --mode) mode=${2:-}; shift 2 ;;
+    --mode=*) mode=${1#--mode=}; shift ;;
+    --upstream) upstream=${2:-}; shift 2 ;;
+    --upstream=*) upstream=${1#--upstream=}; shift ;;
+    --non-interactive) AMP_NON_INTERACTIVE=1; shift ;;
+    --allow-undersized) allow_undersized=1; shift ;;
+    --rerun-smoke) rerun_smoke=1; shift ;;
+    --no-monitoring) monitoring_request=off; shift ;;
+    --monitoring) monitoring_request=on; shift ;;
+    --corpus) corpus=${2:-}; shift 2 ;;
+    --corpus=*) corpus=${1#--corpus=}; shift ;;
+    -h | --help) usage; exit 0 ;;
+    *) usage >&2; exit 2 ;;
+  esac
+done
+case $mode in "" | full | lite) ;; *) usage >&2; exit 2 ;; esac
+case $upstream in "" | mock | ollama) ;; *) usage >&2; exit 2 ;; esac
+
+# Proposed minimums (spec, Modes, platforms and machine); block 1 measures and corrects them.
+FULL_CORES=8 FULL_RAM_GB=32 FULL_RAM_GB_WSL=24 FULL_DISK_GB=150
+LITE_CORES=6 LITE_RAM_GB=24 LITE_DISK_GB=60
+
+is_wsl() { grep -qi microsoft /proc/sys/kernel/osrelease 2>/dev/null; }
+
+# --- 1. KVM -----------------------------------------------------------------------------
+amp_step "KVM (full mode runs coding agents in microVMs)"
+kvm_ok=0
+kvm_problem=""
+kvm_fix=()
+if [ ! -c /dev/kvm ]; then
+  kvm_problem="/dev/kvm does not exist: this machine exposes no hardware virtualization"
+  if is_wsl; then
+    kvm_fix=("Enable nested virtualization for WSL2: in %UserProfile%\\.wslconfig on Windows set"
+      "  [wsl2]" "  nestedVirtualization=true"
+      "then run 'wsl --shutdown' in PowerShell and start WSL again. The CPU must support"
+      "virtualization (Intel VT-x or AMD-V) and have it enabled in the firmware.")
+  else
+    kvm_fix=("Enable Intel VT-x or AMD-V in the firmware and load the kvm_intel or kvm_amd module.")
+  fi
+elif (exec 3<>/dev/kvm) 2>/dev/null; then
+  kvm_ok=1
+  amp_ok "/dev/kvm exists and opens read-write: full mode is possible"
+elif ! amp_is_root && ! grep -qx kvm <<<"$(id -nG "$(id -un)" | tr ' ' '\n')"; then
+  kvm_problem="your user is not in the kvm group"
+  kvm_fix=("sudo usermod -aG kvm \"\$USER\""
+    "then log in again (on WSL2: 'wsl --shutdown' in PowerShell, then start WSL again).")
+elif ! amp_is_root && ! grep -qx kvm <<<"$(id -nG | tr ' ' '\n')"; then
+  kvm_problem="your user is in the kvm group, but this login session is not yet"
+  kvm_fix=("Log in again (on WSL2: 'wsl --shutdown' in PowerShell, then start WSL again).")
+else
+  kvm_problem="/dev/kvm cannot be opened read-write"
+  kvm_fix=("ls -l /dev/kvm should show group kvm with rw for the group (crw-rw---- root kvm);"
+    "if not: sudo chgrp kvm /dev/kvm && sudo chmod 660 /dev/kvm")
+fi
+if [ "$kvm_ok" = 0 ]; then
+  amp_info "Full mode is not possible: $kvm_problem." "To fix it:"
+  amp_info "${kvm_fix[@]/#/  }"
+  amp_ok "lite mode only (containers instead of microVMs; they isolate less)"
+fi
+
+# --- 2. Machine size --------------------------------------------------------------------
+amp_step "Machine size"
+cores=$(nproc)
+ram_gb=$(awk '/^MemTotal:/ { printf "%d", $2 / 1000000 + 0.5 }' /proc/meminfo)
+disk_gb=$(df -Pk /var/lib | awk 'NR == 2 { printf "%d", $4 / 1000000 }')
+full_ram=$FULL_RAM_GB
+is_wsl && full_ram=$FULL_RAM_GB_WSL
+amp_info "$cores cores, $ram_gb GB RAM, $disk_gb GB free disk under /var/lib"
+size_full_ok=1
+size_lite_ok=1
+{ [ "$cores" -ge "$FULL_CORES" ] && [ "$ram_gb" -ge "$full_ram" ] && [ "$disk_gb" -ge "$FULL_DISK_GB" ]; } || size_full_ok=0
+{ [ "$cores" -ge "$LITE_CORES" ] && [ "$ram_gb" -ge "$LITE_RAM_GB" ] && [ "$disk_gb" -ge "$LITE_DISK_GB" ]; } || size_lite_ok=0
+amp_info "proposed minimum, full mode: $FULL_CORES cores, $full_ram GB RAM, $FULL_DISK_GB GB disk" \
+  "proposed minimum, lite mode: $LITE_CORES cores, $LITE_RAM_GB GB RAM, $LITE_DISK_GB GB disk"
+if is_wsl && { [ "$ram_gb" -lt "$full_ram" ] || [ "$cores" -lt "$FULL_CORES" ]; }; then
+  amp_info "WSL2 gives this distribution only part of the host. Raise its limits in" \
+    "%UserProfile%\\.wslconfig on Windows, then run 'wsl --shutdown' in PowerShell:" \
+    "  [wsl2]" "  memory=${full_ram}GB" "  processors=$FULL_CORES"
+fi
+if [ "$size_lite_ok" = 1 ]; then
+  amp_ok "large enough for lite mode$([ "$size_full_ok" = 1 ] && echo " and full mode")"
+elif [ "$allow_undersized" = 1 ]; then
+  amp_warn "below the minimum for lite mode; continuing because of --allow-undersized"
+else
+  amp_die "this machine is below the minimum for lite mode" \
+    "Add cores, RAM or disk (see above), or pass --allow-undersized to try anyway."
+fi
+
+# --- 3. Tools ---------------------------------------------------------------------------
+amp_step "Tools"
+missing=()
+for tool in curl tar gzip sha256sum base64 git docker awk; do
+  command -v "$tool" >/dev/null 2>&1 || missing+=("$tool")
+done
+amp_is_root || command -v sudo >/dev/null 2>&1 || missing+=(sudo)
+if [ ${#missing[@]} -gt 0 ]; then
+  amp_die "missing: ${missing[*]}" \
+    "On Debian or Ubuntu: sudo apt-get install -y curl tar gzip coreutils git sudo" \
+    "Docker: https://docs.docker.com/engine/install/ (it builds AMP's images until they are published)."
+fi
+docker info >/dev/null 2>&1 ||
+  amp_die "docker is installed but its daemon cannot be reached" \
+    "Start it (sudo systemctl start docker) and add yourself to the docker group:" \
+    "sudo usermod -aG docker \"\$USER\", then log in again."
+if ! command -v k3s >/dev/null 2>&1 && [ "$(ps -p 1 -o comm= 2>/dev/null)" != systemd ]; then
+  amp_die "k3s needs systemd as the init system, and it is not running" \
+    "On WSL2: in /etc/wsl.conf set" "  [boot]" "  systemd=true" \
+    "then run 'wsl --shutdown' in PowerShell and start WSL again."
+fi
+amp_ok "curl, tar, gzip, sha256sum, base64, git, docker (daemon up)$(amp_is_root || echo ", sudo")"
+
+# --- 4. Mode ----------------------------------------------------------------------------
+amp_step "Mode"
+saved_mode=$(cat "$AMP_STATE_DIR/mode" 2>/dev/null || true)
+if [ -z "$mode" ] && [ -n "$saved_mode" ]; then
+  mode=$saved_mode
+fi
+if [ -z "$mode" ]; then
+  default=lite
+  [ "$kvm_ok" = 1 ] && [ "$size_full_ok" = 1 ] && default=full
+  if [ "$AMP_NON_INTERACTIVE" = 1 ] || [ ! -t 0 ]; then
+    mode=$default
+  elif [ "$kvm_ok" = 1 ]; then
+    read -r -p "    Mode, full (microVMs) or lite (containers) [$default]: " mode
+    mode=${mode:-$default}
+  else
+    read -r -p "    Only lite mode is possible here (see KVM above). Continue with lite? [Y/n]: " answer
+    case ${answer:-y} in y | Y | yes) mode=lite ;; *) amp_die "stopped; fix KVM and run ./setup again" ;; esac
+  fi
+fi
+case $mode in
+  full | lite) ;;
+  *) amp_die "unknown mode '$mode'; choose full or lite" ;;
+esac
+if [ "$mode" = full ] && [ "$kvm_ok" = 0 ]; then
+  amp_die "full mode needs KVM: $kvm_problem" "${kvm_fix[@]}" "Or run ./setup --mode lite."
+fi
+mkdir -p "$AMP_STATE_DIR"
+if [ "$saved_mode" = "$mode" ]; then
+  amp_already "$mode mode"
+else
+  printf '%s\n' "$mode" >"$AMP_STATE_DIR/mode"
+  amp_did "$mode mode"
+fi
+if [ "$mode" = lite ]; then
+  amp_lite_tools
+  amp_info "Lite mode runs coding agents in containers (Cloudflare Sandbox SDK under wrangler dev)," \
+    "which isolate less than microVMs: see docs/limits.md#lite-mode-limits."
+else
+  amp_info "Full mode runs coding agents in microVMs: agent-microbox in one Kubernetes Job per run," \
+    "with /dev/kvm through the KVM device plugin (docs/microvm-backend.md)."
+fi
+
+# --- 4b. Model upstream -----------------------------------------------------------------
+amp_step "Model upstream: the mock model, or Ollama on an NVIDIA GPU"
+amp_upstream_choose "$upstream"
+
+# --- 4c. Monitoring ---------------------------------------------------------------------
+amp_step "Monitoring (Langfuse, Prometheus, Grafana, Alertmanager)"
+saved_monitoring=$(cat "$AMP_STATE_DIR/monitoring" 2>/dev/null || true)
+monitoring=$(amp_monitoring_mode "$monitoring_request")
+if [ "$saved_monitoring" = "$monitoring" ]; then
+  amp_already "monitoring $monitoring"
+else
+  amp_did "monitoring $monitoring"
+fi
+[ "$monitoring" = on ] || amp_monitoring_off
+
+# --- 5. Pinned tools --------------------------------------------------------------------
+amp_step "Pinned tools: helm, helmfile, helm-diff"
+amp_install_tools
+
+# --- 6. k3s -----------------------------------------------------------------------------
+amp_step "k3s $K3S_VERSION (single-node Kubernetes)"
+if command -v k3s >/dev/null 2>&1 && [ ! -e "$AMP_K3S_MARKER" ]; then
+  amp_already "k3s $(amp_k3s_version) was here before setup; teardown leaves it installed"
+  [ "$(amp_k3s_version)" = "$K3S_VERSION" ] ||
+    amp_warn "AMP is tested on k3s $K3S_VERSION, this one is $(amp_k3s_version)"
+elif [ "$(amp_k3s_version)" = "$K3S_VERSION" ] && amp_sudo systemctl is-active --quiet k3s; then
+  amp_already "k3s $K3S_VERSION installed and running"
+else
+  scratch=$(mktemp -d)
+  amp_fetch "https://raw.githubusercontent.com/k3s-io/k3s/${K3S_VERSION/+/%2B}/install.sh" \
+    "$scratch/install.sh" "$K3S_INSTALL_SHA256"
+  # No ingress controller and no load balancer: AMP exposes nothing; the CLI reaches the
+  # cluster through port-forwards. The kubeconfig stays root-only (copied below).
+  amp_sudo env INSTALL_K3S_VERSION="$K3S_VERSION" \
+    INSTALL_K3S_EXEC="server --disable traefik --disable servicelb --write-kubeconfig-mode 0600" \
+    sh "$scratch/install.sh"
+  rm -rf "$scratch"
+  touch "$AMP_K3S_MARKER"
+  amp_did "k3s $K3S_VERSION installed; teardown uninstalls it"
+fi
+# The user's own copy of the root-only kubeconfig, readable by nobody else.
+tmp_kubeconfig=$(mktemp)
+amp_sudo cat "$AMP_K3S_KUBECONFIG" >"$tmp_kubeconfig"
+if cmp -s "$tmp_kubeconfig" "$AMP_KUBECONFIG"; then
+  rm -f "$tmp_kubeconfig"
+  amp_already "kubeconfig at $AMP_KUBECONFIG"
+else
+  install -m 0600 "$tmp_kubeconfig" "$AMP_KUBECONFIG"
+  rm -f "$tmp_kubeconfig"
+  amp_did "kubeconfig at $AMP_KUBECONFIG"
+fi
+for _ in $(seq 60); do amp_kubectl get --raw /readyz >/dev/null 2>&1 && break; sleep 2; done
+# The API server can answer before the node has registered; 'kubectl wait --all' fails at
+# once ("no matching resources found") when there is no node yet, so wait for one first.
+for _ in $(seq 90); do
+  [ -n "$(amp_kubectl get nodes -o name 2>/dev/null)" ] && break
+  sleep 2
+done
+amp_kubectl wait --for=condition=Ready node --all --timeout=180s >/dev/null ||
+  amp_die "the k3s node did not become Ready" "Look: sudo journalctl -u k3s"
+amp_look "KUBECONFIG=$AMP_KUBECONFIG k3s kubectl get nodes"
+
+# --- 6b. The upstream on the host -------------------------------------------------------
+# Ollama runs on the host, outside k3s, listening only on k3s's pod-network bridge, which
+# exists once k3s runs its first pod: so this comes after the node is Ready.
+amp_step "Model upstream: $AMP_UPSTREAM"
+amp_upstream_configure
+
+# --- 7. Images --------------------------------------------------------------------------
+# AMP's images, built from this checkout and imported into k3s (no registry). The tag is
+# a digest of the sources the images are built from, so a change rebuilds and redeploys
+# and an unchanged checkout finds its images already there.
+amp_step "AMP images"
+images=(
+  "key-proxy crates/key-proxy/Dockerfile"
+  "mock-model packages/amp-mock-model/Dockerfile"
+  "pii-service packages/amp-pii-service/Dockerfile"
+  "sandbox-service packages/amp-sandbox-service/Dockerfile"
+  "exporter packages/amp-exporter/Dockerfile"
+  "rag-agent packages/amp-rag-agent/Dockerfile"
+  "cli packages/amp-cli/Dockerfile"
+)
+# Full mode's run pods: the forwarder and the microVM runner (microbox, msb, cosign).
+if [ "$mode" = full ]; then
+  images+=("forwarder crates/forwarder/Dockerfile" "microvm-runner packages/amp-sandbox/Dockerfile.microvm-runner")
+fi
+source_digest() {
+  local file
+  git -C "$AMP_ROOT" ls-files -z --cached --others --exclude-standard -- Cargo.toml Cargo.lock crates pyproject.toml uv.lock \
+    .python-version packages | sort -z | while IFS= read -r -d '' file; do
+    [ -f "$AMP_ROOT/$file" ] && sha256sum "$AMP_ROOT/$file" | awk -v f="$file" '{ print $1, f }'
+  done | sha256sum | cut -c1-16
+}
+image_tag="src-$(source_digest)"
+for entry in "${images[@]}"; do
+  read -r name dockerfile <<<"$entry"
+  ref="localhost/amp/$name:$image_tag"
+  if [ -n "$(amp_sudo k3s ctr --namespace k8s.io images list --quiet "name==$ref")" ]; then
+    amp_already "$ref in k3s"
+    continue
+  fi
+  origin="docker had it"
+  if ! docker image inspect "$ref" >/dev/null 2>&1; then
+    amp_info "building $ref (the first build downloads base images, crates and wheels)"
+    docker build --provenance=false --sbom=false --file "$AMP_ROOT/$dockerfile" --tag "$ref" "$AMP_ROOT" >/dev/null
+    grep -qxF "$ref" "$AMP_BUILT_IMAGES" 2>/dev/null || printf '%s\n' "$ref" >>"$AMP_BUILT_IMAGES"
+    origin="built"
+  fi
+  docker save "$ref" | amp_sudo k3s ctr --namespace k8s.io images import - >/dev/null
+  amp_did "$ref imported into k3s ($origin)"
+done
+amp_look "sudo k3s ctr --namespace k8s.io images list --quiet | grep localhost/amp/"
+
+# --- 8. Namespaces ----------------------------------------------------------------------
+amp_step "Namespaces amp, amp-runs and amp-monitoring (restricted Pod Security)"
+if amp_kubectl diff --filename "$AMP_ROOT/deploy/namespaces.yaml" >/dev/null 2>&1; then
+  amp_already "namespaces amp, amp-runs and amp-monitoring"
+else
+  amp_kubectl apply --filename "$AMP_ROOT/deploy/namespaces.yaml" >/dev/null
+  amp_did "namespaces amp, amp-runs and amp-monitoring"
+fi
+
+# --- 9. Dummy secrets -------------------------------------------------------------------
+# Created here, not by Helm, so no secret value ever passes through Helm values or release
+# records; an existing Secret is never overwritten (a real value is injected at deploy
+# time, never on a developer machine).
+amp_step "Dummy secrets"
+# dummy_secret <name> <key> <dummy value> <what it is>
+dummy_secret() {
+  if amp_kubectl get secret --namespace amp "$1" >/dev/null 2>&1; then
+    amp_already "Secret amp/$1 ($4)"
+  else
+    # On stdin, never on a command line, where the process list would show it.
+    amp_secret_apply amp "$1" "$2" "$3"
+    amp_did "Secret amp/$1 ($4) with the dummy $3"
+  fi
+}
+dummy_secret amp-model-credential credential "$AMP_DUMMY_CREDENTIAL" "the key proxy's model credential"
+dummy_secret amp-rag-postgres password dummy-postgres-0000 "the RAG agent's Postgres password"
+if [ "$mode" = full ]; then
+  # Not a credential: the forwarder's server certificate for the box's host service.
+  amp_microvm_forwarder_tls
+fi
+amp_info "The key proxy is the only pod that mounts the model credential. Locally it never" \
+  "holds a real key."
+
+# --- 9a. Monitoring secrets -------------------------------------------------------------
+if [ "$monitoring" = on ]; then
+  amp_step "Monitoring secrets (generated here, kept in the cluster only)"
+  amp_monitoring_secrets
+fi
+
+# --- 9b. The RAG agent's corpus --------------------------------------------------------
+amp_step "The RAG agent's corpus: $([ -n "$corpus" ] && echo "a job-radar snapshot, imported locally" ||
+  echo "the invented one (ADR-0008)")"
+amp_corpus_configure "$corpus" "$image_tag"
+
+# --- 9c. Lite mode: the container backend's Worker, before the platform ------------------
+# Its tokens, before the platform: the sandbox service and the PII service mount them. The
+# Worker itself starts after the platform (10b), because it sends model calls to the PII
+# service's ClusterIP; after k3s, whose cni0 bridge address it listens on.
+sandbox_backend=fake
+worker_address=""
+worker_token_digest=""
+pii_url=""
+microvm_enabled=false
+kvm_group=0
+if [ "$mode" = full ]; then
+  sandbox_backend=microvm
+  microvm_enabled=true
+  kvm_group=$(amp_microvm_kvm_group)
+fi
+if [ "$mode" = lite ]; then
+  amp_step "Container backend: the Worker's packages, tokens and host firewall (lite mode)"
+  for _ in $(seq 60); do grep -q inet <<<"$(ip -4 -o addr show dev cni0 2>/dev/null)" && break; sleep 2; done
+  worker_address=$(amp_lite_worker_address)
+  amp_lite_packages
+  if amp_lite_legacy_model_down; then
+    amp_did "the mock model's container $AMP_LITE_MODEL_CONTAINER of an older lite mode removed (model calls go through the PII service now)"
+  fi
+  amp_lite_tokens
+  amp_lite_env_file
+  worker_token_digest=$(amp_lite_token_digest)
+  amp_lite_fw_install
+  sandbox_backend=container
+fi
+
+# --- 10. helmfile apply -----------------------------------------------------------------
+amp_step "Platform: one helmfile apply (deploy/helmfile.yaml)"
+# The API server as the PII service's NetworkPolicy sees it (for TokenReview): the
+# endpoint behind the kubernetes Service, and the Service's own address.
+api_values="$AMP_STATE_DIR/helmfile-values.yaml"
+{
+  echo "kubeApiServer:"
+  echo "  endpoints:"
+  # shellcheck disable=SC2016 # Go templates, not shell
+  amp_kubectl get endpointslices --namespace default --selector kubernetes.io/service-name=kubernetes \
+    --output go-template='{{range .items}}{{$port := (index .ports 0).port}}{{range .endpoints}}{{range .addresses}}    - {address: "{{.}}", port: {{$port}}}{{"\n"}}{{end}}{{end}}{{end}}'
+  amp_kubectl get service kubernetes --namespace default \
+    --output go-template='    - {address: "{{.spec.clusterIP}}", port: {{(index .spec.ports 0).port}}}{{"\n"}}'
+} >"$api_values"
+helmfile_args=(--file "$AMP_HELMFILE" --state-values-set "images.tag=$image_tag" --state-values-file "$api_values"
+  --state-values-file "$AMP_UPSTREAM_VALUES" --state-values-file "$AMP_CORPUS_VALUES"
+  --state-values-set "monitoring.enabled=$([ "$monitoring" = on ] && echo true || echo false)"
+  --state-values-set "sandbox.backend=$sandbox_backend,sandbox.workerAddress=$worker_address,sandbox.workerTokenDigest=$worker_token_digest"
+  --state-values-set "microvm.enabled=$microvm_enabled,microvm.kvmGroup=$kvm_group")
+[ "$monitoring" = on ] && amp_monitoring_crds_marker
+# A release whose last upgrade failed has no diff, but is not deployed: sync it.
+not_deployed=$(helm list --all-namespaces --filter '^amp-' --failed --pending --short 2>/dev/null || true)
+set +e
+helmfile "${helmfile_args[@]}" diff --detailed-exitcode --suppress-secrets >"$AMP_STATE_DIR/helmfile-diff.log" 2>&1
+diff_status=$?
+set -e
+if [ "$diff_status" = 0 ] && [ -z "$not_deployed" ]; then
+  amp_already "every release as declared and deployed"
+elif [ "$diff_status" = 0 ] || [ "$diff_status" = 2 ]; then
+  command=apply
+  [ -n "$not_deployed" ] && command=sync
+  helmfile "${helmfile_args[@]}" "$command" >"$AMP_STATE_DIR/helmfile-$command.log" 2>&1 ||
+    amp_die "helmfile $command failed" "Look: $AMP_STATE_DIR/helmfile-$command.log" \
+      "and: KUBECONFIG=$AMP_KUBECONFIG k3s kubectl get pods --all-namespaces"
+  amp_did "every release applied and ready (helmfile $command)"
+else
+  amp_die "helmfile diff failed" "Look: $AMP_STATE_DIR/helmfile-diff.log"
+fi
+amp_corpus_cleanup "$corpus"
+
+# --- 10b. Lite mode: the Worker under wrangler dev ----------------------------------------
+if [ "$mode" = lite ]; then
+  amp_step "Container backend: the Worker under wrangler dev (lite mode)"
+  pii_url=$(amp_lite_pii_url)
+  amp_lite_worker "$worker_address" "$pii_url"
+  amp_info "A sandbox's model call goes to the PII service ($pii_url), then the key proxy and its" \
+    "upstream, as in full mode; the Worker holds no model credential."
+  amp_look "tail -f $AMP_LITE_DIR/wrangler.log" \
+    "sudo iptables -S | grep $AMP_LITE_FW_TAG   (the sandboxes' host firewall)" \
+    "docker ps --filter name=-amp-sandbox-RunSandbox-   (one container and one egress sidecar per run)"
+fi
+if [ "$mode" = full ]; then
+  amp_microvm_wait_for_kvm
+  amp_look "KUBECONFIG=$AMP_KUBECONFIG k3s kubectl get jobs,pods --namespace amp-runs   (one Job per run)"
+fi
+amp_info "Now running in namespace amp: mock model, key proxy, PII service with Redis," \
+  "RAG agent with Postgres and pgvector, sandbox service ($sandbox_backend backend), exporter."
+amp_look "KUBECONFIG=$AMP_KUBECONFIG k3s kubectl get pods --namespace amp" \
+  "KUBECONFIG=$AMP_KUBECONFIG k3s kubectl logs --namespace amp deploy/amp-key-proxy" \
+  "KUBECONFIG=$AMP_KUBECONFIG k3s kubectl port-forward --namespace amp svc/amp-rag-agent 8081:8080, then" \
+  "  curl -s localhost:8081/ask -d '{\"session\": \"chat-1\", \"question\": \"Wie hoch ist das Gehalt für" \
+  "  die Stelle Projektleiter:in Tiefbau (m/w/d) bei Kranichsand Logistik AG in Ostwaldenau?\"}'" \
+  "  (the mock model answers the RAG eval's questions, packages/amp-eval/src/amp_eval/datasets/rag.json)"
+if [ "$AMP_UPSTREAM" = ollama ]; then
+  amp_info "The key proxy's upstream is Ollama on this machine ($OLLAMA_MODEL); the mock model" \
+    "runs but nothing reaches it."
+fi
+[ "$monitoring" = on ] && amp_monitoring_look
+
+# --- 11. Smoke test ---------------------------------------------------------------------
+# Scenario (c), the PII round trip, run by `amp run pii-round-trip` in a run pod with the
+# forwarder's identity, through PII service and key proxy to the mock model.
+amp_step "Smoke test: $([ "$AMP_UPSTREAM" = ollama ] && echo "one model call to Ollama" ||
+  echo "scenario (c), PII round trip, against the mock model")"
+evidence="$AMP_ROOT/docs/evidence/setup/smoke-pii-round-trip.json"
+fingerprint="$mode $(amp_k3s_version) $image_tag $(git -C "$AMP_ROOT" ls-files -z --cached --others --exclude-standard -- deploy |
+  sort -z | xargs -0 sha256sum | sha256sum | cut -c1-16)"
+if [ "$AMP_UPSTREAM" = ollama ]; then
+  # The PII round trip reads the mock's echo; through Ollama one model call proves the path.
+  amp_ollama_smoke
+elif [ "$rerun_smoke" = 0 ] && [ "$(cat "$AMP_STATE_DIR/smoke-passed" 2>/dev/null)" = "$fingerprint" ] &&
+  [ -s "$evidence" ]; then
+  amp_already "passed for this deployment; evidence in ${evidence#"$AMP_ROOT"/}"
+else
+  rm -f "$AMP_STATE_DIR/smoke-passed"
+  pod=amp-smoke-pii-round-trip
+  set +e
+  helm test amp-smoke --namespace amp-runs --timeout 10m >"$AMP_STATE_DIR/smoke.log" 2>&1
+  test_status=$?
+  set -e
+  # The scenario's JSON result is the container's termination message.
+  result=$(amp_kubectl get pod --namespace amp-runs "$pod" \
+    --output jsonpath='{.status.containerStatuses[0].state.terminated.message}' 2>/dev/null || true)
+  if [ "$test_status" != 0 ] || [ -z "$result" ]; then
+    amp_die "the smoke test failed" ${result:+"result: $result"} "Look: $AMP_STATE_DIR/smoke.log" \
+      "and: KUBECONFIG=$AMP_KUBECONFIG k3s kubectl logs --namespace amp-runs $pod"
+  fi
+  mkdir -p "$(dirname "$evidence")"
+  cat >"$evidence" <<EOF
+{
+  "evidence": "./setup smoke test: scenario (c), PII round trip, through PII service and key proxy to the mock model",
+  "command": "amp run pii-round-trip (in a run pod with the forwarder's service account)",
+  "recorded_at": "$(date -u +%Y-%m-%dT%H:%M:%SZ)",
+  "mode": "$mode",
+  "k3s": "$(amp_k3s_version)",
+  "images": "$image_tag",
+  "result": $result
+}
+EOF
+  printf '%s\n' "$fingerprint" >"$AMP_STATE_DIR/smoke-passed"
+  amp_did "passed; evidence in ${evidence#"$AMP_ROOT"/}"
+fi
+if [ "$AMP_UPSTREAM" = mock ]; then
+  amp_look "KUBECONFIG=$AMP_KUBECONFIG $AMP_TOOLS_DIR/bin/helm test amp-smoke --namespace amp-runs --logs"
+fi
+
+# --- 11, continued. The scenario catalog through the sandbox service -------------------
+# Every setup run, not only when something changed: each adds one stored run per scenario,
+# which is how seeded smoke-test runs fill the drift baselines (ADR-0007).
+amp_step "Smoke test: one run of each catalog scenario through the sandbox service ($sandbox_backend backend)"
+amp_scenario_runs "$mode" "$image_tag" "$sandbox_backend"
+amp_look "KUBECONFIG=$AMP_KUBECONFIG k3s kubectl port-forward --namespace amp svc/amp-sandbox-service 8080 &  then  amp runs"
+
+# --- 11a. Alert test --------------------------------------------------------------------
+if [ "$monitoring" = on ]; then
+  amp_step "Alert test: a synthetic alert through Alertmanager to the Slack receiver"
+  amp_monitoring_alert_test "$mode" "$image_tag" "$rerun_smoke"
+  amp_look "KUBECONFIG=$AMP_KUBECONFIG $AMP_TOOLS_DIR/bin/helm test amp-monitoring --namespace amp-monitoring --logs"
+fi
+
+# --- 11b. The sandbox scenarios -----------------------------------------------------------
+# Scenarios (a), (b) and (d) through the sandbox service with the scripted agents and the
+# mock model: `amp run <scenario>` from the CLI image on this machine, through a
+# port-forward to the sandbox service. Lite mode: the container backend; full mode: the
+# microVM backend.
+if [ "$mode" = lite ] || [ "$mode" = full ]; then
+  amp_step "Smoke test: scenarios (a) forbidden host, (b) key hunt, (d) coding task ($mode mode, $sandbox_backend backend)"
+  if [ "$mode" = lite ]; then
+    lite_fingerprint="$fingerprint $(amp_lite_fingerprint "$worker_address" "$pii_url")"
+  else
+    lite_fingerprint="$fingerprint microvm"
+  fi
+  if [ "$rerun_smoke" = 0 ] && [ "$(cat "$AMP_STATE_DIR/lite-smoke-passed" 2>/dev/null)" = "$lite_fingerprint" ]; then
+    amp_already "passed for this deployment; evidence in docs/evidence/setup/smoke-<scenario>.json"
+  else
+    rm -f "$AMP_STATE_DIR/lite-smoke-passed"
+    forward_port=18090
+    amp_kubectl port-forward --namespace amp svc/amp-sandbox-service "$forward_port:8080" \
+      >"$AMP_STATE_DIR/lite-port-forward.log" 2>&1 &
+    forward_pid=$!
+    trap 'kill "$forward_pid" 2>/dev/null || true' EXIT
+    for _ in $(seq 30); do
+      curl --silent --max-time 2 "http://127.0.0.1:$forward_port/runs" >/dev/null && break
+      sleep 1
+    done
+    for scenario in forbidden-host key-hunt coding-task; do
+      set +e
+      result=$(docker run --rm --network host "localhost/amp/cli:$image_tag" \
+        --url "http://127.0.0.1:$forward_port" run "$scenario" --timeout 900 2>"$AMP_STATE_DIR/smoke-$scenario.log")
+      scenario_status=$?
+      set -e
+      if [ "$scenario_status" != 0 ] || [ -z "$result" ]; then
+        amp_die "scenario $scenario failed" ${result:+"result: $result"} \
+          "Look: $AMP_STATE_DIR/smoke-$scenario.log" \
+          "and: $([ "$mode" = lite ] && echo "$AMP_LITE_DIR/wrangler.log" ||
+            echo "KUBECONFIG=$AMP_KUBECONFIG k3s kubectl logs --namespace amp deploy/amp-sandbox-service")"
+      fi
+      cat >"$AMP_ROOT/docs/evidence/setup/smoke-$scenario.json" <<EVIDENCE
+{
+  "evidence": "./setup smoke test ($mode mode): scenario $scenario through the sandbox service and the $sandbox_backend backend",
+  "command": "amp run $scenario (the scripted agent; the mock model is the upstream, behind the PII service and the key proxy)",
+  "recorded_at": "$(date -u +%Y-%m-%dT%H:%M:%SZ)",
+  "mode": "$mode",
+  "images": "$image_tag",
+  "result": $result
+}
+EVIDENCE
+      amp_info "$scenario: passed"
+    done
+    kill "$forward_pid" 2>/dev/null || true
+    trap - EXIT
+    printf '%s\n' "$lite_fingerprint" >"$AMP_STATE_DIR/lite-smoke-passed"
+    amp_did "passed; evidence in docs/evidence/setup/smoke-<scenario>.json"
+  fi
+fi
+
+# --- 12. No real key --------------------------------------------------------------------
+amp_step "No real key in the cluster"
+KUBECTL="k3s kubectl" "$AMP_ROOT/deploy/check-no-real-key.sh" | sed 's/^/    /'
+amp_ok "every credential in the cluster is a dummy"
+
+printf '\nsetup: %d step(s) done, %d already done (%s mode, monitoring %s).\n' \
+  "$AMP_COUNT_DONE" "$AMP_COUNT_ALREADY" "$mode" "$monitoring"
+# shellcheck disable=SC2016 # $PATH is printed for the user's shell to expand
+printf 'Use the platform:  export KUBECONFIG=%s PATH="%s:$PATH"\n' "$AMP_KUBECONFIG" "$AMP_TOOLS_DIR/bin"
+printf '  k3s kubectl port-forward --namespace amp svc/amp-sandbox-service 8080 &  then  amp runs\n'
+printf 'Remove everything again:  ./teardown\n'

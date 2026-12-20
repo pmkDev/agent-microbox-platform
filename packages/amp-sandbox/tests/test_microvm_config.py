@@ -1,0 +1,258 @@
+"""The microVM backend's configuration and the run pod it describes (T1).
+
+The Job a run gets is built by :func:`amp_sandbox.microvm.job_manifest` alone; these tests
+check its security properties on the manifest. That Kubernetes and libkrun behave as the
+manifest asks is T2's (``t2_microvm_backend.py``).
+"""
+
+import dataclasses
+from typing import Any, cast
+
+import pytest
+from amp_sandbox.backend import AgentDefinition, BackendError, RunRequest
+from amp_sandbox.microvm import (
+    FORWARDER_CA_DIR,
+    AgentImage,
+    AgentUidCollisionError,
+    MicroVMConfig,
+    MicroVMConfigError,
+    job_manifest,
+    new_sandbox_id,
+    run_input,
+    stuck_container,
+)
+
+CONFIG_TOML = """
+namespace = "amp-runs"
+runner_image = "localhost/amp/microvm-runner:src-test"
+forwarder_image = "localhost/amp/forwarder:src-test"
+runner_uid = 10001
+policy_canary = "10.0.0.4:6443"
+kvm_group = 993
+
+[images.scripted]
+microbox_image = "microbox-base"
+agent_uid = 1000
+
+[images.microbox-claude]
+microbox_image = "microbox-claude"
+agent_uid = 1000
+"""
+
+AGENT = AgentDefinition(
+    name="scripted",
+    image="scripted",
+    profiles=("amp-forwarder",),
+    secret_source="key-proxy",  # noqa: S106 - names the credential holder, not a credential
+)
+REQUEST = RunRequest(
+    run_id="20261220T120000Z-0123456789abcdef",
+    agent=AGENT,
+    workspace_repository="file:///opt/amp/scenario-workspace",
+    base_commit="30e65ce43cc44d196627f55174470980fe94634f",
+    task="true",
+)
+
+
+@pytest.fixture
+def config() -> MicroVMConfig:
+    return MicroVMConfig.from_toml(CONFIG_TOML)
+
+
+def pod_spec(config: MicroVMConfig) -> dict[str, Any]:
+    job = job_manifest(config, new_sandbox_id(), REQUEST, 60_000)
+    return cast(dict[str, Any], job)["spec"]["template"]["spec"]
+
+
+def containers(spec: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    return {c["name"]: c for c in [*spec["initContainers"], *spec["containers"]]}
+
+
+def effective_uid(spec: dict[str, Any], container: dict[str, Any]) -> int:
+    return int(
+        container.get("securityContext", {}).get("runAsUser", spec["securityContext"]["runAsUser"])
+    )
+
+
+# --- the UID rule (spec, ADR-0004) --------------------------------------------------------
+
+
+def test_microbox_must_not_run_as_the_guest_agent_uid() -> None:
+    """The deployment fails when microbox's UID equals an agent image's guest agent UID."""
+    colliding = CONFIG_TOML.replace("runner_uid = 10001", "runner_uid = 1000")
+
+    with pytest.raises(AgentUidCollisionError, match="guest agent UID"):
+        MicroVMConfig.from_toml(colliding)
+
+
+def test_the_uid_rule_reads_each_agent_images_own_uid(config: MicroVMConfig) -> None:
+    # The fixed images will have another agent UID (100000): the rule is not about 1000.
+    images = {**config.images, "fixed": AgentImage("microbox-claude", 100000)}
+    dataclasses.replace(config, images=images)
+
+    with pytest.raises(AgentUidCollisionError):
+        dataclasses.replace(config, images=images, runner_uid=100000)
+
+
+def test_microbox_runs_as_the_runner_uid_and_no_container_runs_as_an_agent_uid(
+    config: MicroVMConfig,
+) -> None:
+    spec = pod_spec(config)
+
+    assert effective_uid(spec, containers(spec)["microbox"]) == config.runner_uid
+    agent_uids = {image.agent_uid for image in config.images.values()}
+    for container in containers(spec).values():
+        assert effective_uid(spec, container) not in agent_uids | {0}, container["name"]
+
+
+# --- Pod Security (restricted) ----------------------------------------------------------
+
+
+def test_the_run_pod_meets_the_restricted_pod_security_standard(config: MicroVMConfig) -> None:
+    spec = pod_spec(config)
+
+    pod = spec["securityContext"]
+    assert pod["runAsNonRoot"] is True
+    assert pod["seccompProfile"] == {"type": "RuntimeDefault"}
+    assert pod["appArmorProfile"] == {"type": "RuntimeDefault"}
+    for key in ("hostNetwork", "hostPID", "hostIPC"):
+        assert not spec.get(key), key
+    allowed = {"configMap", "secret", "emptyDir", "projected"}
+    for volume in spec["volumes"]:
+        assert set(volume) - {"name"} <= allowed, volume
+    for container in containers(spec).values():
+        context = container["securityContext"]
+        assert context["allowPrivilegeEscalation"] is False, container["name"]
+        assert context["privileged"] is False, container["name"]
+        assert context["capabilities"] == {"drop": ["ALL"]}, container["name"]
+        assert context["readOnlyRootFilesystem"] is True, container["name"]
+        assert "ports" not in container
+
+
+def test_only_microbox_gets_kvm_and_only_through_the_device_plugin(config: MicroVMConfig) -> None:
+    spec = pod_spec(config)
+
+    for name, container in containers(spec).items():
+        limits = container.get("resources", {}).get("limits", {})
+        assert (config.kvm_resource in limits) == (name == "microbox"), name
+        assert not any("/dev" in m["mountPath"] for m in container.get("volumeMounts", []))
+    assert containers(spec)["microbox"]["resources"]["limits"][config.kvm_resource] == "1"
+    assert spec["securityContext"]["supplementalGroups"] == [993]
+
+
+# --- the model path ---------------------------------------------------------------------
+
+
+def test_only_the_forwarder_holds_the_audience_bound_token(config: MicroVMConfig) -> None:
+    spec = pod_spec(config)
+
+    assert spec["automountServiceAccountToken"] is False
+    assert spec["serviceAccountName"] == "forwarder"
+    [token] = [v for v in spec["volumes"] if v["name"] == "forwarder-token"]
+    [source] = token["projected"]["sources"]
+    assert source["serviceAccountToken"]["audience"] == "amp-pii-service"
+    holders = [
+        name
+        for name, c in containers(spec).items()
+        if any(m["name"] in ("forwarder-token", "forwarder-tls") for m in c.get("volumeMounts", []))
+    ]
+    assert holders == ["forwarder"]
+
+
+def test_the_forwarder_is_a_sidecar_with_the_run_id_and_microbox_gets_its_ca(
+    config: MicroVMConfig,
+) -> None:
+    spec = pod_spec(config)
+
+    forwarder = containers(spec)["forwarder"]
+    assert forwarder["restartPolicy"] == "Always"
+    assert forwarder["args"] == ["--run-id", REQUEST.run_id]
+    mounts = {m["mountPath"]: m["name"] for m in containers(spec)["microbox"]["volumeMounts"]}
+    assert mounts[FORWARDER_CA_DIR] == "forwarder-ca"
+    [ca] = [v for v in spec["volumes"] if v["name"] == "forwarder-ca"]
+    # Only the CA certificate: the profile refuses a file with a private key.
+    assert ca["configMap"]["items"] == [{"key": "ca.pem", "path": "ca.pem"}]
+
+
+def test_nothing_of_the_run_starts_before_the_policy_gate(config: MicroVMConfig) -> None:
+    spec = pod_spec(config)
+
+    gate = spec["initContainers"][0]
+    assert gate["name"] == "gate"
+    assert gate["command"] == ["amp-microvm-runner", "gate", "--canary=10.0.0.4:6443"]
+    assert [c["name"] for c in spec["initContainers"]] == ["gate", "forwarder"]
+
+
+def test_the_run_pod_wears_the_run_label_and_the_backends_labels(config: MicroVMConfig) -> None:
+    sandbox = new_sandbox_id()
+    job = cast(dict[str, Any], job_manifest(config, sandbox, REQUEST, 60_000))
+
+    labels = job["spec"]["template"]["metadata"]["labels"]
+    assert labels["app.kubernetes.io/component"] == "run"
+    assert labels["app.kubernetes.io/name"] == "amp-microvm-run"
+    assert labels["amp.pmkdev.github.io/sandbox"] == sandbox
+    assert labels["amp.pmkdev.github.io/sandbox-owner"] == "amp-sandbox-service"
+    assert job["spec"]["backoffLimit"] == 0
+    assert job["spec"]["activeDeadlineSeconds"] == 900 + 60 + 120
+
+
+# --- the run's input ----------------------------------------------------------------------
+
+
+def test_the_agent_image_decides_the_microbox_image_and_the_agent_uid(
+    config: MicroVMConfig,
+) -> None:
+    document = run_input(config, REQUEST, 60_000)
+
+    assert document["microbox_image"] == "microbox-base"
+    assert document["agent_uid"] == 1000
+    assert document["profiles"] == ["amp-forwarder"]
+
+
+def test_an_agent_image_without_a_microbox_image_is_refused(config: MicroVMConfig) -> None:
+    unknown = RunRequest(
+        run_id="r",
+        agent=AgentDefinition("x", "unknown-image", ("offline",), "key-proxy"),
+        workspace_repository="file:///w",
+        base_commit="0" * 40,
+        task="true",
+    )
+
+    with pytest.raises(BackendError, match="unknown-image"):
+        run_input(config, unknown, 60_000)
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        (('namespace = "amp-runs"', 'namespace = "Amp Runs"'), "namespace"),
+        (('policy_canary = "10.0.0.4:6443"', 'policy_canary = "10.0.0.4"'), "policy_canary"),
+        (("runner_uid = 10001", "runner_uid = 0"), "runner_uid"),
+        (("kvm_group = 993", 'kvm_group = "kvm"'), "kvm_group"),
+        (("kvm_group = 993", "kvm_group = 993\nprivileged = true"), "unknown keys"),
+        (
+            (
+                "agent_uid = 1000\n\n[images.microbox",
+                "agent_uid = 1000\nuid = 1\n\n[images.microbox",
+            ),
+            "exactly",
+        ),
+    ],
+)
+def test_a_bad_configuration_is_refused(change: tuple[str, str], message: str) -> None:
+    with pytest.raises(MicroVMConfigError, match=message):
+        MicroVMConfig.from_toml(CONFIG_TOML.replace(*change, 1))
+
+
+def test_a_container_that_cannot_start_is_reported_and_a_slow_one_is_not() -> None:
+    def pod(reason: str) -> dict[str, object]:
+        waiting = {"reason": reason, "message": "image not present"}
+        return {
+            "status": {"containerStatuses": [{"name": "microbox", "state": {"waiting": waiting}}]}
+        }
+
+    assert (
+        stuck_container(pod("ErrImageNeverPull")) == "microbox: ErrImageNeverPull image not present"
+    )
+    assert stuck_container(pod("ContainerCreating")) is None
+    assert stuck_container({"status": {}}) is None

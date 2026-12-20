@@ -1,0 +1,64 @@
+# T2 only: a local stand-in for the Slack incoming webhook. It answers every POST with 200
+# and prints the body, so the workflow can prove that `amp alert test`'s alert left
+# Alertmanager through the Slack receiver and arrived. It runs AMP's CLI image (Python,
+# already in k3s, nothing pulled); the workflow replaces IMAGE. Its label opts it in as a
+# local alert receiver (amp-monitoring-base's NetworkPolicies).
+apiVersion: v1
+kind: Pod
+metadata:
+  name: amp-alert-webhook-stub
+  namespace: amp-monitoring
+  labels:
+    app.kubernetes.io/name: amp-alert-webhook-stub
+    amp.pmkdev.github.io/alert-receiver: "true"
+spec:
+  automountServiceAccountToken: false
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 65532
+    runAsGroup: 65532
+    seccompProfile: {type: RuntimeDefault}
+  containers:
+    - name: stub
+      image: IMAGE
+      imagePullPolicy: Never
+      command: ["/opt/amp/venv/bin/python", "-c"]
+      args:
+        - |
+          import http.server
+
+          class Hook(http.server.BaseHTTPRequestHandler):
+              def do_POST(self):
+                  body = self.rfile.read(int(self.headers.get("content-length", "0")))
+                  print(body.decode("utf-8", "replace"), flush=True)
+                  self.send_response(200)
+                  self.end_headers()
+                  self.wfile.write(b"ok")
+
+              def log_message(self, *args):
+                  pass
+
+          http.server.HTTPServer(("0.0.0.0", 8080), Hook).serve_forever()
+      ports:
+        - {name: http, containerPort: 8080}
+      readinessProbe:
+        tcpSocket: {port: http}
+        periodSeconds: 2
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities: {drop: ["ALL"]}
+      resources:
+        requests: {cpu: 10m, memory: 32Mi}
+        limits: {memory: 128Mi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: amp-alert-webhook-stub
+  namespace: amp-monitoring
+spec:
+  selector:
+    app.kubernetes.io/name: amp-alert-webhook-stub
+  ports:
+    - {name: http, port: 8080, targetPort: http}

@@ -1,0 +1,6 @@
+apiVersion: v2
+name: amp-microvm
+description: "Full mode's run namespace: the forwarder's configuration and the microVM run pods' egress for their image (docs/microvm-backend.md)."
+type: application
+version: 0.1.0
+appVersion: "0.1.0"

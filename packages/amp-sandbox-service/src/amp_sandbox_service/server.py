@@ -1,0 +1,82 @@
+"""``amp-sandbox-service``: serve the sandbox service with uvicorn.
+
+The agent definition file is the only source of agent definitions; in the cluster
+it is the mounted ConfigMap. ``--backend fake`` (T1), ``--backend container`` (lite
+mode: the Worker in ``workers/sandbox``, under ``wrangler dev`` locally) or ``--backend
+microvm`` (full mode: agent-microbox in one Kubernetes Job per run, configured by the
+mounted ``--microvm-config``; the service's own service-account token reaches the API
+server). A microVM configuration that would run microbox as a guest agent UID stops the
+service before it serves anything (exit 2), so the deployment fails.
+"""
+
+import argparse
+from pathlib import Path
+
+import uvicorn
+from amp_common.ids import DUMMY_CREDENTIAL
+from amp_sandbox.backend import SandboxBackend
+from amp_sandbox.container import ContainerBackend
+from amp_sandbox.fake import FakeBackend
+from amp_sandbox.kubernetes import KubernetesApi, KubernetesError
+from amp_sandbox.microvm import MicroVMBackend, MicroVMConfig, MicroVMConfigError
+
+from amp_sandbox_service.agents import ConfigError
+from amp_sandbox_service.app import create_app
+from amp_sandbox_service.storage import FilesystemObjectStore
+
+#: The fake backend's stand-in for the credential its key proxy would hold.
+_FAKE_MODEL_CREDENTIAL = DUMMY_CREDENTIAL
+
+
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(prog="amp-sandbox-service")
+    parser.add_argument("--agents", type=Path, required=True, help="agent definition file")
+    parser.add_argument("--store-dir", type=Path, required=True, help="run output directory")
+    parser.add_argument("--backend", choices=["fake", "container", "microvm"], default="fake")
+    parser.add_argument("--worker-url", help="the container backend's Worker (--backend container)")
+    parser.add_argument(
+        "--worker-token-file",
+        type=Path,
+        help="file holding the token the Worker expects (--backend container)",
+    )
+    parser.add_argument(
+        "--microvm-config",
+        type=Path,
+        help="the microVM backend's configuration, TOML (--backend microvm)",
+    )
+    parser.add_argument("--wall-clock-limit", type=float, default=1800.0, help="seconds")
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--port", type=int, default=8080)
+    args = parser.parse_args(argv)
+    backend: SandboxBackend
+    if args.backend == "container":
+        if not args.worker_url or args.worker_token_file is None:
+            parser.error("--backend container needs --worker-url and --worker-token-file")
+        backend = ContainerBackend(
+            worker_url=args.worker_url,
+            api_token=args.worker_token_file.read_text().strip(),
+            wall_clock_limit_s=args.wall_clock_limit,
+        )
+    elif args.backend == "microvm":
+        if args.microvm_config is None:
+            parser.error("--backend microvm needs --microvm-config")
+        try:
+            config = MicroVMConfig.from_toml(args.microvm_config.read_text(encoding="utf-8"))
+        except (OSError, MicroVMConfigError) as error:
+            parser.exit(2, f"amp-sandbox-service: microVM backend: {error}\n")
+        try:
+            api = KubernetesApi.in_cluster()
+        except (KubernetesError, OSError) as error:
+            parser.exit(2, f"amp-sandbox-service: microVM backend: {error}\n")
+        backend = MicroVMBackend(api=api, config=config, wall_clock_limit_s=args.wall_clock_limit)
+    else:
+        backend = FakeBackend(
+            model_credential=_FAKE_MODEL_CREDENTIAL, wall_clock_limit_s=args.wall_clock_limit
+        )
+    try:
+        app = create_app(
+            agents_file=args.agents, backend=backend, store=FilesystemObjectStore(args.store_dir)
+        )
+    except ConfigError as error:
+        parser.exit(2, f"amp-sandbox-service: {error}\n")
+    uvicorn.run(app, host=args.host, port=args.port, log_level="info")

@@ -1,0 +1,335 @@
+# T3: the real-model RAG eval (docs/evals.md). Not a required check.
+#
+# The RAG agent runs on Claude Haiku 5.5 and the judge on Claude Sonnet 5.5, through the
+# PII service and the key proxy, under a hard $1 cost ceiling per run. The key proxy's
+# credential is a short-lived Anthropic token from Workload Identity Federation: GitHub's
+# OIDC token, exchanged by amp-wif-token in the `evals` environment (ADR-0006), on `main`
+# and on pull requests from this repository, never from forks. A pull request's run waits
+# until a required reviewer of the environment approves it. No model key is stored in
+# GitHub. Without the federation configuration the weekly run fails, so a misconfigured
+# schedule is never green; a dispatched run or a pull request says so and succeeds without
+# calling a model.
+#
+# A drop beyond tolerance on the weekly schedule opens or updates one GitHub issue and
+# posts to Slack (ADR-0007). A dispatch with drill: true proves that path on demand: it
+# compares the run with the committed baseline raised out of reach, so it ends below it,
+# and opens or updates a separate [drill] issue and posts a [drill] message
+# (packages/amp-eval/src/amp_eval/drift.py decides).
+name: evals
+
+on:
+  schedule:
+    - cron: "41 4 * * 1" # Mondays 04:41 UTC
+  workflow_dispatch:
+    inputs:
+      drill:
+        description: "Drill: compare with a raised baseline, so the drift issue and Slack path fire"
+        type: boolean
+        default: false
+  # Pull requests that touch prompts, models or retrieval: the real eval, in the evals
+  # environment, once a required reviewer approves (docs/evals.md). Never from a fork.
+  pull_request:
+    paths:
+      - "packages/amp-rag-agent/src/**"
+      - "packages/amp-eval/src/**"
+      - "packages/amp-corpus/src/**"
+      - ".github/workflows/evals.yml"
+
+permissions: {}
+
+# A paid run is never cancelled halfway.
+concurrency:
+  group: evals-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  # renovate: datasource=pypi depName=uv
+  UV_VERSION: "0.13.15"
+
+jobs:
+  # Pull requests from forks and refs other than main: no credentials, no model calls.
+  # Exactly the runs the eval job does not take.
+  no-real-eval:
+    if: >-
+      !((github.event_name != 'pull_request' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository))
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions: {}
+    steps:
+      - name: Say when the real-model eval runs
+        run: |
+          message="The real-model eval runs on main (weekly and on dispatch) and, once approved in the evals environment, on such pull requests from this repository; never on a fork's pull request or another ref (ADR-0006, docs/evals.md). This run calls no model."
+          echo "::notice title=Real-model eval not run::$message"
+          echo "$message" >> "$GITHUB_STEP_SUMMARY"
+
+  # The real eval: main, or a pull request whose head is in this repository (a fork's head
+  # repository is the fork). Either way in the evals environment, so the OIDC subject is
+  # repo:pmkDev/agent-microbox-platform:environment:evals and a pull request's run waits
+  # for the environment's required reviewer.
+  eval:
+    if: >-
+      (github.event_name != 'pull_request' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    environment: evals
+    permissions:
+      contents: read
+      id-token: write # the GitHub OIDC token for the federated Anthropic token
+    outputs:
+      verdict: ${{ steps.eval.outputs.verdict }}
+      summary: ${{ steps.eval.outputs.summary }}
+      alert: ${{ steps.drift.outputs.alert }}
+      drill: ${{ steps.drift.outputs.drill }}
+    env:
+      WIF_ORGANIZATION_ID: ${{ vars.ANTHROPIC_ORGANIZATION_ID }}
+      # true only for a dispatch with drill: true.
+      DRILL: ${{ github.event_name == 'workflow_dispatch' && inputs.drill }}
+    steps:
+      # The weekly run must call the model: without configuration it fails. A dispatch or a
+      # pull request says so and succeeds. A pull request federates with its own
+      # rule (docs/evals.md), never with main's.
+      - name: Federation configuration
+        id: config
+        env:
+          EVENT: ${{ github.event_name }}
+          MAIN_RULE_ID: ${{ vars.ANTHROPIC_FEDERATION_RULE_ID }}
+          PR_RULE_ID: ${{ vars.ANTHROPIC_PR_FEDERATION_RULE_ID }}
+        run: |
+          if [ "$EVENT" = pull_request ]; then
+            rule_variable=ANTHROPIC_PR_FEDERATION_RULE_ID rule_id=$PR_RULE_ID
+          else
+            rule_variable=ANTHROPIC_FEDERATION_RULE_ID rule_id=$MAIN_RULE_ID
+          fi
+          if [ -z "$rule_id" ] || [ -z "$WIF_ORGANIZATION_ID" ]; then
+            message="No Workload Identity Federation configured for this $EVENT run: set $rule_variable and ANTHROPIC_ORGANIZATION_ID as variables of the evals environment (docs/evals.md). No model was called."
+            echo "$message" >> "$GITHUB_STEP_SUMMARY"
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            if [ "$EVENT" = schedule ]; then
+              echo "::error title=Weekly real-model eval not configured::$message The weekly eval cannot watch for quality drift."
+              exit 1
+            fi
+            echo "::notice title=Real-model eval not configured::$message"
+          else
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+            echo "rule_id=$rule_id" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.config.outputs.configured == 'true'
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        if: steps.config.outputs.configured == 'true'
+        with:
+          version: ${{ env.UV_VERSION }}
+
+      - name: Install
+        if: steps.config.outputs.configured == 'true'
+        run: |
+          uv sync --locked --all-packages
+          uv run --locked amp-pii-models install
+
+      # With the toolchain rust-toolchain.toml pins.
+      - name: Build the key proxy
+        if: steps.config.outputs.configured == 'true'
+        run: |
+          rustup toolchain install --no-self-update
+          cargo build --locked --release --package key-proxy
+
+      # One step for the whole chain, so that the refresher's ::add-mask:: commands are
+      # read by the runner while every token is in use. The token itself is never printed:
+      # it lives only in the credential file the key proxy reads.
+      - name: Real-model eval
+        id: eval
+        if: steps.config.outputs.configured == 'true'
+        env:
+          WIF_RULE_ID: ${{ steps.config.outputs.rule_id }}
+          WIF_SERVICE_ACCOUNT_ID: ${{ vars.ANTHROPIC_SERVICE_ACCOUNT_ID }}
+          WIF_WORKSPACE_ID: ${{ vars.ANTHROPIC_WORKSPACE_ID }}
+          LANGFUSE_PUBLIC_KEY: ${{ secrets.LANGFUSE_PUBLIC_KEY }}
+          LANGFUSE_SECRET_KEY: ${{ secrets.LANGFUSE_SECRET_KEY }}
+          LANGFUSE_BASE_URL: ${{ vars.LANGFUSE_BASE_URL }}
+        run: |
+          set -euo pipefail
+          run_dir="$RUNNER_TEMP/amp-eval"
+          mkdir -m 700 "$run_dir"
+          report_dir="$GITHUB_WORKSPACE/eval-report"
+          mkdir -p "$report_dir"
+          credential="$run_dir/credential"
+
+          ANTHROPIC_FEDERATION_RULE_ID="$WIF_RULE_ID" \
+          ANTHROPIC_ORGANIZATION_ID="$WIF_ORGANIZATION_ID" \
+          ANTHROPIC_SERVICE_ACCOUNT_ID="$WIF_SERVICE_ACCOUNT_ID" \
+          ANTHROPIC_WORKSPACE_ID="$WIF_WORKSPACE_ID" \
+            uv run --locked amp-wif-token --credential-file "$credential" --actions-mask \
+            2> "$run_dir/refresher.log" &
+          refresher=$!
+          trap 'kill "$refresher" ${proxy:+"$proxy"} 2>/dev/null || true' EXIT
+          for _ in $(seq 1 60); do
+            if [ -s "$credential" ]; then break; fi
+            if ! kill -0 "$refresher" 2>/dev/null; then break; fi
+            sleep 1
+          done
+          # The refresher's log stays on the runner (it is never uploaded); on a failure
+          # it is printed here, where the runner masks every token it announced.
+          if [ ! -s "$credential" ]; then
+            echo "::error title=No federated token::the token exchange failed; see the refresher's log below and the Console's workload identity history"
+            cat "$run_dir/refresher.log"
+            exit 1
+          fi
+
+          cat > "$run_dir/key-proxy.toml" <<EOF
+          listen = "127.0.0.1:0"
+
+          [upstream]
+          name = "anthropic"
+          url = "https://api.anthropic.com"
+          count_tokens = true
+
+          [credential]
+          file = "$credential"
+          header = "authorization"
+          EOF
+          # Its log is scrubbed before it is uploaded (the step after this one).
+          ./target/release/key-proxy --config "$run_dir/key-proxy.toml" 2> "$run_dir/key-proxy.log" &
+          proxy=$!
+          address=""
+          for _ in $(seq 1 50); do
+            address="$(jq -r 'select(.event == "listening") | .addr' "$run_dir/key-proxy.log" 2>/dev/null || true)"
+            if [ -n "$address" ]; then break; fi
+            sleep 0.2
+          done
+          if [ -z "$address" ]; then
+            echo "::error title=Key proxy did not start::see key-proxy.log in the eval-report artefact"
+            exit 1
+          fi
+
+          # A drill compares with the committed baseline raised out of reach.
+          baseline=()
+          if [ "$DRILL" = true ]; then
+            uv run --locked python -m amp_eval.drift drill-baseline --output "$run_dir/drill-baseline.json"
+            baseline=(--baseline "$run_dir/drill-baseline.json")
+            echo "::notice title=Drift drill::this run is compared with a raised baseline; it ends below it and alerts as a [drill]"
+          fi
+
+          # The eval cannot mint GitHub OIDC tokens and never sees the Anthropic token.
+          set +e
+          env -u ACTIONS_ID_TOKEN_REQUEST_URL -u ACTIONS_ID_TOKEN_REQUEST_TOKEN \
+            uv run --locked amp eval rag --real --upstream "http://$address" \
+            --report-dir "$report_dir" "${baseline[@]}"
+          code=$?
+          set -e
+          echo "exit_code=$code" >> "$GITHUB_OUTPUT"
+          if [ -f "$report_dir/report.json" ]; then
+            echo "verdict=$(jq -r '.verdict // "none"' "$report_dir/report.json")" >> "$GITHUB_OUTPUT"
+            echo "summary=$(base64 -w0 "$report_dir/summary.md")" >> "$GITHUB_OUTPUT"
+            cat "$report_dir/summary.md" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "verdict=none" >> "$GITHUB_OUTPUT"
+          fi
+
+      # The key proxy's log, scrubbed with the services' redaction rules (amp_common), is
+      # the only log uploaded; the refresher's never is.
+      - name: Scrub the key proxy's log
+        if: always() && steps.config.outputs.configured == 'true'
+        run: |
+          if [ -f "$RUNNER_TEMP/amp-eval/key-proxy.log" ]; then
+            mkdir -p eval-report
+            uv run --locked python -m amp_eval.scrub "$RUNNER_TEMP/amp-eval/key-proxy.log" eval-report/key-proxy.log
+          fi
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always() && steps.config.outputs.configured == 'true'
+        with:
+          name: eval-report
+          path: eval-report/
+          if-no-files-found: ignore
+          retention-days: 90
+
+      # Whether the drift issue and Slack fire: the weekly run below its baseline, or a
+      # drill. A drill that did not end below its raised baseline fails here.
+      - name: Drift decision
+        id: drift
+        if: always() && steps.config.outputs.configured == 'true'
+        env:
+          EVENT: ${{ github.event_name }}
+          VERDICT: ${{ steps.eval.outputs.verdict }}
+        run: |
+          drill=()
+          if [ "$DRILL" = true ]; then drill=(--drill); fi
+          uv run --locked python -m amp_eval.drift decide --event "$EVENT" \
+            --verdict "${VERDICT:-none}" "${drill[@]}" >> "$GITHUB_OUTPUT"
+
+      # Exit codes of amp eval rag --real: 0 pass, 1 below or off the baseline, 2 cannot
+      # run, 3 stopped at the cost ceiling. A drill's expected exit 1 was checked by the
+      # drift decision.
+      - name: Verdict
+        if: steps.config.outputs.configured == 'true'
+        env:
+          CODE: ${{ steps.eval.outputs.exit_code }}
+          VERDICT: ${{ steps.eval.outputs.verdict }}
+        run: |
+          echo "amp eval rag --real exited ${CODE:-none}, verdict ${VERDICT:-none}"
+          if [ "$DRILL" = true ]; then exit 0; fi
+          [ "${CODE:-1}" = "0" ]
+
+  drift-issue:
+    needs: eval
+    if: "!cancelled() && needs.eval.outputs.alert == 'true'"
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write # open or update the one quality-drift issue
+    env:
+      GH_TOKEN: ${{ github.token }}
+      SUMMARY: ${{ needs.eval.outputs.summary }}
+      DRILL: ${{ needs.eval.outputs.drill }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      # A drill has its own issue, so it never comments on real drift.
+      - name: Open or update the quality-drift issue
+        run: |
+          set -euo pipefail
+          title="Quality drift: the real-model RAG eval is below its baseline"
+          if [ "$DRILL" = true ]; then title="[drill] $title"; fi
+          body="$(printf '%s' "$SUMMARY" | base64 -d)"
+          body="$(printf '%s\n\nRun and report: %s\n' "$body" "$RUN_URL")"
+          number="$(gh issue list --repo "$GITHUB_REPOSITORY" --state open \
+            --search "\"$title\" in:title" --json number,title \
+            --jq "map(select(.title == \"$title\")) | .[0].number // empty")"
+          if [ -n "$number" ]; then
+            printf '%s' "$body" | gh issue comment "$number" --repo "$GITHUB_REPOSITORY" --body-file -
+          else
+            printf '%s' "$body" | gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" --body-file -
+          fi
+
+  drift-slack:
+    needs: eval
+    if: "!cancelled() && needs.eval.outputs.alert == 'true'"
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: alerts
+    permissions: {}
+    env:
+      SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+      DRILL: ${{ needs.eval.outputs.drill }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - name: Post to Slack
+        run: |
+          set -euo pipefail
+          if [ -z "$SLACK_WEBHOOK_URL" ]; then
+            echo "::notice title=Slack skipped::no SLACK_WEBHOOK_URL secret in the alerts environment"
+            exit 0
+          fi
+          prefix=""
+          if [ "$DRILL" = true ]; then prefix="[drill] "; fi
+          jq -n --arg run "$RUN_URL" --arg prefix "$prefix" \
+            '{text: ($prefix + "AMP quality drift: the real-model RAG eval is below its baseline. " + $run)}' \
+            | curl -sS --fail-with-body -X POST -H "content-type: application/json" \
+                --data @- "$SLACK_WEBHOOK_URL"

@@ -1,0 +1,40 @@
+{{- if eq .Values.backend "microvm" }}
+{{- $m := .Values.microvm }}
+{{- /* microbox must run under a UID other than the guest agent UID (the spec, ADR-0004). */}}
+{{- range $image, $agent := $m.agentImages }}
+{{- if eq (int $agent.agentUid) (int $m.runnerUid) }}
+{{- fail (printf "microvm.runnerUid %v is the guest agent UID of agent image %s: microbox must run under a UID other than the guest agent UID (the spec, ADR-0004)" $m.runnerUid $image) }}
+{{- end }}
+{{- end }}
+{{- if or (eq (int $m.runnerUid) 0) (lt (int $m.runnerUid) 0) }}
+{{- fail "microvm.runnerUid must be a UID other than root" }}
+{{- end }}
+# The microVM backend's configuration (amp_sandbox.microvm.MicroVMConfig): the run pods'
+# images, UIDs, /dev/kvm and the policy gate. The service reads it at start and refuses to
+# start on a bad one, a guest agent UID for microbox included.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}-microvm
+  labels: {{- include "amp-sandbox-service.labels" . | nindent 4 }}
+data:
+  microvm.toml: |
+    namespace = {{ $m.namespace | quote }}
+    runner_image = {{ printf "%s:%s" $m.runnerImage (required "image.tag is set by ./setup" .Values.image.tag) | quote }}
+    forwarder_image = {{ printf "%s:%s" $m.forwarderImage .Values.image.tag | quote }}
+    image_pull_policy = {{ .Values.image.pullPolicy | quote }}
+    runner_uid = {{ int $m.runnerUid }}
+    policy_canary = {{ required "microvm.policyCanary is set by ./setup (the API server endpoint)" $m.policyCanary | quote }}
+    kvm_resource = {{ $m.kvmResource | quote }}
+    kvm_group = {{ int $m.kvmGroup }}
+    setup_allowance_s = {{ int $m.setupAllowanceSeconds }}
+    memory_limit = {{ $m.memoryLimit | quote }}
+    work_size_limit = {{ $m.workSizeLimit | quote }}
+    owner = {{ .Release.Name | quote }}
+    {{- range $image, $agent := $m.agentImages }}
+
+    [images.{{ $image | quote }}]
+    microbox_image = {{ $agent.microboxImage | quote }}
+    agent_uid = {{ int $agent.agentUid }}
+    {{- end }}
+{{- end }}

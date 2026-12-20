@@ -1,0 +1,91 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}
+  labels: {{- include "amp-rag-agent.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {{- include "amp-rag-agent.selector" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "amp-rag-agent.labels" . | nindent 8 }}
+        # A metrics target: Prometheus's egress (amp-monitoring-base) reaches this port only.
+        amp.pmkdev.github.io/metrics-port: {{ .Values.metricsPort | quote }}
+      {{- if .Values.corpus.configMap }}
+      annotations:
+        amp.pmkdev.github.io/corpus-digest: {{ .Values.corpus.digest | quote }}
+      {{- end }}
+    spec:
+      serviceAccountName: {{ .Release.Name }}
+      automountServiceAccountToken: false
+      securityContext: {{- include "amp-rag-agent.podSecurityContext" . | nindent 8 }}
+      containers:
+        - name: rag-agent
+          image: {{ include "amp-rag-agent.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            - --host=0.0.0.0
+            - --port={{ .Values.port }}
+            - --metrics-port={{ .Values.metricsPort }}
+            - --pii-service={{ .Values.piiService.url }}
+            - --token-file=/var/run/secrets/amp/rag-agent/token
+            - --model={{ .Values.model }}
+            - --k={{ .Values.k }}
+            {{- if .Values.corpus.configMap }}
+            - --corpus=/etc/amp/corpus/{{ .Values.corpus.key }}
+            - --vector-table={{ .Values.corpus.vectorTable }}
+            {{- end }}
+          env:
+            - name: AMP_RAG_POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.postgres.passwordSecret.name }}
+                  key: {{ .Values.postgres.passwordSecret.key }}
+            # Kubernetes expands $(AMP_RAG_POSTGRES_PASSWORD) when it starts the container.
+            - name: AMP_RAG_PGVECTOR_DSN
+              value: "postgresql://{{ .Values.postgres.user }}:$(AMP_RAG_POSTGRES_PASSWORD)@{{ .Values.postgres.host }}:{{ .Values.postgres.port }}/{{ .Values.postgres.database }}"
+            {{- if .Values.langfuse.enabled }}
+            - name: LANGFUSE_BASE_URL
+              value: {{ .Values.langfuse.baseUrl | quote }}
+            - name: LANGFUSE_PUBLIC_KEY
+              valueFrom:
+                secretKeyRef: {name: {{ .Values.langfuse.keysSecret }}, key: public-key}
+            - name: LANGFUSE_SECRET_KEY
+              valueFrom:
+                secretKeyRef: {name: {{ .Values.langfuse.keysSecret }}, key: secret-key}
+            {{- end }}
+          ports:
+            - {name: http, containerPort: {{ .Values.port }}}
+            - {name: metrics, containerPort: {{ .Values.metricsPort }}}
+          # It ingests the corpus into pgvector before the port opens.
+          startupProbe:
+            tcpSocket: {port: http}
+            periodSeconds: 5
+            failureThreshold: 60
+          readinessProbe:
+            tcpSocket: {port: http}
+            periodSeconds: 10
+          securityContext: {{- include "amp-rag-agent.containerSecurityContext" . | nindent 12 }}
+          resources: {{- toYaml .Values.resources | nindent 12 }}
+          volumeMounts:
+            - {name: token, mountPath: /var/run/secrets/amp/rag-agent, readOnly: true}
+            - {name: tmp, mountPath: /tmp}
+            {{- if .Values.corpus.configMap }}
+            - {name: corpus, mountPath: /etc/amp/corpus, readOnly: true}
+            {{- end }}
+      volumes:
+        - name: token
+          projected:
+            sources:
+              - serviceAccountToken:
+                  audience: {{ .Values.piiService.audience }}
+                  expirationSeconds: 3600
+                  path: token
+        - name: tmp
+          emptyDir: {sizeLimit: 64Mi}
+        {{- if .Values.corpus.configMap }}
+        - name: corpus
+          configMap: {name: {{ .Values.corpus.configMap }}}
+        {{- end }}

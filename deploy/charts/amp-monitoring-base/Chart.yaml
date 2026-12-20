@@ -1,0 +1,6 @@
+apiVersion: v2
+name: amp-monitoring-base
+description: "The monitoring namespace's policies (default deny and each component's traffic) and the Grafana dashboard."
+type: application
+version: 0.1.0
+appVersion: "0.1.0"

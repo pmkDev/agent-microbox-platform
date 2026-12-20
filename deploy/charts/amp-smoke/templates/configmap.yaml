@@ -1,0 +1,12 @@
+# The scenario catalog this release runs, and with which image. The scenario pods are Helm
+# test hooks, which a diff does not see; this ConfigMap makes a new image or scenario a
+# change of the release, so `helmfile apply` upgrades the hooks with it.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}
+  labels: {{- include "amp-smoke.labels" . | nindent 4 }}
+data:
+  image: {{ include "amp-smoke.image" . | quote }}
+  scenarios: pii-round-trip
+  pii-service: {{ .Values.piiService.url | quote }}

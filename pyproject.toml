@@ -1,0 +1,48 @@
+# uv workspace root. It is virtual: it holds shared tool configuration and
+# dev tooling, and every Python service or library is a member under packages/.
+[tool.uv.workspace]
+members = ["packages/*"]
+
+[dependency-groups]
+dev = [
+    "amp-common",
+    "pip-audit==2.10.1",
+    "pyright==1.1.414",
+    "pytest==9.2.0",
+    # amp-eval's tests read .github/workflows/evals.yml; already in uv.lock (amp-charts').
+    "pyyaml==6.0.5",
+    "ruff==0.17.7",
+]
+
+[tool.uv.sources]
+amp-common = { workspace = true }
+
+[tool.ruff]
+line-length = 100
+target-version = "py313"
+
+[tool.ruff.lint]
+select = ["E", "W", "F", "I", "B", "UP", "S", "N", "SIM", "PT", "RUF"]
+
+[tool.ruff.lint.per-file-ignores]
+# assert is how pytest checks.
+"**/tests/**" = ["S101"]
+# Reusable test suites shipped with a package (e.g. the SandboxBackend contract suite).
+"packages/*/src/*/testing/**" = ["S101"]
+
+[tool.pyright]
+# crates/ holds the Python tests that drive the Rust hops through the conformance suite.
+include = ["packages", "crates"]
+pythonVersion = "3.13"
+typeCheckingMode = "strict"
+venvPath = "."
+venv = ".venv"
+
+[tool.pytest.ini_options]
+# Reference-machine tests need hardware CI does not have (Ollama on an NVIDIA GPU); a plain
+# run leaves them out, `-m reference_machine` runs them (docs/setup.md).
+addopts = ["--strict-markers", "--import-mode=importlib", "-m", "not reference_machine"]
+markers = [
+    "reference_machine: needs the owner's reference machine (./setup --upstream ollama on an NVIDIA GPU); fails, never skips, without it",
+]
+testpaths = ["packages", "crates"]

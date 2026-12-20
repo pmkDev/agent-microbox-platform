@@ -8,13 +8,23 @@ Terms from agent-microbox (box, runtime, agent, profile, project policy, placeho
 | **Run** | One task executed by one agent in one sandbox, started through the sandbox service. Identified by a run id. | job (except the Kubernetes object) |
 | **Sandbox backend** | An implementation of the `SandboxBackend` interface (start, exec, collect, destroy): microVM through agent-microbox, or container through the Cloudflare Sandbox SDK. | |
 | **Full mode** | AMP with microVM boxes on a KVM host (k3s in WSL2). | |
-| **Lite mode** | AMP with containers on Cloudflare. Isolates less than full mode, and says so. | demo mode |
+| **Lite mode** | AMP with containers through the Cloudflare Sandbox SDK: under `wrangler dev` with Docker locally, on Cloudflare for the live demo. Isolates less than full mode, and says so. | demo mode |
+| **Outbound handler** | The Worker code that receives a lite-mode sandbox's HTTP or HTTPS request for a host and decides it: the model host's handler injects the credential, every other host's records a denial and fails the request. | egress proxy |
 | **Forwarder** | Container next to microbox in a run's pod. The box reaches it on loopback; it attaches the run id and the pod's identity and passes model calls to the PII service. | sidecar proxy (ambiguous) |
+| **Run pod** | The pod of a run's Kubernetes Job in full mode (namespace `amp-runs`): the policy gate, the forwarder and microbox with `/dev/kvm`. One per run, gone after it. | run container |
+| **Policy gate** | A run pod's first init container: it lets the run start only once the pod's NetworkPolicy is enforced (an address every run pod is denied no longer answers). | |
 | **PII service** | Pseudonymizes model requests and re-identifies responses. Holds the pseudonym mapping, which never leaves it. | PII gateway |
+| **Pseudonym** | What the PII service puts in place of a detected value, `[[<ENTITY_TYPE>_<tag>]]`, e.g. `[[PERSON_k7m2qx]]`. Stable within a session, different across sessions. | placeholder (taken by agent-microbox) |
+| **Session** | The scope of a pseudonym mapping: a run id for a boxed agent, a chat session for the RAG agent. Expires after a TTL without use. | |
 | **Key proxy** | The only component that holds real model API keys. Injects them and reaches only the model API. | gateway |
 | **Agent definition** | Reviewed file in this repo naming an agent's image, profiles and secret source. Read from deployed config, never from request input. | |
 | **Upstream** | What the key proxy forwards model calls to: the mock model, Ollama, or Anthropic. | backend (taken by sandbox backend) |
 | **Mock model** | Deterministic Messages API server with scripted replies; the default upstream locally and in CI. | fake LLM |
 | **Scenario** | One entry of the fixed catalog: (a) forbidden host, (b) key hunt, (c) PII round trip, (d) coding task. Run by `amp run`, the smoke test, CI and the live demo. | demo case |
+| **Scripted agent** | A fixed shell script run as the task under the `scripted` agent definition, standing in for an agent in scenarios (a), (b) and (d). | fake agent |
+| **Scenario workspace** | The small repository with a pinned commit that the sandbox scenarios run against, built into the sandbox service image (`amp_sandbox.scenario_workspace`). | |
 | **T1, T2, T3** | AMP's test layers: T1 needs nothing, T2 needs KVM or Docker and a local k3s, T3 needs real Claude through federated credentials. | L1-L3 (agent-microbox's layers) |
 | **Evidence** | Proof artefacts in the repo (recordings, screenshots, event files, eval reports) under `docs/evidence/`. | |
+| **Corpus** | The invented job postings (about 200, German and English) the RAG agent answers from by default, with planted, labelled PII that doubles as the PII eval dataset. `packages/amp-corpus`. | dataset (when the postings are meant) |
+| **Baseline** | The committed metrics an eval must keep, within a tolerance, for one dataset. Measured with `amp eval <dataset> --write-baseline`; it moves only in a reviewed change. | threshold |
+| **Drift baseline** | A scenario's up to 50 runs before its newest, which behavioral drift alerts compare the newest run with (denied hosts, first-seen hosts, run duration, PII detection rate: PII values the PII service detected per model request, only for runs whose model calls go through it). Counted in runs, not days; computed by the exporter from the stored runs. A run's scenario is the catalog scenario it was started with (`amp run --scenario`). | 7-day window |

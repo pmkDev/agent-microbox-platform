@@ -1,0 +1,22 @@
+[workspace]
+resolver = "3"
+members = ["crates/amp-hop", "crates/amp-secret", "crates/forwarder", "crates/key-proxy"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+rust-version = "1.89"
+publish = false
+
+# Crates more than one member uses at one version: the secret wiping on the credential
+# path (amp-secret, amp-hop) must not drift apart.
+[workspace.dependencies]
+zeroize = "1.9.2"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"

@@ -1,0 +1,20 @@
+# A microVM run pod wears the run label, so amp-base's runs-to-pii-service and DNS apply:
+# the forwarder reaches the PII service and nothing else in the cluster. This adds the one
+# thing microbox itself needs on its host: HTTPS to public addresses, to fetch the agent
+# image and check its signature (ADR-0012). Not plain HTTP, no private, link-local or
+# CGNAT address, nothing in the cluster.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: microvm-run-image-fetch
+  labels: {{- include "amp-microvm.labels" . | nindent 4 }}
+spec:
+  podSelector: {{- toYaml .Values.runPods.podSelector | nindent 4 }}
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except: {{- toYaml .Values.runPods.imageFetch.notPublic | nindent 14 }}
+      ports:
+        - {port: {{ .Values.runPods.imageFetch.port }}, protocol: TCP}

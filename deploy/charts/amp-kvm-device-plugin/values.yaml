@@ -1,0 +1,24 @@
+# generic-device-plugin (github.com/squat/generic-device-plugin), pinned by digest. It
+# offers /dev/kvm to the kubelet as the resource devic.es/kvm; a pod that requests it
+# gets the device node and its cgroup permission, nothing else of the host. The plugin
+# itself is privileged (it reads /dev and registers with the kubelet), in kube-system,
+# not in an AMP namespace (ADR-0011).
+image:
+  repository: ghcr.io/squat/generic-device-plugin
+  # 0.2.0 of 2026-04-14 (0.3.0 of 2026-12-18 is younger than 3 days). A bump updates the
+  # digest by hand, as the multi-arch index digest of the new tag.
+  # renovate: datasource=docker depName=ghcr.io/squat/generic-device-plugin
+  tag: "0.2.0"
+  digest: sha256:66c8d5c270eb2b721f1064c549b9b7898152a6d2f0163380a5d37dc7636c20ff
+
+# The resource's domain: run pods request <domain>/kvm (the amp-sandbox-service chart's
+# microvm.kvmResource must match).
+domain: devic.es
+
+# How many run pods may hold /dev/kvm at once on a node. KVM itself has no such limit;
+# microbox's own parallel-box limit is per state directory, i.e. per run pod.
+kvmCount: 4
+
+resources:
+  requests: {cpu: 10m, memory: 16Mi}
+  limits: {memory: 64Mi}

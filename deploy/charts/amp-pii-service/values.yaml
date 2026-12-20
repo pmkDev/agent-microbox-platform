@@ -1,0 +1,85 @@
+image:
+  # AMP's own image, built from this repository and imported into k3s by ./setup.
+  # Built from main, it is also published signed as ghcr.io/pmkdev/amp-pii-service (docs/setup.md,
+  # Published images); ./setup does not pull it.
+  repository: localhost/amp/pii-service
+  tag: ""
+  # When set, the image is referenced by digest instead of tag.
+  digest: ""
+  pullPolicy: Never
+
+port: 8080
+metricsPort: 9090
+
+# The key proxy, the PII service's only upstream.
+upstream:
+  url: http://amp-key-proxy.amp.svc:8080
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: amp-key-proxy
+  port: 8080
+
+# The pseudonym mapping's Redis (helmfile release amp-pii-redis). Only the PII service
+# may reach it; this chart holds that policy, since Redis is inside its boundary.
+redis:
+  url: redis://amp-pii-redis.amp.svc:6379/0
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/instance: amp-pii-redis
+      app.kubernetes.io/name: redis
+  port: 6379
+
+ttlSeconds: 86400
+streamMode: true-streaming
+
+# Image blocks and documents without a plain text source cannot be scanned for PII and are
+# refused by default. true passes them to the upstream unscanned (logged as a warning at
+# startup): personal data in them then reaches the model provider.
+allowUnscannedMedia: false
+
+# Service accounts whose tokens the PII service accepts (TokenReview, audience below).
+audience: amp-pii-service
+forwarderAccounts:
+  - system:serviceaccount:amp-runs:forwarder
+ragAgentAccounts:
+  - system:serviceaccount:amp:amp-rag-agent
+
+# Lite mode (./setup --mode lite): the container backend's Worker runs under wrangler dev
+# on the node, outside the cluster, and calls the PII service as a run's forwarder does,
+# with a token ./setup generated (Secret tokenSecret, key `token`) instead of a
+# service-account token (ADR-0014). It reaches the Service's ClusterIP from the node, so
+# its connections come from the node's address on k3s's pod-network bridge (cni0), the
+# only address the NetworkPolicy admits for it. tokenDigest (a SHA-256 prefix of the
+# token, never the token) restarts the pod when ./setup replaces the token.
+worker:
+  enabled: false
+  address: ""
+  tokenSecret: amp-pii-worker-token
+  tokenDigest: ""
+
+# Who may call the PII service (NetworkPolicy peers): run pods (their forwarder) and the
+# RAG agent; in lite mode also the Worker on the node (worker above).
+callers:
+  - namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: amp-runs
+    podSelector:
+      matchLabels:
+        app.kubernetes.io/component: run
+  - podSelector:
+      matchLabels:
+        app.kubernetes.io/name: amp-rag-agent
+
+# Who may scrape /metrics (Prometheus joins with the monitoring block).
+metricsScrapers: []
+
+# The Kubernetes API server, for TokenReview. A NetworkPolicy sees the API server's real
+# address (after the Service's DNAT), so ./setup passes the endpoint's address and port,
+# and the Service's ClusterIP in case the implementation matches before DNAT.
+kubeApiServer:
+  # e.g. [{address: 10.0.0.4, port: 6443}, {address: 10.43.0.1, port: 443}]
+  endpoints: []
+
+resources:
+  requests: {cpu: 100m, memory: 1Gi}
+  limits: {memory: 2Gi}

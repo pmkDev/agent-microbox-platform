@@ -1,0 +1,35 @@
+image:
+  # AMP's own image, built from this repository and imported into k3s by ./setup.
+  # Built from main, it is also published signed as ghcr.io/pmkdev/amp-cli (docs/setup.md,
+  # Published images); ./setup does not pull it.
+  repository: localhost/amp/cli
+  tag: ""
+  # When set, the image is referenced by digest instead of tag.
+  digest: ""
+  pullPolicy: Never
+
+# The namespace AMP's services run in, and the Prometheus they are scraped by: its
+# serviceMonitorSelector and ruleSelector select app.kubernetes.io/part-of=amp
+# (values/prometheus-stack.yaml).
+platformNamespace: amp
+
+# Services with a metrics port. The key proxy has none: it logs status, latency,
+# upstream and token counts, and exposes no metrics yet (docs/limits.md).
+targets:
+  - name: amp-pii-service
+    port: metrics
+  - name: amp-exporter
+    port: metrics
+  - name: amp-rag-agent
+    port: metrics
+scrapeInterval: 30s
+
+alertmanager:
+  url: http://amp-prom-alertmanager.amp-monitoring.svc:9093
+
+alertTest:
+  timeoutSeconds: 120
+
+resources:
+  requests: {cpu: 20m, memory: 64Mi}
+  limits: {memory: 256Mi}

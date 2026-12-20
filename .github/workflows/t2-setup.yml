@@ -1,0 +1,283 @@
+# T2: ./setup and ./teardown on a GitHub-hosted runner (spec, Test layers): install k3s,
+# build AMP's images and import them into k3s (no registry, nothing pushed), apply the
+# platform with monitoring, run the smoke test and the alert test, prove that an alert
+# reaches a webhook (a local stub in Slack's place), that a provoked behavioral drift
+# (a scenario that suddenly tries a new host) does too, that Langfuse gets the RAG agent's
+# traces and Prometheus the services' metrics, that a further ./setup changes nothing,
+# that the NetworkPolicies hold, that a lite sandbox's model call passes the PII service and
+# the key proxy, that amp kill halts the platform (lite sandboxes' model calls included) and
+# amp kill --release resumes it, that no real key is in the cluster, that the built images have no fixable
+# HIGH or CRITICAL vulnerability, and that ./teardown leaves nothing behind. No real
+# model: the key proxy holds the dummy credential and the upstream is the mock model. No
+# real Slack: no webhook URL is in the workflow. It also renders the platform's evidence
+# (docs/evidence/README.md): the setup recording and the monitoring, trace and drift shots.
+name: t2-setup
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: t2-setup-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  setup-teardown:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    defaults:
+      run:
+        # -eo pipefail: a failing ./setup is not hidden by the tee behind it.
+        shell: bash
+    env:
+      # Setup's state (pinned tools, kubeconfig, markers) where the job can check for it.
+      AMP_STATE_DIR: ${{ github.workspace }}/../amp-state
+      # The image scanner (.github/t2/scan-images.sh).
+      # renovate: datasource=github-releases depName=anchore/grype
+      GRYPE_VERSION: "v0.124.0"
+      # SHA-256 of grype_<version>_linux_amd64.tar.gz; a bump updates it by hand.
+      GRYPE_SHA256: "eac3d7bfde660dcf286c32da3e470e1dd957fe5fe31bf4b32967587b35fb28fe"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The PII service image alone is about 1.5 GB, and k3s keeps a second copy of every
+      # image. Preinstalled SDKs the job never uses make room.
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
+          df -h /
+
+      # ./setup builds the key proxy and the forwarder in their Dockerfiles' Rust image,
+      # which must be the toolchain rust-toolchain.toml pins.
+      - name: Rust toolchain pin
+        run: .github/check-rust-toolchain.sh
+
+      # Lite mode runs the container backend's Worker under wrangler dev, which needs Node 22.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: workers/sandbox/.node-version
+
+      # Lite mode: full mode, with the microVM backend, has its own job
+      # (t2-microvm-backend.yml), which opens the hosted runner's /dev/kvm first. Lite mode
+      # deploys the container backend and its smoke test adds scenarios (a), (b) and (d). The runner is smaller
+      # than AMP's proposed minimum, which this stack does not need yet.
+      - name: ./setup
+        run: ./setup --non-interactive --mode lite --allow-undersized 2>&1 | tee "$RUNNER_TEMP/setup-1.log"
+
+      - name: Smoke test and alert test evidence
+        run: |
+          cat docs/evidence/setup/smoke-pii-round-trip.json
+          # Lite mode: the checked runs of scenarios (a), (b) and (d) with the container backend.
+          cat docs/evidence/setup/smoke-forbidden-host.json docs/evidence/setup/smoke-key-hunt.json \
+            docs/evidence/setup/smoke-coding-task.json
+          # No webhook yet: the alert is routed to the Slack receiver and not delivered.
+          cat docs/evidence/setup/alert-test.json
+          grep -q '"webhook": "placeholder"' docs/evidence/setup/alert-test.json
+
+      # The full route: a webhook stub in Slack's place (a pod in amp-monitoring), set as
+      # the webhook by ./setup from AMP_SLACK_WEBHOOK_URL, which then reruns the alert test;
+      # the alert must arrive at the stub with the test's id.
+      - name: An alert reaches the webhook
+        run: |
+          export KUBECONFIG="$AMP_STATE_DIR/kubeconfig"
+          image=$(k3s kubectl get configmap amp-smoke --namespace amp-runs --output jsonpath='{.data.image}')
+          sed "s|IMAGE|$image|" .github/t2/alert-webhook-stub.yaml | k3s kubectl apply --filename -
+          k3s kubectl wait --namespace amp-monitoring --for=condition=Ready pod/amp-alert-webhook-stub --timeout=120s
+          AMP_SLACK_WEBHOOK_URL=http://amp-alert-webhook-stub.amp-monitoring.svc:8080/hook \
+            ./setup --non-interactive --allow-undersized 2>&1 | tee "$RUNNER_TEMP/setup-webhook.log"
+          grep -F '[done]' "$RUNNER_TEMP/setup-webhook.log" | grep -qF 'Secret amp-monitoring/amp-slack-webhook (configured)'
+          grep -F '[done]' "$RUNNER_TEMP/setup-webhook.log" | grep -qF 'delivered to the Slack webhook'
+          cat docs/evidence/setup/alert-test.json
+          test_id=$(python3 -c 'import json; print(json.load(open("docs/evidence/setup/alert-test.json"))["result"]["alert"]["labels"]["amp_test_id"])')
+          for _ in $(seq 30); do
+            k3s kubectl logs --namespace amp-monitoring amp-alert-webhook-stub | grep -qF "$test_id" && break
+            sleep 2
+          done
+          k3s kubectl logs --namespace amp-monitoring amp-alert-webhook-stub | grep -F "$test_id"
+
+      # Behavioral drift (ADR-0007): a baseline of runs of one catalog scenario through the sandbox
+      # service (fake backend), then a run that tries a host none of them tried; the drift
+      # alert for that run must arrive at the same stub.
+      - name: A provoked drift reaches the webhook
+        run: KUBECONFIG="$AMP_STATE_DIR/kubeconfig" .github/t2/check-drift.sh
+
+      # Evidence (docs/evidence/README.md, ticket #24), while the provoked drift alert still
+      # fires (the next ./setup's scenario runs resolve it): Alertmanager with the alert,
+      # Grafana's dashboard, one question with invented personal data to the RAG agent and
+      # its trace in Langfuse (Playwright in its pinned image), and the recording of this
+      # job's first ./setup (VHS in its pinned image). The logins are those ./setup
+      # generated on this runner; the job holds no credential.
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          # renovate: datasource=pypi depName=uv
+          version: "0.13.15"
+
+      - name: "Evidence: the setup recording and the platform shots"
+        run: |
+          status=0
+          KUBECONFIG="$AMP_STATE_DIR/kubeconfig" uv run --locked --package amp-cli \
+            amp evidence render setup monitoring --playwright container --setup-log "$RUNNER_TEMP/setup-1.log" ||
+            status=$?
+          # What the shots claim, in the log too: invented data and alert labels only.
+          cat docs/evidence/rag-agent/pii-question.json docs/evidence/drift/drift-alert.json || true
+          exit "$status"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: platform-evidence
+          if-no-files-found: ignore
+          path: |
+            docs/evidence/setup/setup.gif
+            docs/evidence/monitoring/
+            docs/evidence/rag-agent/
+            docs/evidence/drift/
+
+      # upload-artifact refuses paths with '..', so setup's logs are copied next to the others.
+      - name: Collect setup logs
+        if: always()
+        run: |
+          mkdir -p "$RUNNER_TEMP/amp-state-logs"
+          cp "$AMP_STATE_DIR"/*.log "$RUNNER_TEMP/amp-state-logs/" 2>/dev/null || true
+          cp "$AMP_STATE_DIR"/lite/*.log "$RUNNER_TEMP/amp-state-logs/" 2>/dev/null || true
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: setup-evidence
+          if-no-files-found: ignore
+          path: |
+            docs/evidence/setup/
+            ${{ runner.temp }}/setup-1.log
+            ${{ runner.temp }}/setup-webhook.log
+            ${{ runner.temp }}/amp-state-logs/
+
+      - name: A second ./setup changes nothing
+        run: |
+          ./setup --non-interactive --allow-undersized 2>&1 | tee "$RUNNER_TEMP/setup-2.log"
+          if grep -F '[done]' "$RUNNER_TEMP/setup-2.log"; then
+            echo "::error::the second ./setup changed something (lines above)"
+            exit 1
+          fi
+          grep -q '^setup: 0 step(s) done' "$RUNNER_TEMP/setup-2.log"
+          for step in 'lite mode' 'monitoring on' 'helm v' 'k3s v' 'kubeconfig' 'localhost/amp/cli:' \
+            'namespaces amp, amp-runs and amp-monitoring' 'Secret amp/amp-model-credential' \
+            'Secret amp-monitoring/amp-langfuse' 'Secret amp/amp-langfuse-keys' \
+            'Secret amp-monitoring/amp-slack-webhook (configured)' \
+            'every release as declared and deployed' 'passed for this deployment' \
+            'passed for this deployment and webhook'; do
+            grep -F '[already done]' "$RUNNER_TEMP/setup-2.log" | grep -qF "$step" ||
+              { echo "::error::no [already done] for: $step"; exit 1; }
+          done
+
+      # The spec's NetworkPolicies, proven with probe pods that wear each component's labels.
+      - name: NetworkPolicies hold
+        run: KUBECONFIG="$AMP_STATE_DIR/kubeconfig" KUBECTL="k3s kubectl" deploy/check-network-policies.sh
+
+      # Lite mode's model path (ADR-0014): a sandbox's model call, proven by the PII service's
+      # and the key proxy's records; and no direct path from a sandbox to the cluster.
+      - name: A lite sandbox's model call passes the PII service and the key proxy
+        run: KUBECONFIG="$AMP_STATE_DIR/kubeconfig" .github/t2/check-lite-model-path.sh
+
+      # What Langfuse, Prometheus and Grafana hold after one question to the RAG agent.
+      - name: Monitoring receives traces and metrics
+        run: KUBECONFIG="$AMP_STATE_DIR/kubeconfig" .github/t2/check-monitoring.sh
+
+      # The kill switch: amp kill (the CLI, with kubectl) makes the key proxy refuse every
+      # model call with 503 and ends every run; amp kill --release resumes both.
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          # renovate: datasource=pypi depName=uv
+          version: "0.13.15"
+
+      - name: amp kill halts the platform, amp kill --release resumes it
+        run: KUBECONFIG="$AMP_STATE_DIR/kubeconfig" .github/t2/check-kill-switch.sh
+
+      # The check behind "no real key in the cluster" must catch one: a non-dummy value in
+      # an AMP Secret, and something shaped like an Anthropic key anywhere. Both values are
+      # obvious fakes, planted for this step and removed again.
+      - name: The no-real-key check catches a planted key
+        run: |
+          export KUBECONFIG="$AMP_STATE_DIR/kubeconfig" KUBECTL="k3s kubectl"
+          deploy/check-no-real-key.sh
+          k3s kubectl create secret generic amp-canary --namespace amp --from-literal=value=not-a-dummy-0000
+          if deploy/check-no-real-key.sh; then echo "::error::a non-dummy AMP Secret passed"; exit 1; fi
+          k3s kubectl delete secret amp-canary --namespace amp
+          k3s kubectl create secret generic amp-canary --namespace default \
+            --from-literal=value=sk-ant-canary-not-a-real-key-0000
+          if deploy/check-no-real-key.sh; then echo "::error::a real-looking key passed"; exit 1; fi
+          k3s kubectl delete secret amp-canary --namespace default
+          deploy/check-no-real-key.sh
+
+      # Every image ./setup built (spec, Supply chain), while docker still has them: fails
+      # on a HIGH or CRITICAL vulnerability with a fix available, unless
+      # .github/image-scan-ignore.json ignores it with a reason. After the platform checks,
+      # so a finding does not hide their results. The pinned Grype release, checked
+      # against its SHA-256.
+      - name: Install Grype
+        run: |
+          archive="$RUNNER_TEMP/grype.tar.gz"
+          curl --fail --silent --show-error --location --output "$archive" \
+            "https://github.com/anchore/grype/releases/download/$GRYPE_VERSION/grype_${GRYPE_VERSION#v}_linux_amd64.tar.gz"
+          echo "$GRYPE_SHA256  $archive" | sha256sum --check --strict
+          mkdir -p "$RUNNER_TEMP/grype"
+          tar --extract --gzip --file "$archive" --directory "$RUNNER_TEMP/grype" grype
+          echo "$RUNNER_TEMP/grype" >> "$GITHUB_PATH"
+
+      - name: Image scan
+        run: .github/t2/scan-images.sh "$AMP_STATE_DIR/built-images"
+
+      - name: ./teardown
+        run: ./teardown --non-interactive
+
+      - name: A second ./teardown finds nothing to do
+        run: |
+          ./teardown --non-interactive 2>&1 | tee "$RUNNER_TEMP/teardown-2.log"
+          if grep -F '[done]' "$RUNNER_TEMP/teardown-2.log"; then
+            echo "::error::the second ./teardown changed something"
+            exit 1
+          fi
+
+      # Independent of teardown's own check: nothing setup created is left on the runner.
+      - name: Nothing is left
+        run: |
+          left=0
+          for path in /usr/local/bin/k3s /usr/local/bin/k3s-uninstall.sh /etc/rancher/k3s \
+            /var/lib/rancher/k3s /etc/systemd/system/k3s.service "$AMP_STATE_DIR"; do
+            if [ -e "$path" ]; then echo "::error::left behind: $path"; left=1; fi
+          done
+          if systemctl list-unit-files k3s.service | grep -q k3s; then
+            echo "::error::left behind: the k3s unit"; left=1
+          fi
+          if sudo iptables -S | grep -F amp-lite; then
+            echo "::error::left behind: lite mode's firewall rules"; left=1
+          fi
+          if pgrep -f 'workers/sandbox/node_modules/.bin/wrangler dev'; then
+            echo "::error::left behind: wrangler dev"; left=1
+          fi
+          if [ -n "$(docker ps --all --quiet --filter name=-amp-sandbox-RunSandbox- --filter name=amp-lite-model)" ]; then
+            echo "::error::left behind: lite mode's containers"; left=1
+          fi
+          if [ -n "$(docker image ls --quiet 'localhost/amp/*')" ]; then
+            echo "::error::left behind: AMP images in docker"; left=1
+          fi
+          exit "$left"
+
+      # On failure: what the cluster looked like, while it still exists.
+      - name: Cluster state
+        if: failure()
+        run: |
+          export KUBECONFIG="$AMP_STATE_DIR/kubeconfig"
+          k3s kubectl get pods,events --all-namespaces || true
+          k3s kubectl describe pods --namespace amp || true
+          k3s kubectl describe pods --namespace amp-runs || true
+          k3s kubectl describe pods --namespace amp-monitoring || true
+          k3s kubectl logs --namespace amp-monitoring --all-containers --prefix --tail=50 \
+            --selector 'app.kubernetes.io/name in (langfuse,clickhouse,alertmanager)' || true
+          tail -n 100 "$AMP_STATE_DIR"/*.log || true
