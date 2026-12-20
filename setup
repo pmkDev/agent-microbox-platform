@@ -335,8 +335,8 @@ placeholder() {
   if amp_kubectl get secret --namespace amp "$1" >/dev/null 2>&1; then
     amp_already "Secret amp/$1 ($4)"
   else
-    amp_kubectl create secret generic "$1" --namespace amp --from-literal="$2=$3" >/dev/null
-    amp_kubectl label secret "$1" --namespace amp app.kubernetes.io/part-of=amp >/dev/null
+    # On stdin, never on a command line, where the process list would show it.
+    amp_secret_apply amp "$1" "$2" "$3"
     amp_did "Secret amp/$1 ($4) with the dummy $3"
   fi
 }
