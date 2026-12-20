@@ -3,10 +3,12 @@
 # The RAG agent runs on Claude Haiku 5.5 and the judge on Claude Sonnet 5.5, through the
 # PII service and the key proxy, under a hard $1 cost ceiling per run. The key proxy's
 # credential is a short-lived Anthropic token from Workload Identity Federation: GitHub's
-# OIDC token, exchanged by amp-wif-token in the `evals` environment, on `main` only
-# (ADR-0006). No model key is stored in GitHub. Without the federation configuration the
-# weekly run fails, so a misconfigured schedule is never green; a dispatched run or a push
-# says so and succeeds without calling a model.
+# OIDC token, exchanged by amp-wif-token in the `evals` environment (ADR-0006), on `main`
+# and on pull requests from this repository, never from forks. A pull request's run waits
+# until a required reviewer of the environment approves it. No model key is stored in
+# GitHub. Without the federation configuration the weekly run fails, so a misconfigured
+# schedule is never green; a dispatched run, a push or a pull request says so and succeeds
+# without calling a model.
 #
 # A drop beyond tolerance on the weekly schedule opens or updates one GitHub issue and
 # posts to Slack (ADR-0007). A dispatch with drill: true proves that path on demand: it
@@ -24,9 +26,8 @@ on:
         description: "Drill: compare with a raised baseline, so the drift issue and Slack path fire"
         type: boolean
         default: false
-  # Pull requests that touch prompts, models or retrieval. Their runs cannot federate
-  # (the rule is bound to main), so they only say when the real eval runs; the push to
-  # main after the merge runs it.
+  # Pull requests that touch prompts, models or retrieval: the real eval, in the evals
+  # environment, once a required reviewer approves (docs/evals.md). Never from a fork.
   pull_request:
     paths:
       - "packages/amp-rag-agent/src/**"
@@ -53,21 +54,32 @@ env:
   UV_VERSION: "0.13.15"
 
 jobs:
-  # Pull requests and refs other than main: no credentials, no model calls.
-  not-on-main:
-    if: github.event_name == 'pull_request' || github.ref != 'refs/heads/main'
+  # Pull requests from forks and refs other than main: no credentials, no model calls.
+  # Exactly the runs the eval job does not take.
+  no-real-eval:
+    if: >-
+      !((github.event_name != 'pull_request' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository))
     runs-on: ubuntu-latest
     timeout-minutes: 2
     permissions: {}
     steps:
       - name: Say when the real-model eval runs
         run: |
-          message="The real-model eval runs only on main (federation rule bound to main and the evals environment, ADR-0006): weekly, on dispatch, and on every push to main that touches prompts, models or retrieval. This run calls no model."
+          message="The real-model eval runs on main (weekly, on dispatch, on pushes that touch prompts, models or retrieval) and, once approved in the evals environment, on such pull requests from this repository; never on a fork's pull request or another ref (ADR-0006, docs/evals.md). This run calls no model."
           echo "::notice title=Real-model eval not run::$message"
           echo "$message" >> "$GITHUB_STEP_SUMMARY"
 
+  # The real eval: main, or a pull request whose head is in this repository (a fork's head
+  # repository is the fork). Either way in the evals environment, so the OIDC subject is
+  # repo:pmkDev/agent-microbox-platform:environment:evals and a pull request's run waits
+  # for the environment's required reviewer.
   eval:
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    if: >-
+      (github.event_name != 'pull_request' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
     timeout-minutes: 45
     environment: evals
@@ -80,20 +92,27 @@ jobs:
       alert: ${{ steps.drift.outputs.alert }}
       drill: ${{ steps.drift.outputs.drill }}
     env:
-      WIF_RULE_ID: ${{ vars.ANTHROPIC_FEDERATION_RULE_ID }}
       WIF_ORGANIZATION_ID: ${{ vars.ANTHROPIC_ORGANIZATION_ID }}
       # true only for a dispatch with drill: true.
       DRILL: ${{ github.event_name == 'workflow_dispatch' && inputs.drill }}
     steps:
-      # The weekly run must call the model: without configuration it fails. A dispatch or
-      # a push says so and succeeds.
+      # The weekly run must call the model: without configuration it fails. A dispatch, a
+      # push or a pull request says so and succeeds. A pull request federates with its own
+      # rule (docs/evals.md), never with main's.
       - name: Federation configuration
         id: config
         env:
           EVENT: ${{ github.event_name }}
+          MAIN_RULE_ID: ${{ vars.ANTHROPIC_FEDERATION_RULE_ID }}
+          PR_RULE_ID: ${{ vars.ANTHROPIC_PR_FEDERATION_RULE_ID }}
         run: |
-          if [ -z "$WIF_RULE_ID" ] || [ -z "$WIF_ORGANIZATION_ID" ]; then
-            message="No Workload Identity Federation configured: set ANTHROPIC_FEDERATION_RULE_ID and ANTHROPIC_ORGANIZATION_ID as variables of the evals environment (docs/evals.md). No model was called."
+          if [ "$EVENT" = pull_request ]; then
+            rule_variable=ANTHROPIC_PR_FEDERATION_RULE_ID rule_id=$PR_RULE_ID
+          else
+            rule_variable=ANTHROPIC_FEDERATION_RULE_ID rule_id=$MAIN_RULE_ID
+          fi
+          if [ -z "$rule_id" ] || [ -z "$WIF_ORGANIZATION_ID" ]; then
+            message="No Workload Identity Federation configured for this $EVENT run: set $rule_variable and ANTHROPIC_ORGANIZATION_ID as variables of the evals environment (docs/evals.md). No model was called."
             echo "$message" >> "$GITHUB_STEP_SUMMARY"
             echo "configured=false" >> "$GITHUB_OUTPUT"
             if [ "$EVENT" = schedule ]; then
@@ -103,6 +122,7 @@ jobs:
             echo "::notice title=Real-model eval not configured::$message"
           else
             echo "configured=true" >> "$GITHUB_OUTPUT"
+            echo "rule_id=$rule_id" >> "$GITHUB_OUTPUT"
           fi
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -135,6 +155,7 @@ jobs:
         id: eval
         if: steps.config.outputs.configured == 'true'
         env:
+          WIF_RULE_ID: ${{ steps.config.outputs.rule_id }}
           WIF_SERVICE_ACCOUNT_ID: ${{ vars.ANTHROPIC_SERVICE_ACCOUNT_ID }}
           WIF_WORKSPACE_ID: ${{ vars.ANTHROPIC_WORKSPACE_ID }}
           LANGFUSE_PUBLIC_KEY: ${{ secrets.LANGFUSE_PUBLIC_KEY }}

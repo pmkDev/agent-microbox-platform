@@ -22,8 +22,10 @@ from amp_eval.scrub import scrub_lines
         ("schedule", "baseline_mismatch", False, False),
         ("schedule", "cost_ceiling", False, False),
         ("schedule", "none", False, False),
-        # A push to main or a plain dispatch below the baseline fails its job, no alert.
+        # A push to main, an approved pull request or a plain dispatch below the baseline
+        # fails its job, no alert.
         ("push", "below_baseline", False, False),
+        ("pull_request", "below_baseline", False, False),
         ("workflow_dispatch", "below_baseline", False, False),
         # The drill: a dispatch against the raised baseline alerts.
         ("workflow_dispatch", "below_baseline", True, True),

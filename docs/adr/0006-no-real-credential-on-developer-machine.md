@@ -14,7 +14,7 @@ Rejected for CI: a long-lived eval key stored as a repository secret. It stays o
 
 - Locally, the key proxy's upstream is the mock model (default) or Ollama on the host GPU (optional). The key proxy holds only a dummy credential.
 - Real Claude is used only where a short-lived federated credential or a Cloudflare secret exists:
-  - CI: Anthropic Workload Identity Federation from GitHub's OIDC token, with a federation rule bound to this repository's `main` and the protected `evals` environment. The owner does the one-time setup.
+  - CI: Anthropic Workload Identity Federation from GitHub's OIDC token, with a federation rule bound to this repository's `main` and the protected `evals` environment, and a second rule for approval-gated pull requests (amendment below). The owner does the one-time setup.
   - Live demo: a separate demo key as a Cloudflare secret, with a $20 monthly spend limit at the provider.
 - Deployment to Cloudflare happens only from CI with short-lived credentials.
 - Real-Claude evidence of full mode comes from a CI workflow, never from a recording on the developer machine.
@@ -25,3 +25,7 @@ Rejected for CI: a long-lived eval key stored as a repository secret. It stays o
 - Local runs use weaker models than CI and the live demo; the README says so.
 - The repository, the developer machine and WSL2 hold only dummies (`dummy-secret-0000`); a test and a grep check this.
 - Real-Claude claims of full mode are reproduced by CI on a GitHub-hosted KVM runner.
+
+## Amendment 2026-12-20: approval-gated pull-request runs
+
+Owner decision. The spec asks for real-model eval runs on pull requests that touch prompts, models or retrieval, which a rule bound to `main` cannot serve. Such pull requests from this repository now run the real eval in the protected `evals` environment, whose required reviewer (the owner) approves each run; fork pull requests never do. Both kinds of run present the subject `repo:pmkDev/agent-microbox-platform:environment:evals`. Main's rule stays bound to `main`; pull requests federate with a second rule with the same subject and no `ref` claim, limited to `pull_request` runs against `main` ([docs/evals.md](../evals.md#the-owners-one-time-setup)). A pull request's run executes that pull request's code with a federated token, so the reviewer's approval, after reading the diff, is the control; the token stays short-lived and confined to the evals workspace.
