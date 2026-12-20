@@ -16,6 +16,10 @@ What AMP does **not** protect against, and what it only proves indirectly. Knowi
 
 - **Images and non-text documents are refused, not scanned.** The PII service has no OCR and does not read PDFs, so it cannot find personal data in an image block or in a document without a plain text source. By default it refuses a request that contains one with `400 invalid_request_error`, and nothing is forwarded; a coding agent that reads a screenshot or a PDF in its workspace gets that error. `--allow-unscanned-media` (chart value `allowUnscannedMedia`) lets them through unscanned, with a warning in the log at startup: whatever personal data they show then reaches the model provider in clear. Thinking blocks pass unchanged either way: they are the model's own output being replayed, and their signature forbids changing them.
 
+## Corpus limits
+
+- **An imported job-radar corpus is real data in the cluster.** `./setup --corpus job-radar=<path>` puts real postings, with whatever contact names and addresses they hold, into `local/corpus/` (ignored by git), the ConfigMap `amp/amp-rag-corpus` and the RAG agent's pgvector table. Their PII reaches the model only pseudonymized, like any question, but whoever can read ConfigMaps in `amp` or reach the RAG agent's Postgres sees the postings; the vectors stay in Postgres after a switch back to the invented corpus, until `./teardown`. The import is limited to what fits a ConfigMap (760,000 bytes compressed).
+
 ## Ollama limits
 
 With `./setup --upstream ollama` ([setup](setup.md#the-ollama-option)) the key proxy's upstream is a local open-weights model. What that does not give you:

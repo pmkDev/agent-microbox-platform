@@ -35,6 +35,11 @@ environments:
             address: ""
             port: 11434
             model: ""
+        # The RAG agent's corpus (./setup --corpus): invented (in the image), or job-radar,
+        # imported by ./setup into the ConfigMap amp/amp-rag-corpus; digest is its SHA-256.
+        corpus:
+          name: invented
+          digest: ""
 
 ---
 repositories:
@@ -125,6 +130,7 @@ releases:
       - values/images.yaml.gotmpl
       - values/monitoring.yaml.gotmpl
       - values/rag-agent-upstream.yaml.gotmpl
+      - values/rag-agent-corpus.yaml.gotmpl
 
   # Scenario pods (Helm tests) and their catalog; installing it starts nothing. ./setup runs
   # `helm test amp-smoke` once the platform is up.

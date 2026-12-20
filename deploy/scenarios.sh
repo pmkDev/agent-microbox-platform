@@ -30,9 +30,10 @@ amp_scenario_task() {
   esac
 }
 
-# amp_cli_image <image tag>: makes sure docker has AMP's CLI image (k3s has it).
-amp_cli_image() {
-  local ref="localhost/amp/cli:$1"
+# amp_docker_image <name> <image tag>: makes sure docker has one of AMP's images (k3s has
+# it); one that came from k3s is removed by teardown like the images setup built.
+amp_docker_image() {
+  local ref="localhost/amp/$1:$2"
   docker image inspect "$ref" >/dev/null 2>&1 && return
   amp_sudo k3s ctr --namespace k8s.io images export - "$ref" | docker load >/dev/null
   grep -qxF "$ref" "$AMP_BUILT_IMAGES" 2>/dev/null || printf '%s\n' "$ref" >>"$AMP_BUILT_IMAGES"
@@ -42,7 +43,7 @@ amp_cli_image() {
 amp_scenario_runs() {
   local mode=$1 image_tag=$2 log="$AMP_STATE_DIR/scenario-runs.log" forward port base
   local scenario output status runs=() index
-  amp_cli_image "$image_tag"
+  amp_docker_image cli "$image_tag"
   : >"$log"
   amp_kubectl port-forward --namespace amp svc/amp-sandbox-service :8080 --address 127.0.0.1 \
     >"$AMP_STATE_DIR/scenario-port-forward.log" 2>&1 &

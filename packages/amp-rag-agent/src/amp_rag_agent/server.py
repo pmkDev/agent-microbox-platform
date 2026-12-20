@@ -11,6 +11,7 @@ is set (from a Kubernetes Secret), and stay in process memory otherwise. Metrics
 
 import argparse
 import os
+import re
 import sys
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -23,13 +24,14 @@ from prometheus_client import CollectorRegistry, start_http_server
 from amp_rag_agent.agent import DEFAULT_K, DEFAULT_MODEL, RagAgent
 from amp_rag_agent.app import create_app
 from amp_rag_agent.metrics import RagMetrics
-from amp_rag_agent.pgvector import PgVectorStore
+from amp_rag_agent.pgvector import DEFAULT_TABLE, PgVectorStore
 from amp_rag_agent.retrieval import HashingEmbedder, InMemoryVectorStore, Retriever, VectorStore
 from amp_rag_agent.tracing import LangfuseTracer, NullTracer, Tracer
 
 LANGFUSE_VARIABLES = ("LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY", "LANGFUSE_BASE_URL")
 #: ``postgresql://user:password@host:port/database[?sslmode=verify-full]``; holds a password.
 PGVECTOR_DSN_VARIABLE = "AMP_RAG_PGVECTOR_DSN"
+_TABLE = re.compile(r"[a-z_][a-z0-9_]{0,62}")
 
 
 def tracer_from(environment: Mapping[str, str]) -> Tracer:
@@ -40,12 +42,20 @@ def tracer_from(environment: Mapping[str, str]) -> Tracer:
     return LangfuseTracer(public_key=public_key, secret_key=secret_key, base_url=base_url)
 
 
-def vector_store_from(environment: Mapping[str, str], dimensions: int) -> VectorStore:
-    """pgvector if :data:`PGVECTOR_DSN_VARIABLE` is set, else a store in process memory."""
+def vector_store_from(
+    environment: Mapping[str, str], dimensions: int, table: str = DEFAULT_TABLE
+) -> VectorStore:
+    """pgvector (in ``table``) if :data:`PGVECTOR_DSN_VARIABLE` is set, else process memory."""
     dsn = environment.get(PGVECTOR_DSN_VARIABLE)
     if not dsn:
         return InMemoryVectorStore(dimensions)
-    return PgVectorStore.connect(dsn, dimensions)
+    return PgVectorStore.connect(dsn, dimensions, table=table)
+
+
+def _table(text: str) -> str:
+    if _TABLE.fullmatch(text) is None:
+        raise argparse.ArgumentTypeError("a table name of [a-z_][a-z0-9_]{0,62}")
+    return text
 
 
 def parser() -> argparse.ArgumentParser:
@@ -59,7 +69,18 @@ def parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--model", default=DEFAULT_MODEL, help="the model to ask")
     p.add_argument("--k", type=int, default=DEFAULT_K, help="postings per question")
-    p.add_argument("--corpus", type=Path, default=None, help="corpus JSON lines")
+    p.add_argument(
+        "--corpus",
+        type=Path,
+        default=None,
+        help="corpus JSON lines (.gz: compressed), by default the invented corpus",
+    )
+    p.add_argument(
+        "--vector-table",
+        type=_table,
+        default=DEFAULT_TABLE,
+        help="the pgvector table of this corpus, so another corpus's vectors are never searched",
+    )
     p.add_argument("--host", default="127.0.0.1")
     p.add_argument("--port", type=int, default=8080)
     p.add_argument("--metrics-port", type=int, default=9090, help="port for /metrics")
@@ -98,7 +119,7 @@ def build(
         return token_file.read_text().strip()
 
     embedder = HashingEmbedder()
-    store = vector_store_from(environment, embedder.dimensions)
+    store = vector_store_from(environment, embedder.dimensions, args.vector_table)
     return RagAgent.through_pii_service(
         args.pii_service,
         token=token,

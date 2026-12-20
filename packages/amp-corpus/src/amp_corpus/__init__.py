@@ -6,6 +6,7 @@ by :mod:`amp_corpus.generate` (seeded, so it is reproducible) and committed as
 ``data/postings.jsonl``, one posting per line. The labels double as the PII eval dataset.
 """
 
+import gzip
 import json
 from collections.abc import Iterable
 from dataclasses import asdict, dataclass
@@ -78,7 +79,13 @@ def loads(text: str) -> list[Posting]:
 
 
 def load_postings(path: Path | None = None) -> list[Posting]:
-    """The postings in ``path``, by default the committed corpus."""
+    """The postings in ``path``, by default the committed corpus.
+
+    A path ending in ``.gz`` is read as gzip-compressed JSON lines (an imported corpus,
+    :mod:`amp_corpus.job_radar`).
+    """
+    if path is not None and path.suffix == ".gz":
+        return loads(gzip.decompress(path.read_bytes()).decode("utf-8"))
     source = corpus_file() if path is None else path
     return loads(source.read_text(encoding="utf-8"))
 

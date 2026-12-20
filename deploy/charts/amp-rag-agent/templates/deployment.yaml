@@ -10,6 +10,10 @@ spec:
   template:
     metadata:
       labels: {{- include "amp-rag-agent.labels" . | nindent 8 }}
+      {{- if .Values.corpus.configMap }}
+      annotations:
+        amp.pmkdev.github.io/corpus-digest: {{ .Values.corpus.digest | quote }}
+      {{- end }}
     spec:
       serviceAccountName: {{ .Release.Name }}
       automountServiceAccountToken: false
@@ -26,6 +30,10 @@ spec:
             - --token-file=/var/run/secrets/amp/rag-agent/token
             - --model={{ .Values.model }}
             - --k={{ .Values.k }}
+            {{- if .Values.corpus.configMap }}
+            - --corpus=/etc/amp/corpus/{{ .Values.corpus.key }}
+            - --vector-table={{ .Values.corpus.vectorTable }}
+            {{- end }}
           env:
             - name: AMP_RAG_POSTGRES_PASSWORD
               valueFrom:
@@ -61,6 +69,9 @@ spec:
           volumeMounts:
             - {name: token, mountPath: /var/run/secrets/amp/rag-agent, readOnly: true}
             - {name: tmp, mountPath: /tmp}
+            {{- if .Values.corpus.configMap }}
+            - {name: corpus, mountPath: /etc/amp/corpus, readOnly: true}
+            {{- end }}
       volumes:
         - name: token
           projected:
@@ -71,3 +82,7 @@ spec:
                   path: token
         - name: tmp
           emptyDir: {sizeLimit: 64Mi}
+        {{- if .Values.corpus.configMap }}
+        - name: corpus
+          configMap: {name: {{ .Values.corpus.configMap }}}
+        {{- end }}

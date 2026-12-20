@@ -1,0 +1,11 @@
+# The RAG agent's corpus: the invented one in its image (the chart's default), or the
+# job-radar import ./setup put into the ConfigMap amp/amp-rag-corpus. The postings are in
+# that ConfigMap only, never in a Helm value or release record; the digest restarts the
+# agent when a new import replaces them.
+{{- if eq .Values.corpus.name "job-radar" }}
+corpus:
+  configMap: amp-rag-corpus
+  digest: {{ required "corpus.digest: the imported corpus's SHA-256" .Values.corpus.digest | quote }}
+{{- else }}
+{}
+{{- end }}
