@@ -61,7 +61,9 @@ async function grafana(context, base, out) {
     await page.click('button[type="submit"]');
     await page.goto(`${base}/d/amp-platform/?orgId=1&from=now-30m&to=now&kiosk`);
   }
-  await page.getByText("AMP platform").first().waitFor({ timeout: 60_000 }).catch(() => {});
+  // The dashboard, logged in: a panel title of amp-platform.json, never the login page.
+  await page.getByText("Model call latency").first().waitFor({ timeout: 60_000 });
+  if (page.url().includes("/login")) throw new Error("Grafana shows its login page");
   await page.waitForLoadState("networkidle");
   await page.waitForTimeout(5000);
   await shot(page, path.join(out, "monitoring"), "grafana-dashboard.png");
@@ -154,6 +156,7 @@ async function langfuse(base, rag, out) {
   await page.fill('input[name="password"]', need("AMP_LANGFUSE_PASSWORD"));
   await page.locator('button[type="submit"]').first().click();
   await page.waitForURL((url) => !url.pathname.startsWith("/auth/"), { timeout: 60_000 });
+  console.log(`Langfuse: logged in, at ${new URL(page.url()).pathname}`);
   await page.goto(`${base}/project/${PROJECT}/traces/${encodeURIComponent(trace.traceId)}`);
   const shown = await page
     .getByText("rag-question")

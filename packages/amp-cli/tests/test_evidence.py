@@ -186,6 +186,10 @@ def test_the_setup_log_page_hides_the_home_directory_and_colour_codes() -> None:
     log = (
         "\x1b[1m==> KVM\x1b[0m\n"
         "    [ok] /dev/kvm opens read-write\n"
+        "#11 0.572   Downloaded http-body-util v0.1.5\n"
+        "[INFO]  Downloading binary https://github.com/k3s-io/k3s/releases\n"
+        "(Reading database ... 5%\n"
+        "\n\n\n"
         "    look: KUBECONFIG=/home/someone/.local/state/amp/kubeconfig\n"
         "setup: 3 step(s) done, 1 already done (lite mode, monitoring on).\n"
     )
@@ -193,6 +197,10 @@ def test_the_setup_log_page_hides_the_home_directory_and_colour_codes() -> None:
     assert "/home/someone" not in page
     assert "KUBECONFIG=~/.local/state/amp/kubeconfig" in page
     assert "\x1b" not in page
+    assert "Downloaded" not in page
+    assert "[INFO]" not in page
+    assert "Reading database" not in page
+    assert "\n\n\n" not in page
     assert page.endswith("setup: 3 step(s) done, 1 already done (lite mode, monitoring on).\n")
 
 

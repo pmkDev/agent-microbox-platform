@@ -478,11 +478,33 @@ _ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 
 
 def setup_log_page(log: str, *, home: str) -> str:
-    """A setup log as the recording shows it: no colour codes, the home directory as ~."""
-    text = _ANSI.sub("", log)
+    """A setup log as the recording shows it: setup's own lines only (its steps and what
+    each says, not the image builds' or installers' output), no colour codes, the home
+    directory as ~."""
+    kept: list[str] = []
+    for line in _ANSI.sub("", log).splitlines():
+        line = line.rstrip()
+        if not line:
+            if kept and kept[-1]:
+                kept.append("")
+            continue
+        if line.startswith(_SETUP_OWN_LINES):
+            kept.append(line)
+    text = "\n".join(kept).strip("\n") + "\n"
     if home and home != "/":
         text = text.replace(home.rstrip("/"), "~")
-    return text if text.endswith("\n") else text + "\n"
+    return text
+
+
+#: What ./setup prints itself (deploy/lib.sh): step headers, its indented lines, the end.
+_SETUP_OWN_LINES = (
+    "==> ",
+    "    ",
+    "setup: ",
+    "Use the platform:",
+    "  k3s kubectl ",
+    "Remove everything",
+)
 
 
 _REPLAY = """#!/usr/bin/env bash
@@ -490,7 +512,7 @@ _REPLAY = """#!/usr/bin/env bash
 # recording can be followed. The pacing is not the run's.
 while IFS= read -r line; do
   printf '%s\\n' "$line"
-  sleep 0.02
+  sleep 0.05
 done < "$1"
 """
 

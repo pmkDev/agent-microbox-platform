@@ -121,6 +121,8 @@ jobs:
         run: |
           KUBECONFIG="$AMP_STATE_DIR/kubeconfig" uv run --locked --package amp-cli \
             amp evidence render setup monitoring --playwright container --setup-log "$RUNNER_TEMP/setup-1.log"
+          # What the shots claim, in the log too: invented data and alert labels only.
+          cat docs/evidence/rag-agent/pii-question.json docs/evidence/drift/drift-alert.json
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
