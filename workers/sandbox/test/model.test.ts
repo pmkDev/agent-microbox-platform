@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { forwardToModel, forwardToPiiService } from "../src/model.ts";
+import { forwardToModel, forwardToPiiService, takePiiDetections } from "../src/model.ts";
 
 const credential = "dummy-planted-credential-0000";
 
@@ -119,5 +119,29 @@ describe("the model handler in local lite mode: the forwarder's role", () => {
     const forward = await forwardToPiiService(sandboxRequest("https://api.anthropic.com/v1/messages"), piiService, token, null);
     assert.ok("refusal" in forward);
     assert.equal(forward.refusal.status, 403);
+  });
+});
+
+describe("the PII service's detection count on the way back", () => {
+  function answer(headers: Record<string, string>): Response {
+    return new Response('{"type":"message"}', { status: 200, headers: { "content-type": "application/json", ...headers } });
+  }
+
+  it("is taken off the answer, so the sandbox never sees it, and counted", async () => {
+    const { response, detections } = takePiiDetections(answer({ "x-amp-pii-detections": "3", "request-id": "r" }));
+    assert.equal(detections, 3);
+    assert.equal(response.headers.get("x-amp-pii-detections"), null);
+    assert.equal(response.headers.get("request-id"), "r");
+    assert.equal(response.status, 200);
+    assert.equal(await response.text(), '{"type":"message"}');
+  });
+
+  it("counts nothing for an answer without a valid count, and still takes the header off", () => {
+    for (const value of [undefined, "", "-1", "1.5", "2x", "99999999999999999999"]) {
+      const { response, detections } = takePiiDetections(answer(value === undefined ? {} : { "x-amp-pii-detections": value }));
+      assert.equal(detections, null, String(value));
+      assert.equal(response.headers.get("x-amp-pii-detections"), null);
+    }
+    assert.equal(takePiiDetections(answer({ "x-amp-pii-detections": "0" })).detections, 0);
   });
 });

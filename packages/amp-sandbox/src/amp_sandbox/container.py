@@ -11,8 +11,10 @@ Worker; this class only speaks the Worker's HTTP API (docs/container-backend.md)
   record every denial) and the run summary.
 - ``destroy`` is idempotent; ``live`` lists the Worker's sandboxes.
 
-The model credential is the Worker's (a Cloudflare secret, a dummy locally). This class
-never holds it; it holds only the token that authorizes it to the Worker.
+Locally the Worker passes every model call to the PII service with a token of its own
+(ADR-0014) and reports the PII service's detection counts with the outputs (``pii``); in
+the live demo it holds the model credential, a Cloudflare secret. This class holds
+neither; it holds only the token that authorizes it to the Worker.
 """
 
 import base64
@@ -28,6 +30,7 @@ from amp_sandbox.backend import (
     BackendError,
     DenialCounts,
     ExecResult,
+    PiiCounts,
     RunOutputs,
     RunRequest,
     RunStatus,
@@ -104,7 +107,7 @@ class ContainerBackend:
         except ValueError as error:
             raise BackendError("the Worker's patch is not base64") from error
         events = _field(data, "events", str).encode()
-        return RunOutputs(patch=patch, events=events, summary=summary)
+        return RunOutputs(patch=patch, events=events, summary=summary, pii=_pii(data))
 
     def destroy(self, sandbox: SandboxId) -> None:
         status, data = self._call("DELETE", f"/v1/sandboxes/{sandbox}")
@@ -236,6 +239,21 @@ def _summary(data: dict[str, object]) -> RunSummary:
             secret_violation=_field(denials, "secret_violation", int),
         ),
     )
+
+
+def _pii(data: object) -> PiiCounts | None:
+    """The run's PII counts the Worker took from the PII service's answers (locally, where
+    every model call goes through it), or None for a run without a scanned request."""
+    if not isinstance(data, dict) or "pii" not in data:
+        return None
+    pii = cast(dict[str, object], data)["pii"]
+    if not isinstance(pii, dict):
+        raise BackendError("the Worker's pii is not an object")
+    counts = cast(dict[str, object], pii)
+    requests, detections = counts.get("model_requests"), counts.get("detections")
+    if type(requests) is not int or type(detections) is not int or requests < 1 or detections < 0:
+        raise BackendError("the Worker's pii counts are not a request count and a detection count")
+    return PiiCounts(model_requests=requests, detections=detections)
 
 
 def _message(status: int, data: object) -> str:

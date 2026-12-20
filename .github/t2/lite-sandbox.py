@@ -6,7 +6,7 @@
 
 Runs ``<task>`` as the agent in a fresh sandbox with an empty workspace, the way the
 sandbox service's ContainerBackend does, and prints one JSON object: the run's summary,
-its event records and the files the task left in the workspace. The checks in
+its event records, the files the task left in the workspace and its PII counts. The checks in
 check-lite-model-path.sh and check-kill-switch.sh read it. The token comes from the
 environment, never the command line.
 """
@@ -77,6 +77,7 @@ def main() -> None:
                 "summary": outputs.summary.to_json(),
                 "events": [json.loads(line) for line in outputs.events.decode().splitlines()],
                 "files": added_files(outputs.patch),
+                "pii": None if outputs.pii is None else vars(outputs.pii),
             }
         )
     )

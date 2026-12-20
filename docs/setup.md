@@ -139,7 +139,7 @@ k3s kubectl get secret --namespace amp-monitoring amp-langfuse -o jsonpath='{.da
   | `AmpDriftFirstSeenHosts` | tries hosts no earlier run of its scenario tried, more than the baseline's mean + 3 standard deviations (a steady scenario: any new host) |
   | `AmpDriftDeniedHosts` | was denied more or fewer distinct hosts than any baseline run |
   | `AmpDriftRunDuration` | took longer or shorter than the baseline mean by more than 3 standard deviations, half the mean and 5 seconds |
-  | `AmpDriftPiiDetectionRate` | sent more or fewer PII values per model request than any baseline run that called the model (the PII service's count; only runs whose model calls go through it, i.e. full mode, have a rate, and this alert waits for 20 of them) |
+  | `AmpDriftPiiDetectionRate` | sent more or fewer PII values per model request than any baseline run that called the model (the PII service's count; only runs whose model calls go through it, i.e. full mode and local lite mode, have a rate, and this alert waits for 20 of them) |
 
   Each alert names the scenario and the run id and goes to Slack like every other; it resolves with the scenario's next ordinary run. The rules use instant values only, so a gap of days between runs changes nothing, and a restarted Prometheus loses nothing: the exporter recomputes everything from the stored runs. The PII detection rate exists only in full mode ([limits](limits.md#monitoring-limits)).
 

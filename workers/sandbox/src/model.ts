@@ -73,3 +73,20 @@ function refuse(status: number, message: string): Forward {
     }),
   };
 }
+
+/** The PII service's count of the PII values it detected in a forwarder's request. */
+export const PII_DETECTIONS_HEADER = "x-amp-pii-detections";
+
+/**
+ * The PII service's answer without its detection count, which is AMP's run metadata and
+ * never reaches the sandbox (as the forwarder strips it in full mode), and that count: a
+ * non-negative integer, or null when the answer carries none or garbage.
+ */
+export function takePiiDetections(response: Response): { response: Response; detections: number | null } {
+  const value = response.headers.get(PII_DETECTIONS_HEADER);
+  const headers = new Headers(response.headers);
+  headers.delete(PII_DETECTIONS_HEADER);
+  const detections = value !== null && /^[0-9]{1,9}$/.test(value) ? Number(value) : null;
+  const stripped = new Response(response.body, { status: response.status, statusText: response.statusText, headers });
+  return { response: stripped, detections };
+}

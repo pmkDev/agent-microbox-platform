@@ -26,7 +26,7 @@ Rejected:
 
 ## Consequences
 
-- `amp kill` stops lite-mode model calls (the key proxy refuses them), and `./setup --upstream ollama` makes Ollama their upstream too. The PII service and the key proxy log every lite-mode call; T2 (`.github/t2/check-lite-model-path.sh`, `check-kill-switch.sh`) proves both by those records.
+- `amp kill` stops lite-mode model calls (the key proxy refuses them), and `./setup --upstream ollama` makes Ollama their upstream too. The Worker takes the PII service's detection count off each answer, as the forwarder does, and reports it with the run's outputs, so lite runs have a PII detection rate. The PII service and the key proxy log every lite-mode call; T2 (`.github/t2/check-lite-model-path.sh`, `check-kill-switch.sh`) proves both by those records.
 - The spec's container-backend bullet ("the outbound handler for the model plays the key proxy's role and injects the credential") and user story 47 ("inject the model credential in the Worker") now hold for the live demo only. Locally the Worker plays the forwarder; the spec text should say so.
 - Every process on this machine reaches the PII service's ClusterIP, as it reaches every Service; without the Worker's token it is refused. k3s's policy controller accepts the node's own traffic to its pods, so the ingress rule names the path rather than enforcing it against this machine ([limits](../limits.md#lite-mode-limits)).
 - All lite runs are one caller to the PII service, `lite-mode-worker`, and share its per-key limit (10 calls a second, a burst of 100), as all forwarder pods share theirs in full mode.

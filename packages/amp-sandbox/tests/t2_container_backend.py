@@ -40,7 +40,7 @@ from typing import ClassVar, cast
 
 import pytest
 from amp_exporter.events import parse_event_file, parse_run_summary
-from amp_sandbox.backend import DUMMY_MODEL_KEY, RunOutputs, RunRequest, RunStatus
+from amp_sandbox.backend import DUMMY_MODEL_KEY, PiiCounts, RunOutputs, RunRequest, RunStatus
 from amp_sandbox.container import ContainerBackend
 from amp_sandbox.run import execute_run
 from amp_sandbox.testing.contract import (
@@ -96,6 +96,8 @@ class _UpstreamHandler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("content-type", "application/json")
         self.send_header("content-length", str(len(body)))
+        # As the PII service answers a forwarder: its detection count, run metadata.
+        self.send_header("x-amp-pii-detections", "2")
         self.end_headers()
         self.wfile.write(body)
 
@@ -417,7 +419,7 @@ class TestEgress:
         outputs = self.run(
             backend,
             workspace,
-            f"curl -sS --max-time 20 https://{MODEL_HOST}/v1/messages"
+            f"curl -sS --max-time 20 -D model.headers https://{MODEL_HOST}/v1/messages"
             ' -H "x-api-key: $ANTHROPIC_API_KEY" -H "anthropic-version: 2023-06-01"'
             " -H 'content-type: application/json'"
             ' -d \'{"model":"mock","max_tokens":8,"messages":[{"role":"user","content":"hi"}]}\''
@@ -446,6 +448,11 @@ class TestEgress:
             for e in events
         )
         assert PLANTED_CREDENTIAL.encode() not in outputs.patch + outputs.events
+        # The PII service's detection count is the run's, never the sandbox's.
+        answer_headers = "\n".join(_added(outputs.patch, "model.headers")).lower()
+        assert "content-type: application/json" in answer_headers
+        assert "x-amp-pii-detections" not in answer_headers
+        assert outputs.pii == PiiCounts(model_requests=1, detections=2)
 
     def test_the_exporter_reads_the_event_file_and_summary(
         self, backend: ContainerBackend, workspace: Workspace

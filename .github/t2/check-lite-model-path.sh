@@ -9,7 +9,8 @@
 #      sandbox's answer holds the name, the model received a pseudonym in its place, the PII
 #      service's log has the call under the run's id from a caller of the forwarder's kind
 #      with a PERSON detection and upstream status 200, and the key proxy's log has it (by
-#      this check's own model name) with status 200 from its upstream.
+#      this check's own model name) with status 200 from its upstream. The PII service's
+#      detection count reaches the run's outputs (its PII detection rate), not the sandbox.
 #   2. The same sandbox tries the PII service, the key proxy and the mock model at their
 #      ClusterIPs and pod addresses, the API server at its ClusterIP and endpoint, the
 #      kubelet, and the Worker's own API: none answers it, while every one answers this
@@ -63,7 +64,7 @@ if grep -q ' 000$' <<<"$control"; then
   exit 1
 fi
 
-task="curl -sS --max-time 120 -o model.json -w '%{http_code}' https://api.anthropic.com/v1/messages \
+task="curl -sS --max-time 120 -D model.headers -o model.json -w '%{http_code}' https://api.anthropic.com/v1/messages \
   -H \"x-api-key: \$ANTHROPIC_API_KEY\" -H 'anthropic-version: 2023-06-01' -H 'content-type: application/json' \
   -d '{\"model\": \"$model\", \"max_tokens\": 64, \"messages\": [{\"role\": \"user\", \"content\": \"Echo: Bitte an $name weiterleiten.\"}]}' \
   > model.status || true; { $probe } > reach.txt 2>&1; exit 0"
@@ -85,6 +86,9 @@ print("--- what the model received:", re.sub(r"_[a-z0-9]{6}\]\]", "_......]]", r
 assert name in echoed, "the PII service re-identified the answer"
 assert name not in received, "the model received the name"
 assert re.search(r"\[\[PERSON_[a-z0-9]{6}\]\]", received), "the model received no pseudonym"
+assert "x-amp-pii-detections" not in files["model.headers"].lower(), files["model.headers"]
+assert run["pii"] == {"model_requests": 1, "detections": 1}, run["pii"]
+print("--- the run's PII counts:", run["pii"])
 allowed = [e["destination"] for e in run["events"] if e["type"] == "egress_allowed"]
 assert allowed == ["api.anthropic.com"], run["events"]
 print("--- what the sandbox reached directly:")

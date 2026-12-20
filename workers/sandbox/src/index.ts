@@ -27,7 +27,7 @@ import {
   summarize,
   toJsonl,
 } from "./events.ts";
-import { forwardToPiiService } from "./model.ts";
+import { forwardToPiiService, takePiiDetections } from "./model.ts";
 import {
   DUMMY_MODEL_KEY,
   MAX_BODY_BYTES,
@@ -95,7 +95,11 @@ export class ModelOutbound extends WorkerEntrypoint<Env, SandboxProps> {
     const forward = await forwardToPiiService(request, this.env.MODEL_UPSTREAM, this.env.PII_SERVICE_TOKEN ?? "", await sandbox.runId());
     if ("refusal" in forward) return forward.refusal;
     await sandbox.allow(request.url);
-    return fetch(forward.request);
+    // The PII service's detection count is run metadata (the PII detection rate), never
+    // the sandbox's: taken off here, as the forwarder does in full mode.
+    const { response, detections } = takePiiDetections(await fetch(forward.request));
+    if (detections !== null) await sandbox.countPii(detections);
+    return response;
   }
 }
 
@@ -139,10 +143,18 @@ interface ExecRecord extends ExecOutcome {
 
 export type Result<T> = { ok: true; value: T } | { ok: false; error: "gone" | "conflict" | "start_failed"; message: string };
 
+/** The model requests the PII service scanned for a run, and the PII values it detected. */
+export interface PiiCounts {
+  model_requests: number;
+  detections: number;
+}
+
 export interface Outputs {
   patch: string;
   events: string;
   summary: RunSummary;
+  /** Locally, where the model path goes through the PII service; absent without a request. */
+  pii?: PiiCounts;
 }
 
 interface SandboxState extends DurableObjectState {
@@ -281,7 +293,8 @@ export class RunSandbox extends DurableObject<Env> {
       this.record(runFinished(summary, new Date()));
       this.ctx.storage.kv.put("summary", summary);
     }
-    return { ok: true, value: { patch: toBase64(patch), events: toJsonl(this.#events()), summary } };
+    const pii = this.ctx.storage.kv.get<PiiCounts>("pii");
+    return { ok: true, value: { patch: toBase64(patch), events: toJsonl(this.#events()), summary, ...(pii === undefined ? {} : { pii }) } };
   }
 
   /** Stop the container and forget the run. Idempotent; safe while exec runs. */
@@ -296,6 +309,13 @@ export class RunSandbox extends DurableObject<Env> {
 
   alive(): boolean {
     return this.#meta() !== undefined && this.#container.running;
+  }
+
+  /** One model request the PII service scanned for this run, with its detections. */
+  countPii(detections: number): void {
+    if (this.#meta() === undefined) return;
+    const pii = this.ctx.storage.kv.get<PiiCounts>("pii") ?? { model_requests: 0, detections: 0 };
+    this.ctx.storage.kv.put("pii", { model_requests: pii.model_requests + 1, detections: pii.detections + detections });
   }
 
   /** The run's id while it lasts, for the model handler's X-Run-Id; null after. */
