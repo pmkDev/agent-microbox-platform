@@ -43,8 +43,21 @@ forwarderAccounts:
 ragAgentAccounts:
   - system:serviceaccount:amp:amp-rag-agent
 
+# Lite mode (./setup --mode lite): the container backend's Worker runs under wrangler dev
+# on the node, outside the cluster, and calls the PII service as a run's forwarder does,
+# with a token ./setup generated (Secret tokenSecret, key `token`) instead of a
+# service-account token (ADR-0014). It reaches the Service's ClusterIP from the node, so
+# its connections come from the node's address on k3s's pod-network bridge (cni0), the
+# only address the NetworkPolicy admits for it. tokenDigest (a SHA-256 prefix of the
+# token, never the token) restarts the pod when ./setup replaces the token.
+worker:
+  enabled: false
+  address: ""
+  tokenSecret: amp-pii-worker-token
+  tokenDigest: ""
+
 # Who may call the PII service (NetworkPolicy peers): run pods (their forwarder) and the
-# RAG agent.
+# RAG agent; in lite mode also the Worker on the node (worker above).
 callers:
   - namespaceSelector:
       matchLabels:

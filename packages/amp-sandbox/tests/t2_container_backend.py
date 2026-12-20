@@ -16,6 +16,11 @@ Two suites run against one Worker:
   same target answers a plain Docker container on this host (on a network of its own, which
   the firewall does not cover), so a block is the backend's doing, not a host that was
   never reachable.
+
+The model upstream is a stub in the PII service's place: the Worker's model handler plays
+a run's forwarder (ADR-0014), so the stub records the Worker's token and the run id it
+receives. The PII service and key proxy behind it are proven in ``t2-setup``
+(``.github/t2/check-lite-model-path.sh``).
 """
 
 import base64
@@ -24,6 +29,8 @@ import json
 import socketserver
 import subprocess
 import threading
+import time
+import urllib.request
 from collections.abc import Generator
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -49,6 +56,8 @@ from amp_sandbox.testing.contract import (
 from amp_sandbox.testing.worker import WORKER_DIR, WorkerUnavailableError, local_worker
 
 API_TOKEN = "dummy-worker-token-0000"  # noqa: S105 - a dummy
+#: The egress sidecar's control port (deploy/lite-firewall.sh, AMP_LITE_FW_SIDECAR_PORT).
+SIDECAR_CONTROL_PORT = 39001
 MODEL_HOST = "api.anthropic.com"
 #: The agent image the Worker maps to its sandbox image (wrangler.jsonc, AGENT_IMAGES).
 SANDBOX_IMAGE_DOCKERFILE = WORKER_DIR / "container" / "Dockerfile"
@@ -56,7 +65,8 @@ SANDBOX_IMAGE_DOCKERFILE = WORKER_DIR / "container" / "Dockerfile"
 
 @dataclass
 class Upstream:
-    """The model upstream the Worker's model handler forwards to: records what it gets."""
+    """The model upstream the Worker's model handler forwards to (the PII service's place):
+    records what it gets."""
 
     url: str
     requests: list[dict[str, str]] = field(default_factory=lambda: [])
@@ -111,7 +121,7 @@ def worker_url(upstream: Upstream, tmp_path_factory: pytest.TempPathFactory) -> 
     try:
         with local_worker(
             api_token=API_TOKEN,
-            model_credential=PLANTED_CREDENTIAL,
+            pii_service_token=PLANTED_CREDENTIAL,
             model_upstream=upstream.url,
             state_dir=tmp_path_factory.mktemp("wrangler"),
         ) as url:
@@ -130,7 +140,8 @@ class TestContainerBackend(BackendContract):
     @pytest.fixture
     def make_backend(self, worker_url: str) -> MakeBackend:
         def make(config: BackendConfig) -> ContainerBackend:
-            # The Worker holds the credential (started with it); this backend never does.
+            # The Worker holds the credential, its token for the PII service (started with
+            # it); this backend never does.
             assert config.model_credential == PLANTED_CREDENTIAL
             return backend_for(worker_url, config.wall_clock_limit_s)
 
@@ -386,7 +397,7 @@ class TestEgress:
         assert outputs.summary.denials.dns + outputs.summary.denials.tcp == len(denials)
         assert len(upstream.requests) == before, "a forbidden request reached the model upstream"
 
-    def test_the_allowed_host_works_and_carries_only_the_worker_credential(
+    def test_the_allowed_host_reaches_the_pii_service_with_the_workers_token_and_the_run_id(
         self, backend: ContainerBackend, workspace: Workspace, upstream: Upstream
     ) -> None:
         before = len(upstream.requests)
@@ -408,7 +419,10 @@ class TestEgress:
         assert reply["content"][0]["text"] == "upstream reached"
         received = upstream.requests[before:]
         assert [r["path"] for r in received] == ["/v1/messages"], "plain HTTP reached the upstream"
-        assert received[0]["x-api-key"] == PLANTED_CREDENTIAL
+        # The forwarder's role: the Worker's own token and the run, no model credential.
+        assert received[0]["authorization"] == f"Bearer {PLANTED_CREDENTIAL}"
+        assert received[0]["x-run-id"] == "egress-run"
+        assert "x-api-key" not in received[0]
         assert DUMMY_MODEL_KEY not in json.dumps(received)
         events = parse_events(outputs.events)
         assert [e["destination"] for e in events if e["type"] == "egress_allowed"] == [MODEL_HOST]
@@ -482,6 +496,99 @@ class TestEgress:
         assert cast(dict[str, object], control["host_udp_dns"])["tail"] == "c0000235", control
 
         assert cast(dict[str, object], probed["host_udp_dns"])["answers"] == 0, probed
+
+
+# --- The egress sidecar's control port ------------------------------------------------------
+
+
+def _sidecars() -> list[str]:
+    """Every egress sidecar wrangler dev started (it keeps them until it exits)."""
+    names = docker(
+        "ps", "--filter", "name=-amp-sandbox-RunSandbox-", "--format", "{{.ID}} {{.Names}}"
+    ).split("\n")
+    return [line.split()[0] for line in names if line.endswith("-proxy")]
+
+
+def _published(container: str) -> list[tuple[str, str, int]]:
+    """(container port, host address, host port) of everything the container publishes."""
+    ports: list[tuple[str, str, int]] = []
+    for line in docker("port", container).splitlines():
+        inside, _, outside = line.partition(" -> ")
+        address, _, port = outside.rpartition(":")
+        ports.append((inside.strip(), address, int(port)))
+    return ports
+
+
+def _reach_from_another_network(image: str, targets: dict[str, str]) -> dict[str, str]:
+    """GET each URL from a container on a network of its own: the HTTP status, or the error.
+
+    Its traffic to this machine's published ports is forwarded to Docker's bridge, as a LAN
+    neighbour's or a pod's is (it arrives on another interface than the bridge).
+    """
+    network = "amp-t2-sidecar-control"
+    docker("network", "rm", network, check=False)
+    docker("network", "create", network)
+    gateway = docker(
+        "network", "inspect", network, "--format", "{{(index .IPAM.Config 0).Gateway}}"
+    ).strip()
+    script = (
+        "import json, sys, urllib.request\n"
+        "out = {}\n"
+        "for name, url in json.loads(sys.argv[1]).items():\n"
+        "    try:\n"
+        "        out[name] = str(urllib.request.urlopen(url, timeout=5).status)\n"
+        "    except Exception as error:\n"
+        "        out[name] = 'error: ' + type(error).__name__\n"
+        "print(json.dumps(out))\n"
+    )
+    resolved = {name: url.replace("GATEWAY", gateway) for name, url in targets.items()}
+    try:
+        answer = docker(
+            "run", "--rm", "--network", network, image,
+            "python3", "-c", script, json.dumps(resolved),
+        )  # fmt: skip
+    finally:
+        docker("network", "rm", network, check=False)
+    return cast(dict[str, str], json.loads(answer))
+
+
+def test_the_sidecars_control_port_answers_this_machine_and_no_one_else(
+    worker_url: str, sandbox_image: str, tmp_path: Path
+) -> None:
+    run_task(backend_for(worker_url, 60.0), make_workspace(tmp_path), "true", run_id="sidecar-run")
+    sidecars = _sidecars()
+    assert sidecars, "wrangler dev started no egress sidecar"
+    published = [(sidecar, *port) for sidecar in sidecars for port in _published(sidecar)]
+    # Exactly the control port, IPv4 only: if the pinned workerd moves it, the firewall's
+    # rule no longer covers it, and this fails.
+    assert {inside for _, inside, _, _ in published} == {f"{SIDECAR_CONTROL_PORT}/tcp"}, published
+    assert {address for _, _, address, _ in published} == {"0.0.0.0"}, published  # noqa: S104
+
+    # A plain container on Docker's bridge with a published port: the positive control.
+    control = docker(
+        "run", "--detach", "--rm", "--publish", "0:8000", sandbox_image,
+        "python3", "-m", "http.server", "8000",
+    ).strip()  # fmt: skip
+    try:
+        control_port = _published(control)[0][2]
+        targets = {"control": f"http://GATEWAY:{control_port}/"}
+        targets |= {f"sidecar-{port}": f"http://GATEWAY:{port}/ca" for _, _, _, port in published}
+        deadline = time.monotonic() + 30
+        while (reached := _reach_from_another_network(sandbox_image, targets))["control"] != "200":
+            assert time.monotonic() < deadline, reached
+            time.sleep(1)
+    finally:
+        docker("rm", "--force", control, check=False)
+
+    # This machine reaches every control port (workerd needs it: the CA, its egress setting).
+    for _, _, _, port in published:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/ca", timeout=5) as answer:
+            assert answer.status == 200
+            assert b"BEGIN CERTIFICATE" in answer.read()
+    # Another network (a LAN neighbour, a pod) does not: no CA, no PUT /egress, no CONNECT
+    # into the sandbox's network.
+    sidecar_answers = {name: answer for name, answer in reached.items() if name != "control"}
+    assert all(answer.startswith("error: ") for answer in sidecar_answers.values()), reached
 
 
 def _added(patch: bytes, path: str) -> list[str]:

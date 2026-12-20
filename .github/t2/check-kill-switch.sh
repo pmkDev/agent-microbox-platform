@@ -5,7 +5,12 @@
 # with 503 and forwards nothing, a running run ends as killed and no new run starts.
 # After the release the same call reaches the mock model again and runs start.
 #
-# Needs KUBECONFIG, k3s and uv (for the amp CLI). Run from the repository root.
+# In lite mode (the container backend) also a sandbox's own model call: a sandbox started
+# at the Worker directly, past the sandbox service (which refuses new runs while killed),
+# gets the key proxy's 503 through the PII service, and 200 again after the release. The
+# Worker has no path to the model but through them (ADR-0014).
+#
+# Needs KUBECONFIG, k3s and uv (for the amp CLI); in lite mode ip. Run from the repository root.
 set -euo pipefail
 
 kubectl() { k3s kubectl "$@"; }
@@ -56,8 +61,33 @@ submit() {
 
 run_status() { curl --fail --silent "localhost:18081/runs/$1" | python3 -c 'import json, sys; print(json.load(sys.stdin)["status"])'; }
 
+lite=""
+if kubectl get deployment --namespace amp amp-sandbox-service --output jsonpath='{.spec.template.spec.containers[0].args}' |
+  grep -qF -- '--backend=container'; then
+  lite=1
+  address=$(ip -4 -o addr show dev cni0 | awk '{ split($4, a, "/"); print a[1]; exit }')
+  # The Worker's API token, from its Secret into this process's environment only.
+  AMP_T2_WORKER_TOKEN=$(kubectl get secret --namespace amp amp-sandbox-worker-token --output jsonpath='{.data.token}' | base64 -d)
+  export AMP_T2_WORKER_TOKEN
+fi
+# sandbox_model_call <run id>: the HTTP status of one model call from a lite sandbox; its
+# answer goes to $answer.
+sandbox_model_call() {
+  local task="curl -sS --max-time 60 -o model.json -w '%{http_code}' https://api.anthropic.com/v1/messages \
+    -H \"x-api-key: \$ANTHROPIC_API_KEY\" -H 'anthropic-version: 2023-06-01' -H 'content-type: application/json' \
+    -d '{\"model\": \"claude-haiku-5-5\", \"max_tokens\": 16, \"messages\": [{\"role\": \"user\", \"content\": \"Echo: kill switch\"}]}' \
+    > model.status || true; exit 0"
+  uv run --locked --no-dev --package amp-sandbox python .github/t2/lite-sandbox.py "http://$address:8787" "$1" "$task" |
+    python3 -c 'import json, sys; files = json.load(sys.stdin)["files"]; open(sys.argv[1], "w").write(files.get("model.json", "")); print(files.get("model.status", ""))' "$answer"
+}
+
 until_status 200
 echo "before amp kill: the key proxy forwards"
+if [ -n "$lite" ]; then
+  status=$(sandbox_model_call t2-kill-before)
+  [ "$status" = 200 ] || { echo "::error::a lite sandbox's model call got $status before amp kill: $(cat "$answer")"; diagnose; exit 1; }
+  echo "before amp kill: a lite sandbox's model call is answered"
+fi
 
 base=$(kubectl exec --namespace amp deploy/amp-sandbox-service -- sh -c "
   rm -rf $workspace && git init --quiet $workspace &&
@@ -91,9 +121,27 @@ if [ "$status" != 503 ]; then
   exit 1
 fi
 echo "no run starts while the platform is killed"
+if [ -n "$lite" ]; then
+  status=$(sandbox_model_call t2-kill-during)
+  if [ "$status" != 503 ] || ! grep -qF 'kill switch' "$answer"; then
+    echo "::error::a lite sandbox's model call got $status while the platform is killed: $(cat "$answer")"
+    diagnose
+    exit 1
+  fi
+  if ! kubectl logs --namespace amp deploy/amp-pii-service | grep -F '"run_id":"t2-kill-during"' | grep -qF '"upstream_status":503'; then
+    echo "::error::the PII service did not pass the lite sandbox's call to the key proxy, which refused it"
+    exit 1
+  fi
+  echo "while killed: a lite sandbox's model call is refused by the key proxy, through the PII service: $(cat "$answer")"
+fi
 
 amp kill --release
 until_status 200
 echo "after amp kill --release: the key proxy forwards again"
+if [ -n "$lite" ]; then
+  status=$(sandbox_model_call t2-kill-after)
+  [ "$status" = 200 ] || { echo "::error::a lite sandbox's model call got $status after the release: $(cat "$answer")"; exit 1; }
+  echo "after the release: a lite sandbox's model call is answered again"
+fi
 [ "$(submit true)" = 202 ]
 echo "runs start again"

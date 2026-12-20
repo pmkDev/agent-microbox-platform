@@ -1,3 +1,9 @@
 # The API server's addresses as a NetworkPolicy sees them, read from the cluster by ./setup.
 kubeApiServer:
   endpoints: {{ .Values.kubeApiServer.endpoints | toJson }}
+# Lite mode: the container backend's Worker on the node calls as a forwarder, with the token
+# in Secret amp/amp-pii-worker-token (./setup, deploy/lite.sh).
+worker:
+  enabled: {{ eq .Values.sandbox.backend "container" }}
+  address: {{ .Values.sandbox.workerAddress | quote }}
+  tokenDigest: {{ .Values.sandbox.workerTokenDigest | default "" | quote }}

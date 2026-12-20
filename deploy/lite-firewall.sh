@@ -21,6 +21,12 @@
 #       the other containers on the bridge;
 #     - UDP is dropped except DNS to public resolvers (a sandbox's own DNS never gets here:
 #       its sidecar answers it; the bridge's other containers keep theirs).
+#   and, for traffic forwarded *to* the bridge from anywhere (DOCKER-USER):
+#     - new TCP to port 39001 is dropped: each sidecar's control listener
+#       (`--http-ingress-address 0.0.0.0:39001`: CA, `PUT /egress` to reconfigure the
+#       sandbox's egress, and `CONNECT` into the sandbox's network), which Docker publishes
+#       on every address of this machine. workerd reaches it from this machine itself, which
+#       is not forwarded traffic; a LAN neighbour, a pod or another Docker network is.
 #
 # The bridge is derived from Docker, never assumed; IPv6 must be off on it (it is unless
 # the daemon was configured otherwise) and the sidecar runs with --disable-ipv6. Every
@@ -33,6 +39,9 @@ AMP_LITE_FW_TAG="amp-lite"
 AMP_LITE_FW_INPUT="AMP-LITE-INPUT"
 AMP_LITE_FW_FORWARD="AMP-LITE-FORWARD"
 AMP_LITE_FW_BLOCKED=(10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 169.254.0.0/16 100.64.0.0/10)
+# The egress sidecar's control port inside its container, as the workerd of the pinned
+# wrangler (workers/sandbox/package-lock.json) starts it. The egress test fails if it moves.
+AMP_LITE_FW_SIDECAR_PORT=39001
 
 # Docker's default bridge: sets AMP_LITE_FW_IF, AMP_LITE_FW_SUBNET, AMP_LITE_FW_GATEWAY.
 amp_lite_fw_bridge() {
@@ -64,6 +73,7 @@ amp_lite_fw_rules() {
   printf '%s\n' \
     "INPUT -i $AMP_LITE_FW_IF -s $AMP_LITE_FW_SUBNET $tag -j $AMP_LITE_FW_INPUT" \
     "DOCKER-USER -i $AMP_LITE_FW_IF -s $AMP_LITE_FW_SUBNET $tag -j $AMP_LITE_FW_FORWARD" \
+    "DOCKER-USER -o $AMP_LITE_FW_IF -p tcp -m tcp --dport $AMP_LITE_FW_SIDECAR_PORT -m conntrack --ctstate NEW $tag -j DROP" \
     "$AMP_LITE_FW_INPUT -m conntrack --ctstate RELATED,ESTABLISHED $tag -j RETURN" \
     "$AMP_LITE_FW_INPUT -d $AMP_LITE_FW_GATEWAY/32 -p tcp -m socket $tag -j RETURN" \
     "$AMP_LITE_FW_INPUT $tag -j DROP" \

@@ -4,7 +4,9 @@
 // container, and only through the outbound handlers installed here:
 //
 //   - one handler per allowed host; the only allowed host is the model host, whose
-//     handler injects the Worker's credential (ModelOutbound);
+//     handler passes the call to the PII service with the run id and the Worker's token,
+//     as a run's forwarder does in full mode (ModelOutbound; ADR-0014). The live demo
+//     replaces it with its own (src/demo/index.ts);
 //   - every other host, HTTP and HTTPS, reaches DeniedOutbound, which records a denial
 //     event and fails the request.
 //
@@ -25,7 +27,7 @@ import {
   summarize,
   toJsonl,
 } from "./events.ts";
-import { forwardToModel } from "./model.ts";
+import { forwardToPiiService } from "./model.ts";
 import {
   MAX_BODY_BYTES,
   MAX_WALL_CLOCK_LIMIT_MS,
@@ -45,11 +47,13 @@ export interface Env {
   REGISTRY: DurableObjectNamespace<Registry>;
   /** Bearer token the sandbox service sends. A secret; a dummy locally. */
   API_TOKEN: string;
-  /** The model credential the model handler injects. A secret; a dummy locally. */
-  MODEL_CREDENTIAL: string;
+  /** The live demo's model credential (src/demo/index.ts). A secret; unset locally. */
+  MODEL_CREDENTIAL?: string;
+  /** Locally: the Worker's token for the PII service (a secret ./setup makes). */
+  PII_SERVICE_TOKEN?: string;
   /** The host the agent calls for the model (its ANTHROPIC_BASE_URL). */
   MODEL_HOST: string;
-  /** Where the model handler forwards to: the mock model locally, Anthropic in the demo. */
+  /** Where the model handler forwards to: the PII service locally, Anthropic in the demo. */
   MODEL_UPSTREAM: string;
   /** JSON: agent definition image name -> container image (a key of `containers.images`). */
   AGENT_IMAGES: string;
@@ -84,12 +88,13 @@ function agentEnvironment(env: Env): Record<string, string> {
 
 // --- Outbound handlers --------------------------------------------------------------------
 
-/** The model host's handler: the key proxy's role inside the Worker. */
+/** The model host's handler: the forwarder's role, towards the PII service. */
 export class ModelOutbound extends WorkerEntrypoint<Env, SandboxProps> {
   override async fetch(request: Request): Promise<Response> {
-    const forward = await forwardToModel(request, this.env.MODEL_UPSTREAM, this.env.MODEL_CREDENTIAL);
+    const sandbox = this.env.SANDBOX.getByName(this.ctx.props.sandbox);
+    const forward = await forwardToPiiService(request, this.env.MODEL_UPSTREAM, this.env.PII_SERVICE_TOKEN ?? "", await sandbox.runId());
     if ("refusal" in forward) return forward.refusal;
-    await this.env.SANDBOX.getByName(this.ctx.props.sandbox).allow(request.url);
+    await sandbox.allow(request.url);
     return fetch(forward.request);
   }
 }
@@ -291,6 +296,11 @@ export class RunSandbox extends DurableObject<Env> {
 
   alive(): boolean {
     return this.#meta() !== undefined && this.#container.running;
+  }
+
+  /** The run's id while it lasts, for the model handler's X-Run-Id; null after. */
+  runId(): string | null {
+    return this.#meta()?.runId ?? null;
   }
 
   /** An event from an outbound handler or this object; dropped once the run is gone. */

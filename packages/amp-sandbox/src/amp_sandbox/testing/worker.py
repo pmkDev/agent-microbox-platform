@@ -72,7 +72,7 @@ def free_port(host: str = "127.0.0.1") -> int:
 def local_worker(
     *,
     api_token: str,
-    model_credential: str,
+    pii_service_token: str,
     model_upstream: str,
     state_dir: Path,
     ip: str = "127.0.0.1",
@@ -80,13 +80,20 @@ def local_worker(
 ) -> Generator[str]:
     """Start ``wrangler dev`` and yield the Worker's URL; stop it and its containers after.
 
-    ``model_credential`` and ``api_token`` must be dummies: they are passed on the
-    command line, as everything on a developer machine is (ADR-0006).
+    ``model_upstream`` is where the model handler sends a sandbox's model calls: the PII
+    service in lite mode, a stub that records them in T2. ``api_token`` and
+    ``pii_service_token`` are the Worker's secrets; they go to wrangler in an env file only
+    this user can read, as ``./setup`` passes them (deploy/lite.sh), never on its command
+    line. In tests they are dummies (ADR-0006).
     """
     require_t2()
     port = port or free_port(ip)
     state_dir.mkdir(parents=True, exist_ok=True)
     log = state_dir / "wrangler-dev.log"
+    env_file = state_dir / "worker.env"
+    env_file.touch(mode=0o600)
+    env_file.chmod(0o600)
+    env_file.write_text(f"API_TOKEN={api_token}\nPII_SERVICE_TOKEN={pii_service_token}\n")
     command = [
         str(WORKER_DIR / "node_modules" / ".bin" / "wrangler"),
         "dev",
@@ -96,10 +103,8 @@ def local_worker(
         str(port),
         "--persist-to",
         str(state_dir / "persist"),
-        "--var",
-        f"API_TOKEN:{api_token}",
-        "--var",
-        f"MODEL_CREDENTIAL:{model_credential}",
+        "--env-file",
+        str(env_file),
         "--var",
         f"MODEL_UPSTREAM:{model_upstream}",
     ]

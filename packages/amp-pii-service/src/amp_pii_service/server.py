@@ -2,8 +2,10 @@
 
 In the cluster, callers are verified with the TokenReview API using the pod's own
 service-account token and CA, the mapping lives in Redis, and the upstream is the key
-proxy. ``--store memory`` holds one replica's mapping: for local development, and for the
-live demo's single container on Cloudflare, where the one caller is the demo's Worker
+proxy. In local lite mode the container backend's Worker, outside the cluster, joins them
+with a token of its own (``--worker-token-env`` with ``--worker-kind forwarder``).
+``--store memory`` holds one replica's mapping: for local development, and for the live
+demo's single container on Cloudflare, where the one caller is the demo's Worker
 (``--worker-token-env``) and the upstream is the Worker's model handler, reached through
 Cloudflare's interception (``--upstream-ca-file``).
 """
@@ -22,7 +24,13 @@ from prometheus_client import CollectorRegistry, start_http_server
 from redis.asyncio import Redis
 
 from amp_pii_service.app import create_app
-from amp_pii_service.auth import CallerKind, SharedTokenVerifier, TokenReviewVerifier, Verifier
+from amp_pii_service.auth import (
+    AnyOfVerifier,
+    CallerKind,
+    SharedTokenVerifier,
+    TokenReviewVerifier,
+    Verifier,
+)
 from amp_pii_service.detection import PresidioDetector
 from amp_pii_service.mapping import InMemoryMappingStore, MappingStore, RedisMappingStore
 from amp_pii_service.streaming import STREAM_MODES
@@ -81,8 +89,16 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--worker-token-env",
         metavar="NAME",
-        help="the live demo: accept only the Worker's token, read from this environment "
-        "variable (never from the command line), instead of service-account tokens",
+        help="accept a container backend Worker's token, read from this environment "
+        "variable (never from the command line): alone in the live demo, next to the "
+        "service accounts in local lite mode",
+    )
+    p.add_argument(
+        "--worker-kind",
+        choices=["rag-agent", "forwarder"],
+        default="rag-agent",
+        help="how the Worker calls: as the RAG agent (the live demo) or as a run's "
+        "forwarder, naming the run with X-Run-Id (local lite mode)",
     )
     p.add_argument(
         "--upstream-ca-file",
@@ -125,24 +141,29 @@ def build(argv: Sequence[str] | None = None) -> tuple[Any, argparse.Namespace, C
         **dict.fromkeys(args.forwarder_account, "forwarder"),
         **dict.fromkeys(args.rag_agent_account, "rag-agent"),
     }
-    verifier: Verifier
+    verifiers: list[Verifier] = []
     if args.worker_token_env is not None:
-        if callers:
-            p.error("--worker-token-env replaces the service accounts: name none with it")
         try:
-            verifier = SharedTokenVerifier(os.environ.get(args.worker_token_env, ""))
+            verifiers.append(
+                SharedTokenVerifier(
+                    os.environ.get(args.worker_token_env, ""), kind=args.worker_kind
+                )
+            )
         except ValueError:
             p.error(f"{args.worker_token_env} must hold a token of at least 32 characters")
     elif not callers:
         p.error("name at least one --forwarder-account or --rag-agent-account")
-    else:
-        verifier = TokenReviewVerifier(
-            api_server=args.api_server,
-            audience=args.audience,
-            callers=callers,
-            token_file=args.token_file,
-            ca_file=args.ca_file if args.ca_file.exists() else None,
+    if callers:
+        verifiers.append(
+            TokenReviewVerifier(
+                api_server=args.api_server,
+                audience=args.audience,
+                callers=callers,
+                token_file=args.token_file,
+                ca_file=args.ca_file if args.ca_file.exists() else None,
+            )
         )
+    verifier: Verifier = verifiers[0] if len(verifiers) == 1 else AnyOfVerifier(verifiers)
     if args.upstream_ca_file is not None and not args.upstream_ca_file.is_file():
         p.error(f"--upstream-ca-file {args.upstream_ca_file} does not exist")
     logger = JsonLogger(service="pii")

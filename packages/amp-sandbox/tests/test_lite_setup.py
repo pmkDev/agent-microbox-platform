@@ -1,0 +1,161 @@
+"""What ./setup --mode lite gives the container backend's Worker (deploy/lite.sh), T1.
+
+The Worker sends every sandbox model call to the PII service in the cluster (ADR-0014),
+whatever the key proxy's upstream: the mock model or Ollama. Its two tokens are generated
+here, kept in cluster Secrets and handed to ``wrangler dev`` in an env file only this user
+can read; nothing secret is on wrangler's command line. And the host firewall closes the
+egress sidecars' control port to everything but this machine (deploy/lite-firewall.sh).
+
+The functions run in bash, sourced as ./setup sources them, with ``amp_kubectl`` and
+``amp_secret_apply`` replaced by fakes over a directory of Secret values.
+"""
+
+import os
+import re
+import stat
+import subprocess
+from pathlib import Path
+
+import pytest
+
+REPOSITORY = Path(__file__).resolve().parents[3]
+TOKEN_SHAPE = re.compile(r"amp-lite-[0-9a-f]{64}")
+OLD_DUMMY = "dummy-worker-token-0000"
+PII_URL = "http://10.43.0.20:8080"
+
+# Fakes for the cluster: Secret amp/<name> is the file $SECRETS/<name>.
+_FAKES = r"""
+amp_kubectl() {
+  # get secret --namespace amp <name> --output jsonpath={.data.token}
+  [ "$1 $2" = "get secret" ] || return 1
+  [ -f "$SECRETS/$5" ] || return 1
+  base64 -w0 <"$SECRETS/$5"
+}
+amp_secret_apply() { printf '%s' "$4" >"$SECRETS/$2"; }
+"""
+
+
+def bash(state: Path, script: str, **env: str) -> subprocess.CompletedProcess[str]:
+    secrets = state / "secrets"
+    secrets.mkdir(parents=True, exist_ok=True)
+    preamble = (
+        "set -euo pipefail\n"
+        f'AMP_ROOT="{REPOSITORY}"\n'
+        '. "$AMP_ROOT/deploy/lib.sh"\n'
+        '. "$AMP_ROOT/deploy/lite.sh"\n' + _FAKES
+    )
+    return subprocess.run(  # noqa: S603 - bash with this test's own script
+        ["bash", "-c", preamble + script],  # noqa: S607
+        capture_output=True,
+        text=True,
+        check=False,
+        env={
+            **os.environ,
+            "AMP_STATE_DIR": str(state),
+            "SECRETS": str(secrets),
+            "AMP_NON_INTERACTIVE": "1",
+            **env,
+        },
+    )
+
+
+def secret(state: Path, name: str) -> str:
+    return (state / "secrets" / name).read_text()
+
+
+@pytest.mark.parametrize("upstream", ["mock", "ollama"])
+def test_wrangler_gets_the_pii_service_as_its_upstream_and_no_secret_on_its_command_line(
+    tmp_path: Path, upstream: str
+) -> None:
+    done = bash(tmp_path, f'amp_lite_wrangler_args 10.42.0.1 "{PII_URL}"', AMP_UPSTREAM=upstream)
+    assert done.returncode == 0, done.stderr
+    args = done.stdout.splitlines()
+    assert args[:5] == ["dev", "--ip", "10.42.0.1", "--port", "8787"]
+    assert args[args.index("--env-file") + 1] == str(tmp_path / "lite" / "worker.env")
+    assert [args[i + 1] for i, arg in enumerate(args) if arg == "--var"] == [
+        f"MODEL_UPSTREAM:{PII_URL}"
+    ]
+    joined = " ".join(args)
+    for secret_name in ("API_TOKEN", "PII_SERVICE_TOKEN", "MODEL_CREDENTIAL", "dummy-"):
+        assert secret_name not in joined
+
+
+def test_the_tokens_are_generated_once_and_an_old_dummy_is_replaced(tmp_path: Path) -> None:
+    (tmp_path / "secrets").mkdir(parents=True)
+    (tmp_path / "secrets" / "amp-sandbox-worker-token").write_text(OLD_DUMMY)
+
+    first = bash(tmp_path, "amp_lite_tokens")
+    assert first.returncode == 0, first.stderr
+    api, pii = secret(tmp_path, "amp-sandbox-worker-token"), secret(tmp_path, "amp-pii-worker-token")
+    assert TOKEN_SHAPE.fullmatch(api)
+    assert TOKEN_SHAPE.fullmatch(pii)
+    assert api != pii
+    assert first.stdout.count("[done]") == 2
+    assert api not in first.stdout + first.stderr, "a token is never printed"
+
+    second = bash(tmp_path, "amp_lite_tokens")
+    assert second.stdout.count("[already done]") == 2
+    assert "[done]" not in second.stdout
+    assert secret(tmp_path, "amp-sandbox-worker-token") == api
+
+
+def test_a_new_token_is_random(tmp_path: Path) -> None:
+    done = bash(tmp_path, "amp_lite_new_token; amp_lite_new_token")
+    first, second = done.stdout.split()
+    assert TOKEN_SHAPE.fullmatch(first)
+    assert TOKEN_SHAPE.fullmatch(second)
+    assert first != second
+
+
+def test_the_env_file_holds_both_tokens_for_this_user_only(tmp_path: Path) -> None:
+    first = bash(tmp_path, "amp_lite_tokens >/dev/null; amp_lite_env_file")
+    assert first.returncode == 0, first.stderr
+    env_file = tmp_path / "lite" / "worker.env"
+    assert stat.S_IMODE(env_file.stat().st_mode) == 0o600
+    api, pii = secret(tmp_path, "amp-sandbox-worker-token"), secret(tmp_path, "amp-pii-worker-token")
+    assert env_file.read_text() == f"API_TOKEN={api}\nPII_SERVICE_TOKEN={pii}\n"
+    assert "[done]" in first.stdout
+    assert api not in first.stdout + first.stderr
+
+    second = bash(tmp_path, "amp_lite_env_file")
+    assert "[already done]" in second.stdout
+    assert list((tmp_path / "lite").iterdir()) == [env_file], "no temporary file is left"
+
+
+def test_the_env_file_is_refused_without_generated_tokens(tmp_path: Path) -> None:
+    (tmp_path / "secrets").mkdir(parents=True)
+    (tmp_path / "secrets" / "amp-sandbox-worker-token").write_text(OLD_DUMMY)
+    done = bash(tmp_path, "amp_lite_env_file")
+    assert done.returncode != 0
+    assert not (tmp_path / "lite" / "worker.env").exists()
+
+
+def test_a_new_token_changes_the_digest_and_the_workers_fingerprint(tmp_path: Path) -> None:
+    script = (
+        "amp_lite_tokens >/dev/null; amp_lite_env_file >/dev/null;"
+        f' amp_lite_token_digest; amp_lite_fingerprint 10.42.0.1 "{PII_URL}"'
+    )
+    before = bash(tmp_path, script).stdout.split()
+    assert len(before) == 2
+    assert bash(tmp_path, script).stdout.split() == before, "stable while nothing changes"
+    (tmp_path / "secrets" / "amp-pii-worker-token").unlink()
+    after = bash(tmp_path, script).stdout.split()
+    assert after[0] != before[0]
+    assert after[1] != before[1]
+    other_url = bash(tmp_path, "amp_lite_fingerprint 10.42.0.1 http://10.43.0.21:8080").stdout
+    assert other_url.strip() != after[1]
+
+
+def test_the_firewall_closes_the_sidecars_control_port_to_forwarded_traffic(
+    tmp_path: Path,
+) -> None:
+    done = bash(
+        tmp_path,
+        "AMP_LITE_FW_IF=docker0 AMP_LITE_FW_SUBNET=172.17.0.0/16 AMP_LITE_FW_GATEWAY=172.17.0.1"
+        " amp_lite_fw_rules",
+    )
+    assert done.returncode == 0, done.stderr
+    assert (
+        "DOCKER-USER -o docker0 -p tcp -m tcp --dport 39001 -m conntrack --ctstate NEW"
+        " -m comment --comment amp-lite -j DROP"
+    ) in done.stdout.splitlines()
