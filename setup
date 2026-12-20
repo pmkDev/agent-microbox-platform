@@ -5,7 +5,7 @@
 # so a second run changes nothing and a run after a failure repairs. Order (spec, Setup
 # and teardown): KVM, machine size, tools, mode, model upstream; then the pinned tools,
 # k3s, Ollama on the host (only with --upstream ollama), AMP's images, namespaces,
-# placeholder secrets, the monitoring secrets, one `helmfile apply`, the smoke test (the
+# dummy secrets, the monitoring secrets, one `helmfile apply`, the smoke test (the
 # PII round trip and one run of each catalog scenario) and the alert test with their evidence, and the check that no real key is in the cluster.
 #
 # Full and lite mode deploy the same stack and differ in the sandbox backend: lite mode
@@ -343,13 +343,13 @@ else
   amp_did "namespaces amp, amp-runs and amp-monitoring"
 fi
 
-# --- 9. Placeholder secrets -------------------------------------------------------------
+# --- 9. Dummy secrets -------------------------------------------------------------------
 # Created here, not by Helm, so no secret value ever passes through Helm values or release
 # records; an existing Secret is never overwritten (a real value is injected at deploy
 # time, never on a developer machine).
-amp_step "Placeholder secrets"
-# placeholder <name> <key> <dummy value> <what it is>
-placeholder() {
+amp_step "Dummy secrets"
+# dummy_secret <name> <key> <dummy value> <what it is>
+dummy_secret() {
   if amp_kubectl get secret --namespace amp "$1" >/dev/null 2>&1; then
     amp_already "Secret amp/$1 ($4)"
   else
@@ -358,10 +358,10 @@ placeholder() {
     amp_did "Secret amp/$1 ($4) with the dummy $3"
   fi
 }
-placeholder amp-model-credential credential "$AMP_DUMMY_CREDENTIAL" "the key proxy's model credential"
-placeholder amp-rag-postgres password dummy-postgres-0000 "the RAG agent's Postgres password"
+dummy_secret amp-model-credential credential "$AMP_DUMMY_CREDENTIAL" "the key proxy's model credential"
+dummy_secret amp-rag-postgres password dummy-postgres-0000 "the RAG agent's Postgres password"
 if [ "$mode" = lite ]; then
-  placeholder amp-sandbox-worker-token token "$AMP_LITE_WORKER_TOKEN" "the sandbox service's token for the Worker"
+  dummy_secret amp-sandbox-worker-token token "$AMP_LITE_WORKER_TOKEN" "the sandbox service's token for the Worker"
 fi
 if [ "$mode" = full ]; then
   # Not a credential: the forwarder's server certificate for the box's host service.
