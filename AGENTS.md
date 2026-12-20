@@ -34,6 +34,9 @@ uv run --locked pyright                       # types (strict)
 uv run --locked pytest                        # T1 tests
 uv run --locked amp eval pii                  # PII eval against its committed baseline
 uv run --locked amp eval rag                  # RAG eval against its committed baseline
+uv run --locked amp evidence list             # every building block's evidence (docs/evidence/README.md)
+uv run --locked amp evidence render <block>   # re-render it (VHS, Playwright in pinned images)
+uv run --locked amp evidence index            # rewrite docs/evidence/README.md from the catalog
 
 # Rust
 cargo fmt --all --check                       # format check (cargo fmt to fix)
@@ -55,7 +58,7 @@ uv run --locked pip-audit --strict --disable-pip --require-hashes \
   --requirement /tmp/amp-requirements.txt     # known vulnerabilities in uv.lock
 ```
 
-CI (`.github/workflows/ci.yml`) runs all of these except the platform lines on every push and pull request; `.github/workflows/t2-setup.yml` runs `./setup` and `./teardown` on a GitHub-hosted runner and scans every image `./setup` builds with Grype (`.github/t2/scan-images.sh`): a HIGH or CRITICAL vulnerability with a fix fails it, unless `.github/image-scan-ignore.json` ignores it with a reason.
+CI (`.github/workflows/ci.yml`) runs all of these except the platform lines on every push and pull request; `.github/workflows/t2-setup.yml` runs `./setup` and `./teardown` on a GitHub-hosted runner and scans every image `./setup` builds with Grype (`.github/t2/scan-images.sh`): a HIGH or CRITICAL vulnerability with a fix fails it, unless `.github/image-scan-ignore.json` ignores it with a reason. `.github/workflows/evidence.yml` re-renders the evidence that needs no platform (evals, scenario recordings, the live demo's page) when it or its sources change; `t2-setup` renders the platform's (setup recording, monitoring, trace, PII and drift shots). A change to a block's behaviour updates its evidence in the same PR: re-render it and copy the changed files from the workflow's artefact.
 
 ## Pins
 

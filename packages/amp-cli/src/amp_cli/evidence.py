@@ -525,7 +525,7 @@ class Context:
     failed: list[str] = field(default_factory=lambda: list[str]())
 
     def say(self, line: str) -> None:
-        print(line, file=self.out)
+        print(line, file=self.out, flush=True)  # before the output of what it runs
 
     def command(self, command: Sequence[str], env: Mapping[str, str] | None = None) -> None:
         names = f"[env: {', '.join(sorted(env))}] " if env else ""
