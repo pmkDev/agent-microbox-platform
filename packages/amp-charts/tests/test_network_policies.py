@@ -7,12 +7,15 @@ label their charts give them; third-party pods (Redis, Postgres, the Prometheus 
 Langfuse) wear the labels their charts give them, as the probe pods do.
 """
 
+import tomllib
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import pytest
 from amp_charts import Address, Pod, Policies, Renderer, helm_binary, state_values, workload_pods
+from amp_charts.render import releases
 
 API = Address("10.0.0.4")
 API_PORT = 6443
@@ -301,3 +304,71 @@ def test_grafana_reads_prometheus_and_alertmanager_only(render: Render) -> None:
             (OUTSIDE, 443, False),
         ],
     )
+
+
+# The CI evidence workflow's real-model run switches the key proxy to Anthropic after
+# ./setup (docs/ci-evidence.md): the release rendered with that values file on top.
+ANTHROPIC_VALUES = (
+    Path(__file__).resolve().parents[3] / ".github" / "ci-evidence" / "key-proxy-anthropic.yaml"
+)
+PUBLIC_HTTPS = Address("160.79.104.10")
+_API_STATE = {"kubeApiServer": {"endpoints": [{"address": API.ip, "port": API_PORT}]}}
+
+
+def _with_anthropic(helm: Path) -> list[dict[str, Any]]:
+    renderer = Renderer(helm, state_values({"images": {"tag": "src-test"}, **_API_STATE}))
+    manifests: list[dict[str, Any]] = []
+    for release in releases():
+        if release.condition is not None:
+            continue
+        if release.name == "amp-key-proxy":
+            release = replace(release, values=(*release.values, ANTHROPIC_VALUES))
+        manifests += renderer.render(release)
+    return manifests
+
+
+def test_with_anthropic_the_key_proxy_reaches_public_https_and_nothing_else(helm: Path) -> None:
+    manifests = _with_anthropic(helm)
+    policies, pods = Policies(manifests), workload_pods(manifests)
+
+    check(
+        policies,
+        pods["amp-key-proxy"],
+        [
+            (PUBLIC_HTTPS, 443, True),
+            (PUBLIC_HTTPS, 80, False),
+            (Address("169.254.169.254"), 443, False),
+            (Address("10.43.0.1"), 443, False),
+            (Address("192.168.1.1"), 443, False),
+            (API, API_PORT, False),
+            (pods["amp-mock-model"], 8080, False),
+            (pods["amp-pii-service"], 8080, False),
+            (PII_REDIS, 6379, False),
+        ],
+    )
+    # Still only the PII service reaches it.
+    assert policies.connects(pods["amp-pii-service"], pods["amp-key-proxy"], 8080)
+    for other in ("amp-rag-agent", "amp-smoke-pii-round-trip", "amp-sandbox-service"):
+        assert not policies.connects(pods[other], pods["amp-key-proxy"], 8080)
+    # No other pod gains public HTTPS from it.
+    assert not policies.connects(pods["amp-pii-service"], PUBLIC_HTTPS, 443)
+
+
+def test_with_anthropic_the_key_proxy_sends_its_credential_as_a_bearer_token(helm: Path) -> None:
+    [configmap] = [
+        m
+        for m in _with_anthropic(helm)
+        if m["kind"] == "ConfigMap" and m["metadata"]["name"] == "amp-key-proxy"
+    ]
+    config = tomllib.loads(configmap["data"]["config.toml"])
+
+    assert config["upstream"] == {
+        "name": "anthropic",
+        "url": "https://api.anthropic.com",
+        "count_tokens": True,
+    }
+    assert config["credential"] == {
+        "file": "/run/secrets/model-credential/credential",
+        "header": "authorization",
+    }
+    assert config["kill_switch"] == {"file": "/run/amp/kill-switch/state"}
