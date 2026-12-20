@@ -1,6 +1,7 @@
 # The microVM backend's run image (full mode): the runner (amp_sandbox.microvm_runner), the
 # pinned, signed microbox CLI, the microsandbox runtime msb with its libkrunfw, cosign
-# (microbox checks every agent image's signature with it, INV-02) and git. Build from the
+# (microbox checks every agent image's signature with it, INV-02; built from source) and
+# git. Build from the
 # repository root:
 #
 #   docker build -f packages/amp-sandbox/Dockerfile.microvm-runner -t amp-microvm-runner .
@@ -27,8 +28,44 @@ COPY pyproject.toml uv.lock .python-version ./
 COPY packages ./packages
 RUN uv sync --locked --no-dev --no-editable --package amp-sandbox
 
-# The runtime pieces microbox needs on its host, each checked against its pinned SHA-256
-# (a bump updates version and SHA-256 together), and the microbox CLI image's signature.
+# cosign, which microbox runs to check every agent image's signature (INV-02), built from
+# its tagged source with a pinned Go toolchain: no cosign release is built with a Go that
+# fixes the HIGH findings of the image scan (cosign v3.1.7's own binary is go1.27.3). The
+# toolchain is the Go module proxy's, checked against its pinned SHA-256 (the same hash
+# `go mod download` verifies against the Go checksum database); every module cosign needs
+# is verified against that database too.
+FROM docker.io/library/python:3.13.18-slim-trixie@sha256:608ead88b4be5e5f73e861b3fc7cc07076c9565a907051140a252e4d7be36534 AS cosign
+# Go 1.27.5 of 2026-12-04: fixes GO-2026-7051, GO-2026-7052, GO-2026-7037, GO-2026-7038
+# and GO-2026-7039 in the standard library.
+# renovate: datasource=golang-version depName=go
+ARG GO_VERSION=1.27.5
+ARG GO_TOOLCHAIN_SHA256=4759eb3a2fe575e774414e1d470f4ba6306dabcd41721064d788ef09836a1476
+# 2026-12-20: v3.1.7 (2026-12-17) is younger than 3 days, allowed as the fix of known
+# vulnerabilities in v3.1.5's dependencies: GO-2026-7051 (golang.org/x/net v0.64.0),
+# GHSA-fpmh-frq8-7rj8 (github.com/klauspost/compress v1.20.3), GHSA-q7gw-24fr-5p69
+# (go.opentelemetry.io/otel/trace v1.48.0). AGENTS.md, Pins.
+# renovate: datasource=github-releases depName=sigstore/cosign
+ARG COSIGN_VERSION=v3.1.7
+RUN python3 -c 'import hashlib, sys, urllib.request, zipfile; \
+    url, digest = sys.argv[1:3]; data = urllib.request.urlopen(url, timeout=600).read(); \
+    found = hashlib.sha256(data).hexdigest(); \
+    found == digest or sys.exit(f"{url}: sha256 {found}, expected {digest}"); \
+    open("/tmp/go.zip", "wb").write(data); zipfile.ZipFile("/tmp/go.zip").extractall("/opt")' \
+      "https://proxy.golang.org/golang.org/toolchain/@v/v0.0.1-go${GO_VERSION}.linux-amd64.zip" \
+      "${GO_TOOLCHAIN_SHA256}" \
+    && mv "/opt/golang.org/toolchain@v0.0.1-go${GO_VERSION}.linux-amd64" /opt/go \
+    && chmod 0755 /opt/go/bin/* /opt/go/pkg/tool/linux_amd64/* \
+    && rm -f /tmp/go.zip \
+    && /opt/go/bin/go version | grep -qF "go${GO_VERSION} " \
+    && GOROOT=/opt/go GOTOOLCHAIN=local GOPATH=/tmp/gopath GOBIN=/usr/local/bin CGO_ENABLED=0 \
+      /opt/go/bin/go install -trimpath \
+        -ldflags="-s -w -X sigs.k8s.io/release-utils/version.gitVersion=${COSIGN_VERSION}" \
+        "github.com/sigstore/cosign/v3/cmd/cosign@${COSIGN_VERSION}" \
+    && rm -rf /tmp/gopath /root/.cache \
+    && cosign version >/dev/null
+
+# The microsandbox runtime, checked against its pinned SHA-256 (a bump updates version and
+# SHA-256 together), and the microbox CLI image's signature.
 FROM docker.io/library/python:3.13.18-slim-trixie@sha256:608ead88b4be5e5f73e861b3fc7cc07076c9565a907051140a252e4d7be36534 AS downloads
 # The release bundle install.microsandbox.dev installs (msb and libkrunfw), pinned like
 # the installer would with `--version`, but checked against this SHA-256 instead of the
@@ -36,23 +73,12 @@ FROM docker.io/library/python:3.13.18-slim-trixie@sha256:608ead88b4be5e5f73e861b
 # renovate: datasource=github-releases depName=superradcompany/microsandbox
 ARG MSB_VERSION=v0.8.4
 ARG MSB_SHA256=1061fdaff3012ce365ba9bbaf2efeb065d2f0eb9666e4e91253412f9b18533c0
-# The cosign agent-microbox's own workflows install (sigstore/cosign-installer v4.1.4).
-# renovate: datasource=github-releases depName=sigstore/cosign
-ARG COSIGN_VERSION=v3.1.5
-ARG COSIGN_SHA256=912502def4baf810eaf36b210a4f51e1da214f9f6d664e2a9a2154cfc67ee0d6
 RUN python3 -c 'import hashlib, os, sys, urllib.request; \
     url, path, digest = sys.argv[1:4]; data = urllib.request.urlopen(url, timeout=600).read(); \
     found = hashlib.sha256(data).hexdigest(); \
     sys.exit(f"{url}: sha256 {found}, expected {digest}") if found != digest else open(path, "wb").write(data)' \
       "https://github.com/superradcompany/microsandbox/releases/download/${MSB_VERSION}/microsandbox-linux-x86_64.tar.gz" \
       /tmp/microsandbox.tar.gz "${MSB_SHA256}" \
-    && python3 -c 'import hashlib, sys, urllib.request; \
-    url, path, digest = sys.argv[1:4]; data = urllib.request.urlopen(url, timeout=600).read(); \
-    found = hashlib.sha256(data).hexdigest(); \
-    sys.exit(f"{url}: sha256 {found}, expected {digest}") if found != digest else open(path, "wb").write(data)' \
-      "https://github.com/sigstore/cosign/releases/download/${COSIGN_VERSION}/cosign-linux-amd64" \
-      /usr/local/bin/cosign "${COSIGN_SHA256}" \
-    && chmod 0755 /usr/local/bin/cosign \
     && mkdir -p /opt/microsandbox/bin /opt/microsandbox/lib \
     && tar --extract --gzip --file /tmp/microsandbox.tar.gz --directory /tmp \
     && install -m 0755 /tmp/msb /opt/microsandbox/bin/msb \
@@ -64,6 +90,7 @@ RUN python3 -c 'import hashlib, os, sys, urllib.request; \
     && rm -f /tmp/microsandbox.tar.gz /tmp/msb /tmp/libkrunfw.so.*
 # The microbox CLI image of agent-microbox v0.1.0, by digest, is signed keyless by its
 # release workflow at that tag: checked here before its binary is copied below.
+COPY --from=cosign /usr/local/bin/cosign /usr/local/bin/cosign
 RUN cosign verify \
       --certificate-identity https://github.com/pmkDev/agent-microbox/.github/workflows/release.yml@refs/tags/v0.1.0 \
       --certificate-oidc-issuer https://token.actions.githubusercontent.com \
@@ -80,7 +107,7 @@ RUN apt-get update \
 # release that holds the amp-forwarder profile. Verified in the downloads stage.
 COPY --from=ghcr.io/pmkdev/microbox-cli:v0.1.0@sha256:63fdf7aeb518ef3c126ced1e5dd71baea9422b5777138197506e9d4e846dec5a /usr/local/bin/microbox /usr/local/bin/microbox
 COPY --from=downloads /opt/microsandbox /opt/microsandbox
-COPY --from=downloads /usr/local/bin/cosign /usr/local/bin/cosign
+COPY --from=cosign /usr/local/bin/cosign /usr/local/bin/cosign
 COPY --from=build /opt/amp/venv /opt/amp/venv
 ENV PATH=/opt/amp/venv/bin:$PATH \
     PYTHONDONTWRITEBYTECODE=1 \
