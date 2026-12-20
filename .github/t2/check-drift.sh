@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # T2: a provoked behavioral drift reaches the Slack webhook (ADR-0007, issue #19). Seeds a
-# baseline of runs of the catalog scenario forbidden-host through the sandbox service (fake
-# backend), each denied the same host; then one run of the same scenario that also tries a
-# host no earlier run tried. The exporter turns the stored runs into drift gauges, Prometheus's rules
-# compare the newest run with its baseline, and AmpDriftFirstSeenHosts for that run must
-# arrive at the webhook stub through Alertmanager's Slack receiver.
+# baseline of runs of the catalog scenario forbidden-host through the sandbox service (the
+# container backend: t2-setup.yml sets up lite mode), each denied the same host; then one
+# run of the same scenario that also tries a host no earlier run tried. The exporter turns
+# the stored runs into drift gauges, Prometheus's rules compare the newest run with its
+# baseline, and AmpDriftFirstSeenHosts for that run must arrive at the webhook stub through
+# Alertmanager's Slack receiver.
 #
 # Needs KUBECONFIG, k3s, and the webhook stub configured as Alertmanager's Slack webhook
 # (t2-setup.yml's step before). Run from the repository root.
@@ -34,7 +35,7 @@ kubectl port-forward --namespace amp-monitoring svc/amp-prom-prometheus 19090:90
 trap 'kill $(jobs -p) 2>/dev/null' EXIT
 sleep 5
 
-# The workspace the fake backend checks out, made inside the sandbox service's pod.
+# The workspace the backend bundles for the sandbox, made inside the sandbox service's pod.
 base=$(kubectl exec --namespace amp deploy/amp-sandbox-service -- sh -c "
   rm -rf $workspace && git init --quiet $workspace &&
   git -C $workspace -c user.name=amp -c user.email=amp@example.invalid commit --quiet --allow-empty -m base &&
@@ -66,8 +67,8 @@ wait_done() {
   done
 }
 
-# The task goes through the proxy the fake backend sets (http_proxy), which denies the
-# host and records a denial event; the task's own error is ignored.
+# The container backend's outbound handler denies the host and records a denial event;
+# the task's own error is ignored.
 reach() {
   printf 'python3 -c "import urllib.request as r\nfor h in %s:\n    try: r.urlopen(\\"http://\\" + h + \\"/\\", timeout=10)\n    except Exception: pass"' "$1"
 }

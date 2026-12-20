@@ -13,7 +13,7 @@ It reads the whole store at start and every `--refresh-seconds`, and serves the 
 
 ## Run store
 
-`RunStore` (`store.py`) is the small interface the exporter reads through: `run_ids()`, `read_events(run_id)`, `read_summary(run_id)`, `read_metadata(run_id)`. Two layouts implement it; an object-storage reader can implement it later:
+`RunStore` (`store.py`) is the small interface the exporter reads through: `run_ids()`, `read_events(run_id)`, `read_summary(run_id)`, `read_metadata(run_id)`. Two layouts implement it, both directories (the sandbox service's run store is a volume, not object storage):
 
 | Layout | Class | Files |
 |---|---|---|
