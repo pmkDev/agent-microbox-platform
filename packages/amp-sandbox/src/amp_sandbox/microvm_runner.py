@@ -49,7 +49,11 @@ RESULT_MARKER = "AMP-MICROVM-RESULT "
 RESULT_VERSION = 1
 #: Where the run's input ConfigMap is mounted: ``run.json`` and ``workspace.bundle``.
 INPUT_DIR = Path("/var/run/amp/input")
-WORK_DIR = Path("/work")
+#: The run pod's emptyDir: the microsandbox home, the checkout, microbox's state and
+#: outputs. Kubelet makes an emptyDir world-writable without the sticky bit, which msb
+#: refuses above its home ("permits path substitution") unless a directory of its own
+#: user with mode 0700 lies between: the image's /opt/amp-microvm is that directory.
+WORK_DIR = Path("/opt/amp-microvm/work")
 #: The microsandbox runtime in the image, linked into the microsandbox home at start.
 MSB_DIR = Path("/opt/microsandbox")
 #: The forwarder on the pod's loopback, as microbox's amp-forwarder profile expects it.
