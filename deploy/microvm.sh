@@ -88,13 +88,13 @@ amp_microvm_forwarder_tls() {
 amp_microvm_wait_for_kvm() {
   local count=""
   for _ in $(seq 60); do
-    count=$(amp_kubectl get nodes --output jsonpath='{.items[0].status.allocatable.squat\.ai/kvm}' 2>/dev/null || true)
+    count=$(amp_kubectl get nodes --output jsonpath='{.items[0].status.allocatable.devic\.es/kvm}' 2>/dev/null || true)
     [ -n "$count" ] && [ "$count" != 0 ] && break
     sleep 2
   done
   if [ -z "$count" ] || [ "$count" = 0 ]; then
-    amp_die "the node offers no squat.ai/kvm: the KVM device plugin did not register /dev/kvm" \
+    amp_die "the node offers no devic.es/kvm: the KVM device plugin did not register /dev/kvm" \
       "Look: KUBECONFIG=$AMP_KUBECONFIG k3s kubectl logs --namespace kube-system daemonset/amp-kvm-device-plugin"
   fi
-  amp_ok "the node offers /dev/kvm to $count run pod(s) at once (squat.ai/kvm)"
+  amp_ok "the node offers /dev/kvm to $count run pod(s) at once (devic.es/kvm)"
 }

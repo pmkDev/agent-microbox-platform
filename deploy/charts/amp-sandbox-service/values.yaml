@@ -54,7 +54,7 @@ microvm:
       microboxImage: microbox-claude
       agentUid: 1000
   # /dev/kvm through the KVM device plugin (the amp-kvm-device-plugin release).
-  kvmResource: squat.ai/kvm
+  kvmResource: devic.es/kvm
   # The host's kvm group, so the device opens read-write for the runner; ./setup reads it.
   # 0: none (a host whose /dev/kvm is world-writable, e.g. a CI runner).
   kvmGroup: 0

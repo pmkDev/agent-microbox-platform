@@ -71,6 +71,8 @@ def test_the_rendered_configuration_is_one_the_backend_accepts(config: MicroVMCo
     assert config.forwarder_image == "localhost/amp/forwarder:src-test"
     assert config.policy_canary == f"{API.ip}:{API_PORT}"
     assert config.kvm_group == 993
+    # The resource the device plugin offers: --domain=devic.es, device kvm.
+    assert config.kvm_resource == "devic.es/kvm"
     assert config.owner == "amp-sandbox-service"
     assert {name: image.microbox_image for name, image in config.images.items()} == {
         "scripted": "microbox-base",
@@ -207,7 +209,8 @@ def test_only_the_device_plugin_is_privileged_and_it_runs_outside_amps_namespace
     plugin = find(manifests, "DaemonSet", "amp-kvm-device-plugin")
     [container] = plugin["spec"]["template"]["spec"]["containers"]
     assert "@sha256:" in container["image"]
-    assert "path: /dev/kvm" in container["args"][1]
+    assert container["args"][0] == "--domain=devic.es"
+    assert "path: /dev/kvm" in container["args"][2]
 
 
 def test_without_full_mode_nothing_of_the_microvm_backend_is_deployed(helm: Path) -> None:

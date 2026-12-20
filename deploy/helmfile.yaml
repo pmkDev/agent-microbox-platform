@@ -107,7 +107,7 @@ releases:
       - values/pii-service.yaml.gotmpl
       - values/monitoring.yaml.gotmpl
 
-  # Full mode: /dev/kvm as the extended resource squat.ai/kvm (ADR-0010), and what the
+  # Full mode: /dev/kvm as the extended resource devic.es/kvm (ADR-0010), and what the
   # microVM run pods need in amp-runs: the forwarder's configuration and their image
   # egress (ADR-0011). The forwarder's TLS certificate and CA come from ./setup.
   - name: amp-kvm-device-plugin

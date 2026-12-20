@@ -101,7 +101,7 @@ class MicroVMConfig:
     policy_canary: str
     images: Mapping[str, AgentImage]
     image_pull_policy: str = "Never"
-    kvm_resource: str = "squat.ai/kvm"
+    kvm_resource: str = "devic.es/kvm"
     kvm_group: int = 0
     service_account: str = "forwarder"
     pii_audience: str = "amp-pii-service"

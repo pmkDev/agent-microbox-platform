@@ -1,5 +1,5 @@
 # /dev/kvm for the microVM run pods (amp-runs) without privilege: the device plugin
-# registers squat.ai/kvm with the kubelet, and a run pod's microbox container requests
+# registers devic.es/kvm with the kubelet, and a run pod's microbox container requests
 # one. The plugin is the one privileged AMP workload, and it runs no AMP code (ADR-0010).
 apiVersion: apps/v1
 kind: DaemonSet
@@ -34,6 +34,8 @@ spec:
           image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}@{{ .Values.image.digest }}"
           imagePullPolicy: IfNotPresent
           args:
+            # The resource is <domain>/kvm; the default domain changed between releases.
+            - --domain={{ .Values.domain }}
             - --device
             - |
               name: kvm

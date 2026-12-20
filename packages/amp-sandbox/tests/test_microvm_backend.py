@@ -77,7 +77,7 @@ def unschedulable_pod(name: str) -> dict[str, Any]:
                     "type": "PodScheduled",
                     "status": "False",
                     "reason": "Unschedulable",
-                    "message": "0/1 nodes are available: 1 Insufficient squat.ai/kvm.",
+                    "message": "0/1 nodes are available: 1 Insufficient devic.es/kvm.",
                 }
             ],
         }
@@ -290,7 +290,7 @@ def test_without_kvm_on_any_node_the_run_fails_instead_of_waiting(request_: RunR
     microvm = backend(api, unschedulable_timeout_s=0.1)
     sandbox = microvm.start(request_)
 
-    with pytest.raises(BackendError, match=r"squat\.ai/kvm"):
+    with pytest.raises(BackendError, match=r"devic\.es/kvm"):
         microvm.exec(sandbox)
 
     microvm.destroy(sandbox)
