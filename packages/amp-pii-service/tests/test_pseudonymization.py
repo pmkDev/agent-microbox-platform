@@ -288,20 +288,26 @@ def test_the_mapping_expires_with_the_ttl(
     assert fresh != first
 
 
-def test_thinking_and_image_blocks_pass_unchanged(
+IMAGE = {
+    "type": "image",
+    "source": {"type": "base64", "media_type": "image/png", "data": "iVBORw0KGgo="},
+}
+PDF = {
+    "type": "document",
+    "source": {"type": "base64", "media_type": "application/pdf", "data": "JVBE"},
+}
+
+
+def test_thinking_blocks_pass_unchanged(
     echo_upstream: tuple[str, Recorder], serve_pii: ServePii
 ) -> None:
     upstream, received = echo_upstream
     thinking = {"type": "thinking", "thinking": "Jonas Weber asked.", "signature": "c2ln"}
-    image = {
-        "type": "image",
-        "source": {"type": "base64", "media_type": "image/png", "data": "iVBORw0KGgo="},
-    }
     body: dict[str, Any] = {
         "model": MODEL,
         "max_tokens": 256,
         "messages": [
-            {"role": "user", "content": [image, {"type": "text", "text": "What is this?"}]},
+            {"role": "user", "content": "What is this?"},
             {"role": "assistant", "content": [thinking, {"type": "text", "text": "A logo."}]},
             {"role": "user", "content": "Thanks."},
         ],
@@ -309,21 +315,51 @@ def test_thinking_and_image_blocks_pass_unchanged(
     with serve_pii(upstream) as pii:
         assert post(pii, forwarder_headers("run-blocks"), body).status_code == 200
 
-    sent = received.bodies[-1]["messages"]
-    assert sent[0]["content"][0] == image
-    assert sent[1]["content"][0] == thinking
+    assert received.bodies[-1]["messages"][1]["content"][0] == thinking
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        [IMAGE, {"type": "text", "text": "What is this?"}],
+        [PDF],
+        [{"type": "tool_result", "tool_use_id": "toolu_0001", "content": [IMAGE]}],
+    ],
+    ids=["image", "pdf-document", "image-in-tool-result"],
+)
+def test_unscanned_media_is_refused_by_default_and_not_forwarded(
+    echo_upstream: tuple[str, Recorder], serve_pii: ServePii, content: list[Any]
+) -> None:
+    upstream, received = echo_upstream
+    with serve_pii(upstream) as pii:
+        answer = post(pii, forwarder_headers("run-media"), ask(content))
+
+    assert answer.status_code == 400
+    assert answer.json()["type"] == "error"
+    assert answer.json()["error"]["type"] == "invalid_request_error"
+    assert "cannot scan" in answer.json()["error"]["message"]
+    assert received.bodies == []
+
+
+def test_unscanned_media_passes_unchanged_when_explicitly_allowed(
+    echo_upstream: tuple[str, Recorder], serve_pii: ServePii
+) -> None:
+    upstream, received = echo_upstream
+    content = [IMAGE, PDF, {"type": "text", "text": "What is this?"}]
+    with serve_pii(upstream, allow_unscanned_media=True) as pii:
+        assert post(pii, forwarder_headers("run-media-allowed"), ask(content)).status_code == 200
+
+    sent = received.bodies[-1]["messages"][0]["content"]
+    assert sent[0] == IMAGE
+    assert sent[1] == PDF
 
 
 @pytest.mark.parametrize(
     "block",
     [
-        {
-            "type": "document",
-            "source": {"type": "base64", "media_type": "application/pdf", "data": "JVBE"},
-        },
         {"type": "search_result", "source": "https://example.com", "title": "t", "content": []},
     ],
-    ids=["pdf-document", "unknown-block"],
+    ids=["unknown-block"],
 )
 def test_content_the_service_cannot_scan_is_refused_and_not_forwarded(
     echo_upstream: tuple[str, Recorder], serve_pii: ServePii, block: dict[str, Any]

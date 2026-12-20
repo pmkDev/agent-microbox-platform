@@ -16,10 +16,13 @@ dns:
 kubeApiServer:
   endpoints: []
 
-# AMP's platform namespace: Prometheus scrapes its metrics ports, and the RAG agent sends
-# traces to Langfuse.
+# AMP's platform namespace: Prometheus scrapes its metrics targets, and the RAG agent sends
+# traces to Langfuse. A metrics target is a pod labelled metricsTargetLabel with its
+# metrics port (the PII service, the RAG agent, the exporter); Prometheus reaches each
+# such pod on that port only.
 platform:
   namespace: amp
+  metricsTargetLabel: amp.pmkdev.github.io/metrics-port
   metricsPorts: [9090, 9464]
   ragAgent:
     podSelector:
@@ -42,8 +45,8 @@ alertmanager:
   podSelector:
     matchLabels:
       app.kubernetes.io/name: alertmanager
-  # The Slack webhook: HTTPS to an address outside the cluster and the private ranges
-  # (NetworkPolicies cannot name a host).
+  # The Slack webhook: HTTPS to an address outside the cluster and the private ranges.
+  # NetworkPolicies cannot name a host, so this allows any public HTTPS host.
   internetPort: 443
   notPublic:
     - 10.0.0.0/8
@@ -57,6 +60,8 @@ alertmanager:
     podSelector:
       matchLabels:
         amp.pmkdev.github.io/alert-receiver: "true"
+    # The ports such a receiver listens on (the webhook stub: 8080).
+    ports: [8080]
 
 grafana:
   podSelector:

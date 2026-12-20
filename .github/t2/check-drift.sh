@@ -12,7 +12,7 @@ set -euo pipefail
 
 kubectl() { k3s kubectl "$@"; }
 scenario=forbidden-host
-# The rules' minimum-runs guard is 20: the drift run's baseline is exactly these runs.
+# The rules' minimum-runs guard is 20: the drift run's baseline holds at least these runs.
 seeds=20
 workspace=/tmp/t2-drift-workspace
 
@@ -72,6 +72,13 @@ reach() {
   printf 'python3 -c "import urllib.request as r\nfor h in %s:\n    try: r.urlopen(\\"http://\\" + h + \\"/\\", timeout=10)\n    except Exception: pass"' "$1"
 }
 
+# ./setup stores one run of every catalog scenario per setup run (its smoke step), so the
+# scenario may have runs already: the drift run's baseline is those plus the seeds.
+stored=$(curl --fail --silent localhost:18080/runs | python3 -c 'import json, sys; print(sum(r["scenario"] == sys.argv[1] for r in json.load(sys.stdin)))' "$scenario")
+expected=$((stored + seeds - 1))
+[ "$expected" -le 50 ] || expected=50
+echo "$stored stored runs of $scenario before the seeds"
+
 ids=()
 for _ in $(seq "$seeds"); do
   ids+=("$(submit "$(reach "['known.drift.example']")")")
@@ -79,14 +86,14 @@ done
 wait_done "${ids[@]}"
 echo "$seeds baseline runs of $scenario done"
 
-# Prometheus has the seeded history (the newest seed's baseline is the 19 before it)
+# Prometheus has the seeded history (the newest seed's baseline is the runs before it)
 # before the drift run starts, so the drift run is the newest run it compares.
 query() { curl --silent --get localhost:19090/api/v1/query --data-urlencode "query=$1" | python3 -c 'import json, sys; r = json.load(sys.stdin)["data"]["result"]; print(int(float(r[0]["value"][1])) if r else -1)'; }
 for _ in $(seq 60); do
-  [ "$(query "scenario:amp_drift_baseline_runs:max{scenario=\"$scenario\"}")" = $((seeds - 1)) ] && break
+  [ "$(query "scenario:amp_drift_baseline_runs:max{scenario=\"$scenario\"}")" = "$expected" ] && break
   sleep 5
 done
-if [ "$(query "scenario:amp_drift_baseline_runs:max{scenario=\"$scenario\"}")" != $((seeds - 1)) ]; then
+if [ "$(query "scenario:amp_drift_baseline_runs:max{scenario=\"$scenario\"}")" != "$expected" ]; then
   echo "::error::Prometheus does not show the seeded baseline"
   diagnose
   exit 1

@@ -10,6 +10,8 @@ For every call, in this order:
 3. Limits per key (the caller), session and visitor (``429 rate_limit_error``).
 4. The request is pseudonymized and passed to the upstream (the key proxy) with only the
    Messages API headers; the caller's token and session headers never leave the service.
+   Content it cannot scan is refused with ``400 invalid_request_error``: images and
+   documents without a text source too, unless unscanned media is explicitly allowed.
 5. The JSON answer is re-identified and returned with the upstream's status. An event
    stream is re-identified while it streams, or buffered and replayed
    (:mod:`amp_pii_service.streaming`).
@@ -22,11 +24,11 @@ type; nothing goes upstream.
 import hashlib
 import json
 import math
-import re
 from collections.abc import AsyncIterator
 from typing import Any, cast
 
 import httpx
+from amp_common.ids import SESSION_ID
 from amp_common.limits import Limiter
 from amp_common.logs import JsonLogger, RequestLogMiddleware
 from prometheus_client import CollectorRegistry, Counter
@@ -56,7 +58,7 @@ _FORWARDED_REQUEST_HEADERS = ("anthropic-version", "anthropic-beta", "accept", "
 #: Response headers passed back to the caller.
 _PASSED_BACK = ("request-id", "retry-after", "cache-control")
 _PASSED_BACK_PREFIXES = ("anthropic-ratelimit-",)
-_SESSION_ID = re.compile(r"[A-Za-z0-9._:-]{1,128}")
+_SESSION_ID = SESSION_ID
 _UPSTREAM_TIMEOUT = httpx.Timeout(600.0, connect=10.0)
 _STREAM_BROKEN = (
     "event: error\ndata: "
@@ -108,12 +110,15 @@ def create_app(
     registry: CollectorRegistry | None = None,
     logger: JsonLogger | None = None,
     stream_mode: StreamMode = "true-streaming",
+    allow_unscanned_media: bool = False,
 ) -> Any:
     """The PII service in front of ``upstream_url``, as an ASGI app with request logging.
 
     ``limiter`` dimensions are ``key``, ``session`` and ``visitor``. Metrics go to
     ``registry`` (a fresh one by default); serve it with :mod:`amp_pii_service.server`.
-    ``stream_mode`` is how a streamed answer is re-identified.
+    ``stream_mode`` is how a streamed answer is re-identified. Image blocks and documents
+    without a text source are refused (``400``) unless ``allow_unscanned_media``, which
+    passes them to the upstream unscanned.
     """
     metrics = Metrics(registry if registry is not None else CollectorRegistry())
     # trust_env=False: no proxy or netrc from the environment; the upstream is reached directly.
@@ -144,7 +149,7 @@ def create_app(
                 400, "invalid_request_error", f"{header}: a session id of 1-128 [A-Za-z0-9._:-]"
             )
         key = session_key(caller, session)
-        log_fields["session"] = hashlib.sha256(key.encode()).hexdigest()[:16]
+        log_fields["session_digest"] = hashlib.sha256(key.encode()).hexdigest()[:16]
         if caller.kind == "forwarder":
             log_fields["run_id"] = session
         visitor = request.headers.get("x-amp-visitor") if caller.kind == "rag-agent" else None
@@ -185,7 +190,9 @@ def create_app(
             return _error(400, "invalid_request_error", "the body must be a JSON object")
         body = cast(dict[str, Any], body)
         try:
-            pseudonymized, findings = await pseudonymize_request(body, key, detector, store)
+            pseudonymized, findings = await pseudonymize_request(
+                body, key, detector, store, allow_unscanned_media=allow_unscanned_media
+            )
         except UnsupportedContentError as problem:
             metrics.refusals.labels(reason="unsupported_content").inc()
             return _error(400, "invalid_request_error", str(problem))

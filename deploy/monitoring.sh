@@ -39,24 +39,6 @@ amp_secret_value() {
     --output go-template="{{with index .data \"$3\"}}{{. | base64decode}}{{end}}" 2>/dev/null || true
 }
 
-# amp_secret_apply <namespace> <secret> <key> <value> [<key> <value>...]: create or
-# replace an Opaque Secret, its values passed on stdin, never on a command line (and not
-# with `kubectl apply`, which would keep a second copy in an annotation).
-amp_secret_apply() {
-  local namespace=$1 name=$2 verb=create
-  shift 2
-  amp_kubectl get secret --namespace "$namespace" "$name" >/dev/null 2>&1 && verb=replace
-  {
-    printf 'apiVersion: v1\nkind: Secret\ntype: Opaque\nmetadata:\n'
-    printf '  name: %s\n  namespace: %s\n' "$name" "$namespace"
-    printf '  labels:\n    app.kubernetes.io/part-of: amp\ndata:\n'
-    while [ $# -gt 1 ]; do
-      printf '  %s: %s\n' "$1" "$(printf '%s' "$2" | base64 -w0)"
-      shift 2
-    done
-  } | amp_kubectl "$verb" --filename - >/dev/null
-}
-
 # Before helmfile apply: the Secrets the monitoring releases and the RAG agent mount.
 amp_monitoring_secrets() {
   local ns=$AMP_MONITORING_NAMESPACE public secret url current kind

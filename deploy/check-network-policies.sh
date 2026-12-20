@@ -17,9 +17,13 @@
 #
 # With monitoring deployed (namespace amp-monitoring):
 #
-#   Prometheus            -> AMP's metrics ports and Alertmanager; not their APIs, not out
-#   Alertmanager          -> HTTPS outside the cluster (the Slack webhook); not Langfuse's
-#                            stores, not AMP's services
+#   Prometheus            -> AMP's metrics targets on their metrics ports and Alertmanager;
+#                            not their APIs, not out
+#   Alertmanager          -> HTTPS outside the cluster (any public HTTPS host: a policy
+#                            cannot name the Slack webhook's); not plain HTTP, not
+#                            Langfuse's stores, not AMP's services
+#
+# T1 evaluates the same table on the rendered charts (packages/amp-charts).
 #   Langfuse web          -> its four stores; not AMP's services, not out
 #   Grafana               -> Prometheus and Alertmanager only
 #   anything else         -> nothing (not Langfuse's stores, Prometheus, Alertmanager)
@@ -40,8 +44,9 @@ key_proxy=amp-key-proxy.amp.svc:8080
 mock=amp-mock-model.amp.svc:8080
 redis=amp-pii-redis.amp.svc:6379
 postgres=amp-rag-postgres.amp.svc:5432
-# Outside the cluster: a public resolver's HTTPS port.
+# Outside the cluster: a public resolver's HTTPS port, and its plain HTTP port.
 outside=1.1.1.1:443
+outside_http=1.1.1.1:80
 # The key proxy's upstream as deployed: the mock, or Ollama at <pod-network gateway>:<port>.
 upstream_url=$("${kubectl[@]}" get configmap amp-key-proxy --namespace amp --output jsonpath='{.data.config\.toml}' |
   sed -n 's/^url = "\(.*\)"$/\1/p')
@@ -183,7 +188,7 @@ else
     "$pii_metrics=open" "$exporter_metrics=open" "$rag_metrics=open" "$alertmanager=open" "$api=open" \
     "$pii=closed" "$key_proxy=closed" "$lf_postgres=closed" "$outside=closed"
   probe probe-as-alertmanager amp-monitoring app.kubernetes.io/name=alertmanager \
-    "$outside=open" "$lf_postgres=closed" "$lf_redis=closed" "$prometheus=closed" "$pii=closed" \
+    "$outside=open" "$outside_http=closed" "$lf_postgres=closed" "$lf_redis=closed" "$prometheus=closed" "$pii=closed" \
     "$api=closed"
   probe probe-as-langfuse-web amp-monitoring \
     app.kubernetes.io/name=langfuse,app.kubernetes.io/instance=amp-langfuse,app.kubernetes.io/component=web \

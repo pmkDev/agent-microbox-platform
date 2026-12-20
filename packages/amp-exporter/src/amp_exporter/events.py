@@ -18,10 +18,12 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import NoReturn, cast
 
+from amp_common.ids import RUN_ID
+
 ACCEPTED_SCHEMA_VERSIONS = frozenset({1})
 
 # <UTC start time>-<64 random bits>, as agent-microbox names runs.
-_RUN_ID = re.compile(r"\d{8}T\d{6}Z-[0-9a-f]{16}")
+_RUN_ID = RUN_ID
 _DENIAL_KINDS = frozenset({"dns", "tcp"})
 
 

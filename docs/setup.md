@@ -30,8 +30,10 @@ Every step checks its target state first. It ends with `[already done]` when the
 | 8 | Namespaces | `amp`, `amp-runs` and `amp-monitoring` from [`deploy/namespaces.yaml`](../deploy/namespaces.yaml), enforcing the restricted Pod Security Standard. |
 | 9 | Placeholder secrets | `amp/amp-model-credential` (the key proxy's credential) with `dummy-secret-0000` and `amp/amp-rag-postgres` (the RAG agent's Postgres password) with `dummy-postgres-0000`, never overwritten. |
 | 9a | Monitoring secrets | With monitoring: `amp-monitoring/amp-langfuse` (Langfuse's salt, encryption key, NextAuth secret, project keys, admin password, and its stores' passwords), `amp/amp-langfuse-keys` (the RAG agent's copy of the project keys), `amp-monitoring/amp-grafana-admin`, all generated on this machine and never overwritten; and `amp-monitoring/amp-slack-webhook` (see [Alerts to Slack](#alerts-to-slack)). |
+| 9b | Corpus | The invented corpus in the RAG agent's image, unless `--corpus job-radar=<snapshot.json>`: then the snapshot is imported into `local/corpus/` and the ConfigMap `amp/amp-rag-corpus` ([below](#a-job-radar-corpus)). Without the flag, a ConfigMap of an earlier import is removed after step 10 and the invented corpus is used again. |
 | 10 | Platform | `helmfile diff`, then one `helmfile apply` of [`deploy/helmfile.yaml`](../deploy/helmfile.yaml) if anything differs (`helmfile sync` when a release's last upgrade failed). |
 | 11 | Smoke test | Scenario (c), the PII round trip, as `helm test amp-smoke`; the result goes to [`docs/evidence/setup/smoke-pii-round-trip.json`](evidence/setup/smoke-pii-round-trip.json). Skipped when it already passed for the same mode, k3s, images and `deploy/` (`--rerun-smoke` forces it). With Ollama, whose answers have no echo to check, one model call through PII service and key proxy instead (below). |
+| 11 | Scenario runs | On every setup run: one run of each catalog scenario (`forbidden-host`, `key-hunt`, `pii-round-trip`, `coding-task`) through the sandbox service, with `amp run --scenario <name>` in AMP's CLI image (`docker run --network host`) against a port-forward, since the sandbox service admits no in-cluster caller. The backend is still the fake one: each task acts out its scenario (a denied host, a look for the key, a patch), and none calls the model. The stored runs fill the exporter's drift baselines ("Seeded smoke-test runs fill the baseline", [ADR-0007](adr/0007-drift-split-by-data-location.md)): each setup run adds one per scenario, so a scenario's drift alerts start after its 21st run. Reported as `[ok]`, not `[done]`: adding runs is the step's purpose, not a change of the deployment. The runs go to [`docs/evidence/setup/smoke-scenarios.json`](evidence/setup/smoke-scenarios.json). |
 | 11a | Alert test | With monitoring: `amp alert test` as `helm test amp-monitoring`, next to Alertmanager; the result goes to [`docs/evidence/setup/alert-test.json`](evidence/setup/alert-test.json). With a webhook the alert must be delivered, with the placeholder it must be routed to the Slack receiver and attempted. Skipped when it already passed for the same mode, k3s, images, `deploy/` and webhook URL (`--rerun-smoke` forces it). |
 | 12 | No real key | [`deploy/check-no-real-key.sh`](../deploy/check-no-real-key.sh): every Opaque Secret value in `amp` and `amp-runs` is a `dummy-…` (except the generated Langfuse project keys in `amp/amp-langfuse-keys`, which must have the shape `pk-lf-<uuid>` and `sk-lf-<uuid>`), and nothing shaped like an Anthropic key is in any Secret, ConfigMap, Helm release record or pod spec of the cluster. |
 
@@ -39,14 +41,14 @@ Namespaces and the placeholder secrets come before `helmfile apply`, not after i
 
 ### State on the machine
 
-Everything setup creates outside the cluster and this checkout is under `${XDG_STATE_HOME:-~/.local/state}/amp` (`AMP_STATE_DIR` overrides it): the pinned tools, Helm's own directories, the kubeconfig (mode 0600), the chosen mode, upstream and monitoring choice, the list of images setup built, the markers that setup installed k3s, the Prometheus operator's CRDs or Ollama or pulled the model, and the logs of the last `helmfile`, smoke and alert test runs. The one exception is Ollama's systemd drop-in, `/etc/systemd/system/ollama.service.d/amp.conf`. The kubeconfig k3s writes stays root-only.
+Everything setup creates outside the cluster and this checkout is under `${XDG_STATE_HOME:-~/.local/state}/amp` (`AMP_STATE_DIR` overrides it): the pinned tools, Helm's own directories, the kubeconfig (mode 0600), the chosen mode, upstream and monitoring choice, the list of images setup built, the markers that setup installed k3s, the Prometheus operator's CRDs or Ollama or pulled the model, and the logs of the last `helmfile`, smoke, scenario and alert test runs. The one exception is Ollama's systemd drop-in, `/etc/systemd/system/ollama.service.d/amp.conf`. The kubeconfig k3s writes stays root-only.
 
 ### What `./teardown` does
 
 1. If setup installed k3s, `k3s-uninstall.sh`, which removes every release, image and volume with it. If k3s was there before, `helmfile destroy`, the three namespaces (with the secrets setup created), the Prometheus operator's CRDs if setup installed them (Helm never deletes CRDs), and AMP's images in k3s; k3s stays.
 2. The images setup built with docker. Docker's build cache is docker's own (`docker builder prune`).
 3. Ollama: the model if setup pulled it, all of Ollama (unit, binary, libraries, user, models) if setup installed it, else only setup's drop-in, and Ollama restarted with its own configuration.
-4. The state directory.
+4. The state directory, and an imported corpus in `local/corpus/`.
 5. A check that nothing is left: no state directory, no `localhost/amp/*` docker image, no Ollama drop-in (nor Ollama, when setup installed it), and no k3s binary, unit or data (when setup installed it) or no AMP namespace, cluster role or image in the remaining k3s.
 
 Evidence in `docs/evidence/` is part of the repository and stays.
@@ -95,15 +97,15 @@ AMP's own images are referenced as `localhost/amp/<name>:<tag>` with `imagePullP
 | sandbox service, exporter | nobody (the CLI comes through a port-forward); with monitoring, Prometheus on the exporter's metrics port | nothing |
 | PII service and RAG agent metrics ports | with monitoring, Prometheus | |
 | RAG agent, with monitoring | | also Langfuse's web server |
-| Prometheus (`amp-monitoring`) | Grafana | AMP's metrics ports, Alertmanager, the API server (service discovery) |
-| Alertmanager | Prometheus, Grafana, alert test pods | HTTPS (443) outside the cluster and the private ranges (the Slack webhook), and pods labelled `amp.pmkdev.github.io/alert-receiver=true` |
+| Prometheus (`amp-monitoring`) | Grafana | AMP's metrics targets, each on its metrics port only (pods labelled `amp.pmkdev.github.io/metrics-port=<port>`: the PII service and RAG agent on 9090, the exporter on 9464), Alertmanager, the API server (service discovery) |
+| Alertmanager | Prometheus, Grafana, alert test pods | HTTPS (443) to any address outside the cluster and the private ranges: meant for the Slack webhook, but a NetworkPolicy cannot name a host, so any public HTTPS host ([limits](limits.md#monitoring-limits)); and pods labelled `amp.pmkdev.github.io/alert-receiver=true` on port 8080 (values `alertmanager.localReceivers.ports`) |
 | Grafana | nobody (a port-forward) | Prometheus, Alertmanager |
 | Prometheus operator | nobody | the API server |
 | Langfuse web | the RAG agent (and a port-forward) | its Postgres, Redis, ClickHouse, MinIO |
 | Langfuse worker | nobody | its Postgres, Redis, ClickHouse, MinIO |
 | its Postgres, Redis, ClickHouse, MinIO | Langfuse web and worker (MinIO also its bucket-init Job) | nothing |
 
-Every pod also reaches cluster DNS. The API server rule names its real address, because a NetworkPolicy sees the address behind the `kubernetes` Service; setup reads it from the cluster and passes it as a state value. [`deploy/check-network-policies.sh`](../deploy/check-network-policies.sh) proves the table with probe pods that wear each component's labels. It reads the key proxy's upstream from its deployed configuration: with Ollama, the key proxy must reach Ollama and no longer the mock, and no other pod may reach Ollama.
+Every pod also reaches cluster DNS. The API server rule names its real address, because a NetworkPolicy sees the address behind the `kubernetes` Service; setup reads it from the cluster and passes it as a state value. The table is checked twice. In T1, [`packages/amp-charts`](../packages/amp-charts/README.md) renders AMP's releases of the helmfile with the pinned helm, as setup applies them, and decides each connection of the table by Kubernetes's NetworkPolicy rules, with and without monitoring and with Ollama. In T2, [`deploy/check-network-policies.sh`](../deploy/check-network-policies.sh) proves it with probe pods that wear each component's labels. It reads the key proxy's upstream from its deployed configuration: with Ollama, the key proxy must reach Ollama and no longer the mock, and no other pod may reach Ollama.
 
 ## Monitoring
 
@@ -159,6 +161,12 @@ The images add about 1.6 GB to download (Grafana 0.5 GB, ClickHouse 0.3 GB, Lang
 ## The smoke test
 
 `amp run pii-round-trip` (`packages/amp-cli/src/amp_cli/scenarios.py`) runs in a pod with the forwarder's service account and a projected token for the audience `amp-pii-service`, so the PII service authenticates it with TokenReview exactly as it will a run's forwarder. It sends one message with invented PII (names, an e-mail address, a phone number, an IBAN), once as JSON and once streamed, through PII service and key proxy to the mock model. The mock's echo carries what the model received, base64-encoded, which re-identification cannot touch. The scenario passes when the model received pseudonyms of every planted type and no planted value, when both answers hold every planted value again, and when the pseudonyms are the same in both calls of the session. The evidence holds the checks and the model's view with the pseudonyms' random tags blanked out, so it changes only when the platform does.
+
+## A job-radar corpus
+
+`./setup --corpus job-radar=<path>` lets the RAG agent answer from real postings (spec user story 12). Make the snapshot with [job-radar](https://github.com/pmkDev/job-radar)'s CLI (`npm run snapshot` there writes `.job-radar/snapshot.json`), then pass its path. Setup runs `amp-corpus-import-job-radar` ([`packages/amp-corpus`](../packages/amp-corpus/README.md#a-job-radar-snapshot)) in the RAG agent's image with no network, the snapshot on stdin; the postings come out gzip-compressed into `local/corpus/job-radar.jsonl.gz`, which git ignores. That file goes into the ConfigMap `amp/amp-rag-corpus` (created or replaced with kubectl, never through Helm, so no posting is in a Helm value or release record), the RAG agent mounts it, and at start it ingests the postings into their own pgvector table (`rag_posting_vectors_job_radar`), so the two corpora never mix. The ConfigMap's SHA-256 is a pod annotation: a new import restarts the agent. Setup prints counts only, never a posting.
+
+Without `--corpus`, the invented corpus is used: the ConfigMap goes, the agent restarts on the corpus in its image, and `local/corpus/` stays until `./teardown`. A compressed import over 760,000 bytes does not fit a ConfigMap (1 MiB, base64-encoded); setup stops and asks for a smaller snapshot. The imported postings carry no PII labels and never take part in an eval; real-data results are not public evidence.
 
 ## The Ollama option
 

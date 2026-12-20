@@ -1,0 +1,12 @@
+[project]
+name = "amp-charts"
+version = "0.1.0"
+description = "T1 checks of the Helm charts: renders deploy/helmfile.yaml's AMP releases with the pinned helm and evaluates their NetworkPolicies."
+license = "Apache-2.0"
+requires-python = ">=3.13"
+# PyYAML reads helm's output and helmfile.yaml; it is already in uv.lock (spaCy's).
+dependencies = ["pyyaml>=6,<7"]
+
+[build-system]
+requires = ["uv_build>=0.11.0,<0.15"]
+build-backend = "uv_build"

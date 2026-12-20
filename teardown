@@ -139,9 +139,21 @@ else
   amp_already "not there"
 fi
 
+# --- 3a. Imported corpus ----------------------------------------------------------------
+# Real postings that ./setup --corpus job-radar=... imported into the ignored local/corpus/.
+amp_step "Imported corpus in local/corpus/ (real postings, never committed)"
+if [ -e "$AMP_ROOT/local/corpus" ]; then
+  rm -rf "$AMP_ROOT/local/corpus"
+  rmdir "$AMP_ROOT/local" 2>/dev/null || true
+  amp_did "removed"
+else
+  amp_already "not there"
+fi
+
 # --- 4. Nothing left --------------------------------------------------------------------
 amp_step "Nothing left"
 [ -e "$AMP_STATE_DIR" ] && left+=("$AMP_STATE_DIR")
+[ -e "$AMP_ROOT/local/corpus" ] && left+=("$AMP_ROOT/local/corpus")
 while IFS= read -r path; do
   [ -n "$path" ] && left+=("$path")
 done < <(amp_ollama_left)

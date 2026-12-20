@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from amp_common.limits import Limiter
 from amp_conformance import serve_asgi
 from amp_corpus import load_postings
 from amp_mock_model import Fixture
@@ -60,6 +61,7 @@ def serve_platform(detector: Detector, retriever: Retriever) -> ServePlatform:
         reply: Callable[[dict[str, Any]], list[dict[str, Any]]] | None = None,
         tracer: Tracer | None = None,
         upstream: str | None = None,
+        limiter: Limiter | None = None,
     ) -> Generator[Platform]:
         received = Recorder()
         pii_received = Recorder()
@@ -85,7 +87,7 @@ def serve_platform(detector: Detector, retriever: Retriever) -> ServePlatform:
                     model=MODEL,
                     metrics=RagMetrics(registry),
                 )
-                with serve_asgi(create_app(agent)) as url:
+                with serve_asgi(create_app(agent, limiter=limiter)) as url:
                     yield Platform(url, pii_url, received, pii_received, recorder, registry)
 
     return serve

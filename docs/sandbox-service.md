@@ -1,6 +1,6 @@
 # Sandbox service, SandboxBackend and the `amp` CLI
 
-Status: T1 with the fake backend. The microVM and container backends, MinIO and the port-forward come later. Spec: [Components](spec/amp.md#components), [seam 2](spec/amp.md#seams).
+Status: T1 with the fake backend. The microVM and container backends come later. Spec: [Components](spec/amp.md#components), [seam 2](spec/amp.md#seams).
 
 ## Packages
 
@@ -50,7 +50,7 @@ secret_source = "key-proxy"
 | `POST /kill` | Marks every running run `killed`, destroys every sandbox of the backend, and starts no new run until `POST /kill/release`: `POST /runs` is answered 503. Answers `{"killed_runs", "destroyed_sandboxes"}`. The killed state is the service's memory: a restart of its pod releases it (the key proxy's switch stays). |
 | `POST /kill/release` | Lets runs start again. Answers `{"released": true}`. |
 
-Run ids have agent-microbox's format (`YYYYMMDDTHHMMSSZ-<16 hex>`). Outputs are stored under `runs/<run id>/` (`patch.diff`, `events.jsonl`, `summary.json`) through the `ObjectStore` interface: in memory or on a filesystem now, MinIO later. Beside them, `run.json` holds AMP's run metadata, `{"amp_run_metadata": 1, "run_id", "scenario", "agent"}`: the event file and the summary stay exactly agent-microbox's, so the scenario never enters its event schema. In the cluster the store directory is a PersistentVolumeClaim the exporter mounts read-only. Object keys that could leave the store (`..`, absolute, empty segments) are refused. Runs are executed on worker threads (2 by default); stopping the service destroys every sandbox.
+Run ids have agent-microbox's format (`YYYYMMDDTHHMMSSZ-<16 hex>`). Outputs are stored under `runs/<run id>/` (`patch.diff`, `events.jsonl`, `summary.json`) through the `ObjectStore` interface: in memory, or on a filesystem, in the cluster a volume (not MinIO, which exists only with monitoring; spec revision of 2026-12-20). Beside them, `run.json` holds AMP's run metadata, `{"amp_run_metadata": 1, "run_id", "scenario", "agent"}`: the event file and the summary stay exactly agent-microbox's, so the scenario never enters its event schema. In the cluster the store directory is a PersistentVolumeClaim the exporter mounts read-only. Object keys that could leave the store (`..`, absolute, empty segments) are refused. Runs are executed on worker threads (2 by default); stopping the service destroys every sandbox.
 
 ## `amp`
 

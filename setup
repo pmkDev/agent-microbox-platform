@@ -5,8 +5,8 @@
 # so a second run changes nothing and a run after a failure repairs. Order (spec, Setup
 # and teardown): KVM, machine size, tools, mode, model upstream; then the pinned tools,
 # k3s, Ollama on the host (only with --upstream ollama), AMP's images, namespaces,
-# placeholder secrets, the monitoring secrets, one `helmfile apply`, the smoke test and
-# the alert test with their evidence, and the check that no real key is in the cluster.
+# placeholder secrets, the monitoring secrets, one `helmfile apply`, the smoke test (the
+# PII round trip and one run of each catalog scenario) and the alert test with their evidence, and the check that no real key is in the cluster.
 #
 # Full and lite mode deploy the same stack for now; the sandbox backend is still the fake
 # one. Nothing here needs or accepts a real API key.
@@ -19,11 +19,16 @@ AMP_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 . "$AMP_ROOT/deploy/ollama.sh"
 # shellcheck source=deploy/monitoring.sh
 . "$AMP_ROOT/deploy/monitoring.sh"
+# shellcheck source=deploy/scenarios.sh
+. "$AMP_ROOT/deploy/scenarios.sh"
+# shellcheck source=deploy/corpus.sh
+. "$AMP_ROOT/deploy/corpus.sh"
 
 usage() {
   cat <<'EOF'
 Usage: ./setup [--mode full|lite] [--upstream mock|ollama] [--non-interactive]
                [--allow-undersized] [--rerun-smoke] [--no-monitoring | --monitoring]
+               [--corpus job-radar=<snapshot.json>]
 
   --mode full|lite     Full mode needs KVM (microVMs); lite mode runs without it.
                        Default: the mode of the last run, else asked (full when KVM works).
@@ -38,6 +43,10 @@ Usage: ./setup [--mode full|lite] [--upstream mock|ollama] [--non-interactive]
                        deployment.
   --no-monitoring      Skip Langfuse, Prometheus, Grafana and Alertmanager (small machines).
   --monitoring         Deploy them again. Default: the choice of the last run, else deploy.
+  --corpus job-radar=<snapshot.json>
+                       Let the RAG agent answer from real postings: a snapshot made with
+                       job-radar's CLI, imported into the ignored folder local/corpus/ and
+                       the cluster, never committed. Without it: the invented corpus.
 
   AMP_SLACK_WEBHOOK_URL=<incoming webhook URL> routes alerts to Slack; without it (and
   without an answer to the prompt) alerts stay in Alertmanager.
@@ -49,6 +58,7 @@ allow_undersized=0
 rerun_smoke=0
 monitoring_request=""
 upstream=""
+corpus=""
 while [ $# -gt 0 ]; do
   case $1 in
     --mode) mode=${2:-}; shift 2 ;;
@@ -60,6 +70,8 @@ while [ $# -gt 0 ]; do
     --rerun-smoke) rerun_smoke=1; shift ;;
     --no-monitoring) monitoring_request=off; shift ;;
     --monitoring) monitoring_request=on; shift ;;
+    --corpus) corpus=${2:-}; shift 2 ;;
+    --corpus=*) corpus=${1#--corpus=}; shift ;;
     -h | --help) usage; exit 0 ;;
     *) usage >&2; exit 2 ;;
   esac
@@ -323,8 +335,8 @@ placeholder() {
   if amp_kubectl get secret --namespace amp "$1" >/dev/null 2>&1; then
     amp_already "Secret amp/$1 ($4)"
   else
-    amp_kubectl create secret generic "$1" --namespace amp --from-literal="$2=$3" >/dev/null
-    amp_kubectl label secret "$1" --namespace amp app.kubernetes.io/part-of=amp >/dev/null
+    # On stdin, never on a command line, where the process list would show it.
+    amp_secret_apply amp "$1" "$2" "$3"
     amp_did "Secret amp/$1 ($4) with the dummy $3"
   fi
 }
@@ -338,6 +350,11 @@ if [ "$monitoring" = on ]; then
   amp_step "Monitoring secrets (generated here, kept in the cluster only)"
   amp_monitoring_secrets
 fi
+
+# --- 9b. The RAG agent's corpus --------------------------------------------------------
+amp_step "The RAG agent's corpus: $([ -n "$corpus" ] && echo "a job-radar snapshot, imported locally" ||
+  echo "the invented one (ADR-0008)")"
+amp_corpus_configure "$corpus" "$image_tag"
 
 # --- 10. helmfile apply -----------------------------------------------------------------
 amp_step "Platform: one helmfile apply (deploy/helmfile.yaml)"
@@ -354,7 +371,7 @@ api_values="$AMP_STATE_DIR/helmfile-values.yaml"
     --output go-template='    - {address: "{{.spec.clusterIP}}", port: {{(index .spec.ports 0).port}}}{{"\n"}}'
 } >"$api_values"
 helmfile_args=(--file "$AMP_HELMFILE" --state-values-set "images.tag=$image_tag" --state-values-file "$api_values"
-  --state-values-file "$AMP_UPSTREAM_VALUES"
+  --state-values-file "$AMP_UPSTREAM_VALUES" --state-values-file "$AMP_CORPUS_VALUES"
   --state-values-set "monitoring.enabled=$([ "$monitoring" = on ] && echo true || echo false)")
 [ "$monitoring" = on ] && amp_monitoring_crds_marker
 # A release whose last upgrade failed has no diff, but is not deployed: sync it.
@@ -375,6 +392,7 @@ elif [ "$diff_status" = 0 ] || [ "$diff_status" = 2 ]; then
 else
   amp_die "helmfile diff failed" "Look: $AMP_STATE_DIR/helmfile-diff.log"
 fi
+amp_corpus_cleanup "$corpus"
 amp_info "Now running in namespace amp: mock model, key proxy, PII service with Redis," \
   "RAG agent with Postgres and pgvector, sandbox service (fake backend), exporter."
 amp_look "KUBECONFIG=$AMP_KUBECONFIG k3s kubectl get pods --namespace amp" \
@@ -435,6 +453,13 @@ fi
 if [ "$AMP_UPSTREAM" = mock ]; then
   amp_look "KUBECONFIG=$AMP_KUBECONFIG $AMP_TOOLS_DIR/bin/helm test amp-smoke --namespace amp-runs --logs"
 fi
+
+# --- 11, continued. The scenario catalog through the sandbox service -------------------
+# Every setup run, not only when something changed: each adds one stored run per scenario,
+# which is how seeded smoke-test runs fill the drift baselines (ADR-0007).
+amp_step "Smoke test: one run of each catalog scenario through the sandbox service (fake backend)"
+amp_scenario_runs "$mode" "$image_tag"
+amp_look "KUBECONFIG=$AMP_KUBECONFIG k3s kubectl port-forward --namespace amp svc/amp-sandbox-service 8080 &  then  amp runs"
 
 # --- 11a. Alert test --------------------------------------------------------------------
 if [ "$monitoring" = on ]; then
