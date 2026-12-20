@@ -64,6 +64,7 @@ flowchart LR
 | The model sees pseudonyms, the caller gets clear text back | [smoke-pii-round-trip.json](docs/evidence/setup/smoke-pii-round-trip.json); a question with invented personal data and its trace in Langfuse in `t2-setup`'s artefact `platform-evidence` |
 | PII detection and the RAG agent hold their baselines on every pull request | [pii-eval.txt](docs/evidence/evals/pii-eval.txt), [rag-eval.txt](docs/evidence/evals/rag-eval.txt), the required check `ci` |
 | A run that suddenly tries a new host raises a drift alert | `t2-setup`'s provoked drift; Alertmanager's shot and the alert's labels in its artefact `platform-evidence` |
+| Every AMP image published to GHCR is scanned, signed keyless by this repository's workflow on `main` and carries an SBOM and provenance; pull requests and forks publish nothing | [`images`](.github/workflows/images.yml): Grype gates the push, and its `verify` job checks each signature against that exact workflow identity ([published images](docs/setup.md#published-images)) |
 | Real Claude Code works in a microVM through the whole model path with a short-lived federated token | [CI evidence](docs/ci-evidence.md): runs once the owner has set up its federation; its mock path ran end to end ([mock-run.json](docs/evidence/ci-evidence/mock-run.json)) |
 
 All evidence, block by block, with what renders it and what only the owner can record: [docs/evidence/README.md](docs/evidence/README.md).
@@ -126,6 +127,20 @@ cd agent-microbox-platform
 ```
 
 Every step, the charts and the network: [docs/setup.md](docs/setup.md). Everything goes again with `./teardown`.
+
+### Verify AMP's images
+
+`./setup` builds AMP's images from your checkout and pulls none of them. The same images, built from `main`, are published to GHCR as `ghcr.io/pmkdev/amp-<name>` (key-proxy, forwarder, mock-model, pii-service, sandbox-service, exporter, rag-agent, cli, microvm-runner, sandbox-image), signed keyless with cosign by [`images.yml`](.github/workflows/images.yml) on `main`, with SPDX SBOM and SLSA provenance attestations. Verify one by digest:
+
+```sh
+cosign verify ghcr.io/pmkdev/amp-key-proxy@sha256:<digest> \
+  --certificate-identity https://github.com/pmkDev/agent-microbox-platform/.github/workflows/images.yml@refs/heads/main \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+gh attestation verify oci://ghcr.io/pmkdev/amp-key-proxy@sha256:<digest> --repo pmkDev/agent-microbox-platform \
+  --signer-workflow pmkDev/agent-microbox-platform/.github/workflows/images.yml --source-ref refs/heads/main
+```
+
+The digests of each publish are in the `images` run's summary and its artefact `image-digests`; the tag `sha-<commit>` names one commit's image. More in [docs/setup.md](docs/setup.md#published-images).
 
 ## Try it
 
