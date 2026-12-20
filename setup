@@ -5,8 +5,8 @@
 # so a second run changes nothing and a run after a failure repairs. Order (spec, Setup
 # and teardown): KVM, machine size, tools, mode, model upstream; then the pinned tools,
 # k3s, Ollama on the host (only with --upstream ollama), AMP's images, namespaces,
-# placeholder secrets, the monitoring secrets, one `helmfile apply`, the smoke test and
-# the alert test with their evidence, and the check that no real key is in the cluster.
+# placeholder secrets, the monitoring secrets, one `helmfile apply`, the smoke test (the
+# PII round trip and one run of each catalog scenario) and the alert test with their evidence, and the check that no real key is in the cluster.
 #
 # Full and lite mode deploy the same stack for now; the sandbox backend is still the fake
 # one. Nothing here needs or accepts a real API key.
@@ -19,6 +19,8 @@ AMP_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 . "$AMP_ROOT/deploy/ollama.sh"
 # shellcheck source=deploy/monitoring.sh
 . "$AMP_ROOT/deploy/monitoring.sh"
+# shellcheck source=deploy/scenarios.sh
+. "$AMP_ROOT/deploy/scenarios.sh"
 
 usage() {
   cat <<'EOF'
@@ -435,6 +437,13 @@ fi
 if [ "$AMP_UPSTREAM" = mock ]; then
   amp_look "KUBECONFIG=$AMP_KUBECONFIG $AMP_TOOLS_DIR/bin/helm test amp-smoke --namespace amp-runs --logs"
 fi
+
+# --- 11, continued. The scenario catalog through the sandbox service -------------------
+# Every setup run, not only when something changed: each adds one stored run per scenario,
+# which is how seeded smoke-test runs fill the drift baselines (ADR-0007).
+amp_step "Smoke test: one run of each catalog scenario through the sandbox service (fake backend)"
+amp_scenario_runs "$mode" "$image_tag"
+amp_look "KUBECONFIG=$AMP_KUBECONFIG k3s kubectl port-forward --namespace amp svc/amp-sandbox-service 8080 &  then  amp runs"
 
 # --- 11a. Alert test --------------------------------------------------------------------
 if [ "$monitoring" = on ]; then
