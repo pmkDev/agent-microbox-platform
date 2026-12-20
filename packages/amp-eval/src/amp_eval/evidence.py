@@ -3,14 +3,16 @@ docs/ci-evidence.md): scenario (d) in full mode, with Claude through the key pro
 
 ``python -m amp_eval.evidence <command>``:
 
-- ``budget [--ceiling-usd C] [--reserve-usd R] --state FILE -- TRIP...`` reads the key
-  proxy's log lines on stdin (``kubectl logs --follow``) and prices every answered
-  Messages call from its model and token counts (cache writes and reads included). When
-  what the run has spent plus ``R``, the worst case of the calls that may still be in
-  flight, reaches ``C``, or at once when a call names a model without a price, it runs
-  ``TRIP`` (``amp kill``: the key proxy refuses every call, the run is ended) once. It
-  keeps counting afterwards, writes its state to ``FILE`` after every line, and exits 0
-  when stdin ends, or 1 if ``TRIP`` failed.
+- ``budget [--ceiling-usd C] [--reserve-usd R] [--log FILE --until STOP] --state FILE --
+  TRIP...`` reads the key proxy's log lines, from stdin or by following ``--log`` until
+  the file ``--until`` exists, and prices every answered Messages call from its model and
+  token counts (cache writes and reads included). When what the run has spent plus ``R``,
+  the worst case of the calls that may still be in flight, reaches ``C``, at once when a
+  call names a model without a price, and when the log follower reports that its stream
+  ended (``{"event": "log_follow_ended"}``: later calls would go unseen), it runs ``TRIP``
+  (``amp kill``: the key proxy refuses every call, the run is ended) once. It keeps
+  counting afterwards, writes its state to ``FILE`` after every line, and exits 0 when its
+  input ends, or 1 if ``TRIP`` failed.
 - ``leak-check DIR [--secret-file F]...`` exits 1 when a file under ``DIR`` holds
   something shaped like an Anthropic key or the value of a secret file (a dummy value
   excepted), and names the file and the kind, never the value; 2 if ``DIR`` is missing.
@@ -33,9 +35,10 @@ import os
 import re
 import subprocess
 import sys
+import time
 import uuid
 from collections import Counter
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -141,6 +144,9 @@ class Budget:
         self._by_model: dict[str, dict[str, float]] = {}
 
     def add(self, line: str | Mapping[str, Any]) -> None:
+        if isinstance(line, str) and _is_follow_end(line):
+            self.stop_reason = self.stop_reason or "the key proxy's log ended"
+            return
         call = answered_call(line)
         if call is None:
             return
@@ -185,6 +191,43 @@ class Budget:
             "stopped": self.stop_reason,
             "trip_exit_code": self.trip_exit_code,
         }
+
+
+#: What the workflow's log follower appends when ``kubectl logs --follow`` ended early.
+FOLLOW_ENDED = "log_follow_ended"
+
+
+def _is_follow_end(line: str) -> bool:
+    try:
+        record = _as_object(json.loads(line))
+    except ValueError:
+        return False
+    return record is not None and record.get("event") == FOLLOW_ENDED
+
+
+def follow(log: Path, until: Path, *, poll_s: float = 0.5) -> Iterator[str]:
+    """The lines of ``log`` as they are appended, until ``until`` exists and the file is
+    read to its end. A missing ``log`` counts as empty."""
+    position = 0
+    pending = ""
+    while True:
+        stopping = until.exists()
+        try:
+            with log.open(encoding="utf-8", errors="replace") as file:
+                file.seek(position)
+                chunk = file.read()
+                position = file.tell()
+        except FileNotFoundError:
+            chunk = ""
+        pending += chunk
+        *complete, pending = pending.split("\n")
+        yield from complete
+        if stopping:
+            if pending:
+                yield pending
+            return
+        if not chunk:
+            time.sleep(poll_s)
 
 
 def _write_json(path: Path, value: object) -> None:
@@ -552,6 +595,8 @@ def _parser() -> argparse.ArgumentParser:
     budget.add_argument("--ceiling-usd", type=float, default=DEFAULT_CEILING_USD)
     budget.add_argument("--reserve-usd", type=float, default=DEFAULT_RESERVE_USD)
     budget.add_argument("--state", type=Path, required=True)
+    budget.add_argument("--log", type=Path, help="follow this file instead of stdin")
+    budget.add_argument("--until", type=Path, help="with --log: stop once this file exists")
     budget.add_argument("trip", nargs=argparse.REMAINDER, help="-- the command that stops it")
     leaks = commands.add_parser("leak-check", help="refuse artefacts that hold a key")
     leaks.add_argument("directory", type=Path)
@@ -580,7 +625,11 @@ def main(argv: Sequence[str], *, stdin: TextIO = sys.stdin) -> int:
             print("amp-evidence budget: no command to stop the run with", file=sys.stderr)
             return 2
         budget = Budget(ceiling_usd=args.ceiling_usd, reserve_usd=args.reserve_usd)
-        return watch(budget, stdin, state=args.state, trip=trip)
+        if (args.log is None) != (args.until is None):
+            print("amp-evidence budget: --log and --until go together", file=sys.stderr)
+            return 2
+        lines = stdin if args.log is None else follow(args.log, args.until)
+        return watch(budget, lines, state=args.state, trip=trip)
     if args.command == "leak-check":
         directory = cast(Path, args.directory)
         if not directory.is_dir():

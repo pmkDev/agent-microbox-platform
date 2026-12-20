@@ -413,3 +413,26 @@ def test_a_refused_batch_is_reported_not_raised() -> None:
     }
 
     assert send_to_langfuse([{"type": "trace-create"}], env=env, http=client) == "failed (401)"
+
+
+def test_the_watchdog_follows_a_log_file_until_told_to_stop(tmp_path: Path) -> None:
+    log, until, state = tmp_path / "key-proxy.log", tmp_path / "stop", tmp_path / "budget.json"
+    log.write_text(_line(HAIKU) + "\n" + _line(HAIKU) + "\n")
+    until.touch()
+
+    code = main(
+        ["budget", "--log", str(log), "--until", str(until), "--state", str(state), "--", "true"]
+    )
+
+    assert code == 0
+    assert json.loads(state.read_text())["calls"] == 2
+
+
+def test_the_end_of_the_key_proxy_s_log_stops_the_run(tmp_path: Path) -> None:
+    # The log follower writes this line when its stream ends before the run did: a call
+    # after it would go unseen, so the run stops (fail closed).
+    budget = Budget(ceiling_usd=1.0, reserve_usd=0.0)
+
+    budget.add(json.dumps({"event": "log_follow_ended"}))
+
+    assert budget.stop_reason == "the key proxy's log ended"
