@@ -27,11 +27,13 @@
 #       sandbox's egress, and `CONNECT` into the sandbox's network), which Docker publishes
 #       on every address of this machine. workerd reaches it from this machine itself, which
 #       is not forwarded traffic; a LAN neighbour, a pod or another Docker network is.
-#   and, with IPv6 on this machine (ip6tables, INPUT):
-#     - new TCP that does not come over loopback is dropped on the port range Docker
-#       publishes random ports from (the kernel's ip_local_port_range): Docker publishes the
-#       control port on [::] too, through docker-proxy, which relays IPv6 clients to the
-#       sidecar over IPv4 from this machine, past the rule above. workerd uses IPv4.
+#   AMP-LITE-PORTS   (from INPUT, IPv4; one rule in ip6tables' INPUT for IPv6)
+#     - new TCP to the port range Docker publishes random ports from (the kernel's
+#       ip_local_port_range) is dropped unless it comes over loopback, or from the bridge
+#       (whose own rules above apply). Docker's userland proxy (docker-proxy) listens on
+#       every published port and relays what reaches it as this machine, past the rule
+#       above: every IPv6 client of the control port, and on some Docker versions clients
+#       on other Docker networks. workerd reaches the control port over IPv4 loopback.
 #
 # The bridge is derived from Docker, never assumed; IPv6 must be off on it (it is unless
 # the daemon was configured otherwise) and the sidecar runs with --disable-ipv6. Every
@@ -43,6 +45,7 @@
 AMP_LITE_FW_TAG="amp-lite"
 AMP_LITE_FW_INPUT="AMP-LITE-INPUT"
 AMP_LITE_FW_FORWARD="AMP-LITE-FORWARD"
+AMP_LITE_FW_PORTS="AMP-LITE-PORTS"
 AMP_LITE_FW_BLOCKED=(10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 169.254.0.0/16 100.64.0.0/10)
 # The egress sidecar's control port inside its container, as the workerd of the pinned
 # wrangler (workers/sandbox/package-lock.json) starts it. The egress test fails if it moves.
@@ -82,6 +85,10 @@ amp_lite_fw_rules() {
     "$AMP_LITE_FW_INPUT -m conntrack --ctstate RELATED,ESTABLISHED $tag -j RETURN" \
     "$AMP_LITE_FW_INPUT -d $AMP_LITE_FW_GATEWAY/32 -p tcp -m socket $tag -j RETURN" \
     "$AMP_LITE_FW_INPUT $tag -j DROP" \
+    "INPUT -p tcp -m tcp --dport $(amp_lite_fw_port_range) -m conntrack --ctstate NEW $tag -j $AMP_LITE_FW_PORTS" \
+    "$AMP_LITE_FW_PORTS -i lo $tag -j RETURN" \
+    "$AMP_LITE_FW_PORTS -i $AMP_LITE_FW_IF $tag -j RETURN" \
+    "$AMP_LITE_FW_PORTS $tag -j DROP" \
     "$AMP_LITE_FW_FORWARD -m conntrack --ctstate RELATED,ESTABLISHED $tag -j RETURN"
   for range in "${AMP_LITE_FW_BLOCKED[@]}"; do
     printf '%s\n' "$AMP_LITE_FW_FORWARD -d $range $tag -j DROP"
@@ -97,22 +104,28 @@ amp_lite_fw_ip6tables() { amp_sudo ip6tables -w 10 "$@"; }
 # True when this machine has IPv6 (and so docker-proxy listens on [::] for published ports).
 amp_lite_fw_ipv6() { [ -e /proc/net/if_inet6 ]; }
 
-# The IPv6 rules, one per line as `<chain> <rule>`: Docker's random published ports, which
-# come from the kernel's local port range, only over loopback.
-amp_lite_fw6_rules() {
-  local tag="-m comment --comment $AMP_LITE_FW_TAG" low high
+# The kernel's local port range as `low:high`: where Docker picks published ports from.
+amp_lite_fw_port_range() {
+  local low high
   read -r low high </proc/sys/net/ipv4/ip_local_port_range
-  printf '%s\n' "INPUT ! -i lo -p tcp -m tcp --dport $low:$high -m conntrack --ctstate NEW $tag -j DROP"
+  printf '%s:%s\n' "$low" "$high"
 }
 
-# True when every rule is in place and the two chains hold nothing else.
+# The IPv6 rules, one per line as `<chain> <rule>`: Docker's random published ports only
+# over loopback (the bridge has no IPv6).
+amp_lite_fw6_rules() {
+  local tag="-m comment --comment $AMP_LITE_FW_TAG"
+  printf '%s\n' "INPUT ! -i lo -p tcp -m tcp --dport $(amp_lite_fw_port_range) -m conntrack --ctstate NEW $tag -j DROP"
+}
+
+# True when every rule is in place and AMP's own chains hold nothing else.
 amp_lite_fw_present() {
-  local chain rule expected_input=0 expected_forward=0
+  local chain rule own
+  declare -A expected=(["$AMP_LITE_FW_INPUT"]=0 ["$AMP_LITE_FW_FORWARD"]=0 ["$AMP_LITE_FW_PORTS"]=0)
   while read -r chain rule; do
     # shellcheck disable=SC2086 # a rule is words
     amp_lite_fw_iptables -C "$chain" $rule 2>/dev/null || return 1
-    [ "$chain" = "$AMP_LITE_FW_INPUT" ] && expected_input=$((expected_input + 1))
-    [ "$chain" = "$AMP_LITE_FW_FORWARD" ] && expected_forward=$((expected_forward + 1))
+    [ -n "${expected[$chain]+set}" ] && expected[$chain]=$((expected[$chain] + 1))
   done < <(amp_lite_fw_rules)
   if amp_lite_fw_ipv6; then
     while read -r chain rule; do
@@ -121,8 +134,9 @@ amp_lite_fw_present() {
     done < <(amp_lite_fw6_rules)
   fi
   # `-S <chain>` prints the chain's -N line, then one line per rule.
-  [ "$(amp_lite_fw_iptables -S "$AMP_LITE_FW_INPUT" 2>/dev/null | wc -l)" = $((expected_input + 1)) ] &&
-    [ "$(amp_lite_fw_iptables -S "$AMP_LITE_FW_FORWARD" 2>/dev/null | wc -l)" = $((expected_forward + 1)) ]
+  for own in "${!expected[@]}"; do
+    [ "$(amp_lite_fw_iptables -S "$own" 2>/dev/null | wc -l)" = $((expected[$own] + 1)) ] || return 1
+  done
 }
 
 # Delete the jumps and the chains; report whether there was anything to delete.
@@ -134,7 +148,7 @@ amp_lite_fw_delete() {
       amp_lite_fw_iptables ${jump/#-A/-D} && removed=0
     done < <(amp_lite_fw_iptables -S "$chain" 2>/dev/null | grep -F -- "--comment $AMP_LITE_FW_TAG" || true)
   done
-  for chain in "$AMP_LITE_FW_INPUT" "$AMP_LITE_FW_FORWARD"; do
+  for chain in "$AMP_LITE_FW_INPUT" "$AMP_LITE_FW_FORWARD" "$AMP_LITE_FW_PORTS"; do
     if amp_lite_fw_iptables -S "$chain" >/dev/null 2>&1; then
       amp_lite_fw_iptables -F "$chain"
       amp_lite_fw_iptables -X "$chain"
@@ -166,6 +180,7 @@ amp_lite_fw_install() {
   amp_lite_fw_delete || true
   amp_lite_fw_iptables -N "$AMP_LITE_FW_INPUT"
   amp_lite_fw_iptables -N "$AMP_LITE_FW_FORWARD"
+  amp_lite_fw_iptables -N "$AMP_LITE_FW_PORTS"
   # The jumps go first in their chains; the chains' own rules in order.
   while read -r chain rule; do
     where=(-A "$chain")

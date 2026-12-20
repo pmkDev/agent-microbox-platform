@@ -201,11 +201,23 @@ class HostServices:
     dns_port: int
 
 
+#: Fixed ports for this machine's own test services, below the kernel's local port range:
+#: lite mode's firewall closes that range (where Docker publishes) to everything but
+#: loopback and the bridge, so an ephemeral port would block the positive controls too.
+HOST_HTTP_PORT, HOST_ECHO_PORT, HOST_DNS_PORT, CONTROL_PORT, CONTROL_PORT_V6 = (
+    18791,
+    18792,
+    18793,
+    18798,
+    18799,
+)
+
+
 @pytest.fixture(scope="module")
 def host_services() -> Generator[HostServices]:
-    http = ThreadingHTTPServer(("0.0.0.0", 0), _UpstreamHandler)  # noqa: S104 - reached from containers
-    echo = socketserver.ThreadingTCPServer(("0.0.0.0", 0), _Echo)  # noqa: S104
-    dns = socketserver.ThreadingUDPServer(("0.0.0.0", 0), _DnsStub)  # noqa: S104
+    http = ThreadingHTTPServer(("0.0.0.0", HOST_HTTP_PORT), _UpstreamHandler)  # noqa: S104 - reached from containers
+    echo = socketserver.ThreadingTCPServer(("0.0.0.0", HOST_ECHO_PORT), _Echo)  # noqa: S104
+    dns = socketserver.ThreadingUDPServer(("0.0.0.0", HOST_DNS_PORT), _DnsStub)  # noqa: S104
     for server in (http, echo, dns):
         threading.Thread(target=server.serve_forever, daemon=True).start()
     yield HostServices(
@@ -574,7 +586,7 @@ def test_the_sidecars_control_port_answers_this_machine_and_no_one_else(
 
     # A plain container on Docker's bridge with a published port: the positive control.
     control = docker(
-        "run", "--detach", "--rm", "--publish", "0:8000", sandbox_image,
+        "run", "--detach", "--rm", "--publish", f"{CONTROL_PORT}:8000", sandbox_image,
         "python3", "-m", "http.server", "8000",
     ).strip()  # fmt: skip
     try:
@@ -583,7 +595,7 @@ def test_the_sidecars_control_port_answers_this_machine_and_no_one_else(
         targets |= {f"sidecar-{port}": f"http://GATEWAY:{port}/ca" for _, _, _, port in published}
         deadline = time.monotonic() + 30
         while (reached := _reach_from_another_network(sandbox_image, targets))["control"] != "200":
-            assert time.monotonic() < deadline, reached
+            assert time.monotonic() < deadline, (reached, _firewall())
             time.sleep(1)
     finally:
         docker("rm", "--force", control, check=False)
@@ -596,7 +608,10 @@ def test_the_sidecars_control_port_answers_this_machine_and_no_one_else(
     # Another network (a LAN neighbour, a pod) does not: no CA, no PUT /egress, no CONNECT
     # into the sandbox's network.
     sidecar_answers = {name: answer for name, answer in reached.items() if name != "control"}
-    assert all(answer.startswith("error: ") for answer in sidecar_answers.values()), reached
+    assert all(answer.startswith("error: ") for answer in sidecar_answers.values()), (
+        reached,
+        _firewall(),
+    )
     if "[::]" in addresses:
         _the_control_port_is_closed_over_ipv6(sandbox_image, published)
 
@@ -611,10 +626,10 @@ def _the_control_port_is_closed_over_ipv6(
     """Over IPv6, docker-proxy relays to the sidecar from this machine: the IPv4 rule cannot
     see it, the IPv6 rule must (Docker's random ports, except over loopback)."""
     # The positive control: a service on this machine on a fixed port below Docker's range.
-    server = _IPv6Server(("::", 18799), _UpstreamHandler)
+    server = _IPv6Server(("::", CONTROL_PORT_V6), _UpstreamHandler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
-        targets = {"control": "http://GATEWAY:18799/"}
+        targets = {"control": f"http://GATEWAY:{CONTROL_PORT_V6}/"}
         targets |= {
             f"sidecar-{port}": f"http://GATEWAY:{port}/ca"
             for _, _, address, port in published
@@ -624,9 +639,31 @@ def _the_control_port_is_closed_over_ipv6(
     finally:
         server.shutdown()
         server.server_close()
-    assert reached["control"] == "200", reached
+    assert reached["control"] == "200", (reached, _firewall())
     sidecar_answers = {name: answer for name, answer in reached.items() if name != "control"}
-    assert all(answer.startswith("error: ") for answer in sidecar_answers.values()), reached
+    assert all(answer.startswith("error: ") for answer in sidecar_answers.values()), (
+        reached,
+        _firewall(),
+    )
+
+
+def _firewall() -> str:
+    """For a failure's message: the rules that decide, as far as this user may read them."""
+    out: list[str] = []
+    for command in (
+        ["iptables", "-S"],
+        ["iptables", "-t", "nat", "-S"],
+        ["ip6tables", "-S", "INPUT"],
+    ):
+        done = subprocess.run(  # noqa: S603 - fixed diagnostic commands
+            ["sudo", "-n", *command],  # noqa: S607
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        out.append(f"$ {' '.join(command)}\n{done.stdout}{done.stderr}")
+    out.append(docker("version", "--format", "{{.Server.Version}}", check=False))
+    return "\n".join(out)
 
 
 def _added(patch: bytes, path: str) -> list[str]:

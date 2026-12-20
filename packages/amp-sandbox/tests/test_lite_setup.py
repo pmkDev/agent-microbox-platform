@@ -161,7 +161,26 @@ def test_the_firewall_closes_the_sidecars_control_port_to_forwarded_traffic(
         " amp_lite_fw_rules",
     )
     assert done.returncode == 0, done.stderr
+    rules = done.stdout.splitlines()
+    tag = "-m comment --comment amp-lite"
     assert (
         "DOCKER-USER -o docker0 -p tcp -m tcp --dport 39001 -m conntrack --ctstate NEW"
-        " -m comment --comment amp-lite -j DROP"
-    ) in done.stdout.splitlines()
+        f" {tag} -j DROP"
+    ) in rules
+    # What docker-proxy relays as this machine: Docker's published ports, which come from
+    # the kernel's local port range, only over loopback and from the bridge.
+    low, high = Path("/proc/sys/net/ipv4/ip_local_port_range").read_text().split()
+    assert (
+        f"INPUT -p tcp -m tcp --dport {low}:{high} -m conntrack --ctstate NEW {tag}"
+        " -j AMP-LITE-PORTS"
+    ) in rules
+    ports = [rule for rule in rules if rule.startswith("AMP-LITE-PORTS ")]
+    assert ports == [
+        f"AMP-LITE-PORTS -i lo {tag} -j RETURN",
+        f"AMP-LITE-PORTS -i docker0 {tag} -j RETURN",
+        f"AMP-LITE-PORTS {tag} -j DROP",
+    ]
+    six = bash(tmp_path, "amp_lite_fw6_rules")
+    assert six.stdout.splitlines() == [
+        f"INPUT ! -i lo -p tcp -m tcp --dport {low}:{high} -m conntrack --ctstate NEW {tag} -j DROP"
+    ]
