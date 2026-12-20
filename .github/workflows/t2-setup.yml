@@ -44,6 +44,11 @@ jobs:
           sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
           df -h /
 
+      # ./setup builds the key proxy and the forwarder in their Dockerfiles' Rust image,
+      # which must be the toolchain rust-toolchain.toml pins.
+      - name: Rust toolchain pin
+        run: .github/check-rust-toolchain.sh
+
       # Lite mode: the hosted runner's /dev/kvm is not open to the runner user, and full
       # mode deploys the same stack until the microVM backend lands. The runner is smaller
       # than AMP's proposed minimum, which this stack does not need yet.

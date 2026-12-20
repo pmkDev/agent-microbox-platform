@@ -100,10 +100,12 @@ jobs:
           uv sync --locked --all-packages
           uv run --locked amp-pii-models install
 
-      # Rust is preinstalled on ubuntu-latest.
+      # With the toolchain rust-toolchain.toml pins.
       - name: Build the key proxy
         if: steps.config.outputs.configured == 'true'
-        run: cargo build --locked --release --package key-proxy
+        run: |
+          rustup toolchain install --no-self-update
+          cargo build --locked --release --package key-proxy
 
       # One step for the whole chain, so that the refresher's ::add-mask:: commands are
       # read by the runner while every token is in use. The token itself is never printed:
