@@ -439,7 +439,12 @@ def test_a_runs_pii_counts_are_stored_in_its_metadata_and_become_its_detection_r
     backend = PiiCountingBackend(PiiCounts(model_requests=2, detections=10))
     store = FilesystemObjectStore(store_dir)
     body = {**run_body(workspace), "scenario": "pii-round-trip"}
-    with TestClient(create_app(agents_file=agents_file, backend=backend, store=store)) as client:
+    # Fixed ids: the exporter orders runs by id, and two made in one second sort at random.
+    ids = iter(f"20261220T100000Z-{n:016x}" for n in range(1, 3))
+    app = create_app(
+        agents_file=agents_file, backend=backend, store=store, run_id=lambda: next(ids)
+    )
+    with TestClient(app) as client:
         first = wait_for(client, client.post("/runs", json=body).json()["run_id"])
         backend.pii = None
         second = wait_for(client, client.post("/runs", json=body).json()["run_id"])
