@@ -1,7 +1,8 @@
 # T2: ./setup and ./teardown on a GitHub-hosted runner (spec, Test layers): install k3s,
 # build AMP's images and import them into k3s (no registry, nothing pushed), apply the
 # platform with monitoring, run the smoke test and the alert test, prove that an alert
-# reaches a webhook (a local stub in Slack's place), that Langfuse gets the RAG agent's
+# reaches a webhook (a local stub in Slack's place), that a provoked behavioral drift
+# (a scenario that suddenly tries a new host) does too, that Langfuse gets the RAG agent's
 # traces and Prometheus the services' metrics, that a further ./setup changes nothing,
 # that the NetworkPolicies hold, that no real key is in the cluster, and that ./teardown
 # leaves nothing behind. No real model: the key proxy holds the dummy credential and the
@@ -76,6 +77,12 @@ jobs:
             sleep 2
           done
           k3s kubectl logs --namespace amp-monitoring amp-alert-webhook-stub | grep -F "$test_id"
+
+      # Behavioral drift (ADR-0007): a baseline of runs of one catalog scenario through the sandbox
+      # service (fake backend), then a run that tries a host none of them tried; the drift
+      # alert for that run must arrive at the same stub.
+      - name: A provoked drift reaches the webhook
+        run: KUBECONFIG="$AMP_STATE_DIR/kubeconfig" .github/t2/check-drift.sh
 
       # upload-artifact refuses paths with '..', so setup's logs are copied next to the others.
       - name: Collect setup logs

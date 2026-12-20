@@ -244,7 +244,7 @@ class FakeBackend:
             status = RunStatus.AGENT_FAILED
             error = f"the agent exited with code {result.exit_code}"
         else:
-            status, error = RunStatus.SUCCESS, None
+            status, error = RunStatus.SUCCEEDED, None
             # Like microbox: a patch is collected only after the agent exited 0.
             patch = self._diff(box)
         summary = RunSummary(

@@ -21,7 +21,9 @@ spec:
             - --listen=0.0.0.0
             - --port={{ .Values.port }}
             - --refresh-seconds={{ .Values.refreshSeconds }}
-            - --runs-dir=/var/lib/amp-exporter/runs
+            - --runs-dir=/var/lib/amp-exporter/store
+            - --layout=sandbox-service
+            - --baseline-runs={{ .Values.baselineRuns }}
           ports:
             - {name: metrics, containerPort: {{ .Values.port }}}
           readinessProbe:
@@ -30,11 +32,13 @@ spec:
           securityContext: {{- include "amp-exporter.containerSecurityContext" . | nindent 12 }}
           resources: {{- toYaml .Values.resources | nindent 12 }}
           volumeMounts:
-            # The run store. Empty until the sandbox service's MinIO bucket replaces it.
-            - {name: runs, mountPath: /var/lib/amp-exporter/runs, readOnly: true}
+            # The sandbox service's run store, read-only.
+            - {name: runs, mountPath: /var/lib/amp-exporter/store, readOnly: true}
             - {name: tmp, mountPath: /tmp}
       volumes:
         - name: runs
-          emptyDir: {sizeLimit: 16Mi}
+          persistentVolumeClaim:
+            claimName: {{ .Values.runStore.claimName }}
+            readOnly: true
         - name: tmp
           emptyDir: {sizeLimit: 16Mi}

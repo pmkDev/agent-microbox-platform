@@ -81,7 +81,7 @@ def test_amp_run_waits_for_the_run_and_exits_with_its_exit_code(
 
     assert code == 0
     run = json.loads(out)
-    assert run["status"] == "success"
+    assert run["status"] == "succeeded"
     assert run["outputs"]["patch"].endswith("/patch.diff")
 
 
@@ -113,7 +113,45 @@ def test_amp_runs_lists_runs_with_their_status(amp: Amp, workspace: list[str]) -
 
     assert code == 0
     run_id = json.loads(first)["run_id"]
-    assert any(line.split()[:2] == [run_id, "success"] for line in out.splitlines())
+    assert any(line.split()[:2] == [run_id, "succeeded"] for line in out.splitlines())
+
+
+def test_amp_run_scenario_names_the_runs_scenario_and_amp_runs_shows_it(
+    amp: Amp, workspace: list[str]
+) -> None:
+    code, out, _ = amp(
+        "run", "--scenario", "forbidden-host", "--agent", "claude-code", *workspace,
+        "--task", "true",
+    )  # fmt: skip
+
+    assert code == 0
+    run = json.loads(out)
+    assert run["scenario"] == "forbidden-host"
+    _, listing, _ = amp("runs")
+    assert [run["run_id"], "succeeded", "forbidden-host"] in [
+        line.split()[:3] for line in listing.splitlines()
+    ]
+
+
+def test_amp_runs_shows_a_dash_for_a_run_without_a_scenario(amp: Amp, workspace: list[str]) -> None:
+    _, out, _ = amp("run", "--agent", "claude-code", *workspace, "--task", "true")
+
+    _, listing, _ = amp("runs")
+
+    assert [json.loads(out)["run_id"], "succeeded", "-"] in [
+        line.split()[:3] for line in listing.splitlines()
+    ]
+
+
+def test_amp_run_with_a_scenario_outside_the_catalog_shows_the_services_reason(
+    amp: Amp, workspace: list[str]
+) -> None:
+    code, _, err = amp(
+        "run", "--scenario", "nightly", "--agent", "claude-code", *workspace, "--task", "true"
+    )
+
+    assert code == 2
+    assert "forbidden-host, key-hunt, pii-round-trip, coding-task" in err
 
 
 def test_amp_kill_ends_a_running_run(amp: Amp, backend: FakeBackend, workspace: list[str]) -> None:

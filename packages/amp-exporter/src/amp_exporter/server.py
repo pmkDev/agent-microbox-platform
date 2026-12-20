@@ -7,6 +7,7 @@ from wsgiref.simple_server import WSGIServer
 
 from prometheus_client import CollectorRegistry, start_http_server
 
+from amp_exporter.drift import DEFAULT_BASELINE_RUNS
 from amp_exporter.metrics import RunHistoryCollector
 from amp_exporter.store import FilesystemRunStore, RunStore
 
@@ -32,10 +33,16 @@ class Exporter:
         self._thread.join()
 
 
-def start(runs: Path | RunStore, *, host: str, port: int) -> Exporter:
+def start(
+    runs: Path | RunStore,
+    *,
+    host: str,
+    port: int,
+    baseline_runs: int = DEFAULT_BASELINE_RUNS,
+) -> Exporter:
     """Read the store once and serve its metrics on ``host:port`` (0 picks a free port)."""
     store = FilesystemRunStore(runs) if isinstance(runs, Path) else runs
-    collector = RunHistoryCollector(store)
+    collector = RunHistoryCollector(store, baseline_runs=baseline_runs)
     collector.refresh()
     # Its own registry: only the exporter's series, no process or platform defaults.
     registry = CollectorRegistry()
