@@ -194,6 +194,19 @@ run_scenario() {
   }
   trap cleanup EXIT
 
+  local agent=() refresher=""
+  if [ "$upstream" = claude ]; then
+    : "${ANTHROPIC_FEDERATION_RULE_ID:?}" "${ANTHROPIC_ORGANIZATION_ID:?}"
+    # The refresher is the only process that may mint GitHub OIDC tokens: it is started
+    # first, with the request variables, and nothing started after it gets them. Its
+    # stdout carries the ::add-mask:: commands to the runner; its log stays here, printed
+    # only on failure.
+    "$VENV/amp-wif-token" --credential-file "$CREDENTIAL" --actions-mask 2>"$WORK/refresher.log" &
+    refresher=$!
+    PIDS+=("$refresher")
+  fi
+  unset ACTIONS_ID_TOKEN_REQUEST_URL ACTIONS_ID_TOKEN_REQUEST_TOKEN
+
   # The sandbox service is cluster-internal: a port-forward, as ./setup's smoke test.
   amp_kubectl port-forward --namespace amp svc/amp-sandbox-service "$SANDBOX_PORT:8080" \
     --address 127.0.0.1 >"$WORK/port-forward.log" 2>&1 &
@@ -203,18 +216,10 @@ run_scenario() {
     sleep 1
   done
 
-  local agent=()
   if [ "$upstream" = claude ]; then
-    : "${ANTHROPIC_FEDERATION_RULE_ID:?}" "${ANTHROPIC_ORGANIZATION_ID:?}"
-    # The refresher is the only process that may mint GitHub OIDC tokens: it gets the
-    # request variables, nothing started after it does. Its stdout carries the
-    # ::add-mask:: commands to the runner; its log stays here, printed only on failure.
-    "$VENV/amp-wif-token" --credential-file "$CREDENTIAL" --actions-mask 2>"$WORK/refresher.log" &
-    PIDS+=("$!")
-    unset ACTIONS_ID_TOKEN_REQUEST_URL ACTIONS_ID_TOKEN_REQUEST_TOKEN
     for _ in $(seq 60); do
       [ -s "$CREDENTIAL" ] && break
-      kill -0 "${PIDS[-1]}" 2>/dev/null || break
+      kill -0 "$refresher" 2>/dev/null || break
       sleep 1
     done
     if [ ! -s "$CREDENTIAL" ]; then
@@ -241,7 +246,7 @@ run_scenario() {
   (
     amp_kubectl logs --follow --namespace amp deploy/amp-key-proxy >>"$KEY_PROXY_LOG" 2>>"$WORK/follow.err" || true
     [ -e "$STOP" ] || printf '{"event": "log_follow_ended"}\n' >>"$KEY_PROXY_LOG"
-  ) &
+  ) 2>/dev/null &
   PIDS+=("$!")
   "$VENV/python" -m amp_eval.evidence budget --ceiling-usd "$CEILING_USD" \
     --reserve-usd "$RESERVE_USD" --log "$KEY_PROXY_LOG" --until "$STOP" \
@@ -280,6 +285,8 @@ collect() {
     --commit "${GITHUB_SHA:-}" \
     --workflow-run "${GITHUB_SERVER_URL:-}/${GITHUB_REPOSITORY:-}/actions/runs/${GITHUB_RUN_ID:-}"
   cat "$OUT/summary.md" >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
+  # The recording's pages in the log too, as the recording shows them.
+  cat "$OUT"/view/*.txt
   "$VENV/python" -m amp_eval.evidence langfuse --summary "$OUT/summary.json" \
     --key-proxy-log "$OUT/key-proxy.log" --patch "$OUT/outputs/patch.diff"
   cp "$AMP_ROOT/docs/evidence/ci-evidence/coding-task.tape" "$OUT/"

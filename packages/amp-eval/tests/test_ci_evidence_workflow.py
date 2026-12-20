@@ -252,9 +252,13 @@ def test_the_pipeline_gives_only_the_refresher_the_oidc_request_variables() -> N
     script = (ROOT / ".github" / "ci-evidence" / "evidence.sh").read_text()
     refresher = script.index('"$VENV/amp-wif-token"')
     unset = script.index("unset ACTIONS_ID_TOKEN_REQUEST_URL ACTIONS_ID_TOKEN_REQUEST_TOKEN")
+    first_other = script.index("amp_kubectl port-forward")
     scenario = script.index('"$VENV/amp" --url')
+    run = script[script.index("run_scenario() {") :]
 
-    assert refresher < unset < scenario
+    # Started first: no process of the run but the refresher is started before the unset.
+    assert refresher < unset < first_other < scenario
+    assert run.index("&\n") > run.index('"$VENV/amp-wif-token"')
     assert "--actions-mask" in script[refresher:unset]
     # The refresher's log is printed only when no token came, never uploaded.
     assert "refresher.log" not in script[script.index("collect() {") :]
