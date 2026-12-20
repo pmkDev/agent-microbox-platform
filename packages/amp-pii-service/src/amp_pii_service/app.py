@@ -24,11 +24,11 @@ type; nothing goes upstream.
 import hashlib
 import json
 import math
-import re
 from collections.abc import AsyncIterator
 from typing import Any, cast
 
 import httpx
+from amp_common.ids import SESSION_ID
 from amp_common.limits import Limiter
 from amp_common.logs import JsonLogger, RequestLogMiddleware
 from prometheus_client import CollectorRegistry, Counter
@@ -58,7 +58,7 @@ _FORWARDED_REQUEST_HEADERS = ("anthropic-version", "anthropic-beta", "accept", "
 #: Response headers passed back to the caller.
 _PASSED_BACK = ("request-id", "retry-after", "cache-control")
 _PASSED_BACK_PREFIXES = ("anthropic-ratelimit-",)
-_SESSION_ID = re.compile(r"[A-Za-z0-9._:-]{1,128}")
+_SESSION_ID = SESSION_ID
 _UPSTREAM_TIMEOUT = httpx.Timeout(600.0, connect=10.0)
 _STREAM_BROKEN = (
     "event: error\ndata: "

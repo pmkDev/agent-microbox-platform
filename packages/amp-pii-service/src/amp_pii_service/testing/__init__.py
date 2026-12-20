@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from amp_common.ids import DUMMY_CREDENTIAL
 from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import JSONResponse
@@ -22,7 +23,7 @@ from starlette.routing import Route
 
 from amp_pii_service.auth import Caller, StaticVerifier
 
-DUMMY_KEY = "dummy-secret-0000"
+DUMMY_KEY = DUMMY_CREDENTIAL
 FORWARDER_TOKEN = "dummy-forwarder-token-0000"  # noqa: S105 - a dummy test token
 RAG_AGENT_TOKEN = "dummy-rag-agent-token-0000"  # noqa: S105 - a dummy test token
 FORWARDER = Caller(principal="system:serviceaccount:amp-runs:forwarder", kind="forwarder")

@@ -13,9 +13,9 @@ fails.
 
 import json
 import math
-import re
 from typing import Any, cast
 
+from amp_common.ids import SESSION_ID
 from amp_common.limits import Limiter
 from amp_common.logs import JsonLogger, RequestLogMiddleware
 from starlette.applications import Starlette
@@ -28,7 +28,7 @@ from amp_rag_agent.model import ModelPathError
 from amp_rag_agent.tracing import session_digest
 
 MAX_QUESTION_LENGTH = 2000
-_SESSION_ID = re.compile(r"[A-Za-z0-9._:-]{1,128}")
+_SESSION_ID = SESSION_ID
 #: Statuses of the model path that are the caller's to see; anything else is a 502.
 _PASSED_ON = frozenset({400, 413, 429, 529})
 

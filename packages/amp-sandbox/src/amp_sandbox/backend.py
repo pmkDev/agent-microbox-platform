@@ -17,11 +17,13 @@ from dataclasses import dataclass
 from enum import IntEnum
 from typing import NewType, Protocol
 
+from amp_common.ids import DUMMY_CREDENTIAL
+
 #: Identifies one sandbox of a backend (a Job name, a Worker sandbox id, ...).
 SandboxId = NewType("SandboxId", str)
 
 #: The model key every agent sees. The real credential never enters a sandbox.
-DUMMY_MODEL_KEY = "dummy-secret-0000"
+DUMMY_MODEL_KEY = DUMMY_CREDENTIAL
 
 #: The event schema version agent-microbox writes and AMP reads.
 EVENT_SCHEMA_VERSION = 1
