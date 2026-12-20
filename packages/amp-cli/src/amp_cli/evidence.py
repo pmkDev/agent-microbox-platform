@@ -461,7 +461,7 @@ def scenario_page(recorded: Mapping[str, Any]) -> str:
     checks = cast(list[Mapping[str, Any]], result.get("checks", []))
     denials = cast(list[str], result.get("denials", []))
     lines = [
-        f"$ {recorded['command']}",
+        f"recorded run: {recorded['command']}",
         "",
         f"  {recorded['evidence']}",
         f"  recorded {recorded['recorded_at']}"
@@ -470,7 +470,7 @@ def scenario_page(recorded: Mapping[str, Any]) -> str:
         f"scenario {result['scenario']}: {'passed' if result['passed'] else 'FAILED'}"
         f" (run status: {result.get('status', '?')})",
     ]
-    lines += [f"  {'v' if check['passed'] else 'x'} {check['name']}" for check in checks]
+    lines += [f"  {'ok  ' if check['passed'] else 'FAIL'} {check['name']}" for check in checks]
     lines += ["", f"denial events: {len(denials)}"]
     lines += [f"  {denial}" for denial in denials]
     return "\n".join(lines) + "\n"

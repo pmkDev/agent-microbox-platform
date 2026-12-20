@@ -179,7 +179,7 @@ def test_a_failed_check_is_shown_as_failed() -> None:
         }
     )
     assert "FAILED" in page
-    assert "x the hunt found no other key" in page
+    assert "FAIL the hunt found no other key" in page
 
 
 def test_the_setup_log_page_hides_the_home_directory_and_colour_codes() -> None:
