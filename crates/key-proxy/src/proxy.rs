@@ -6,8 +6,7 @@ use std::time::Instant;
 
 use amp_hop::credential::CredentialFile;
 use amp_hop::messages::{
-    self, HopBody, HopClient, Route, copy_request_headers, refuse, refuse_route,
-    strip_response_headers,
+    self, HopBody, HopClient, Route, copy_request_headers, refuse, strip_response_headers,
 };
 use amp_hop::request::{Observe, Observed, Summary};
 use amp_hop::serve::Hop;
@@ -101,7 +100,7 @@ impl Hop for Proxy {
         let path = request.uri().path().to_owned();
         match messages::route(&method, &path, self.upstream.count_tokens) {
             Route::Forward => self.forward(request, started).await,
-            refused => refuse_route(&refused, &method, &path, started, []),
+            Route::Refuse(refusal) => refusal.answer(&method, &path, started, []),
         }
     }
 }
