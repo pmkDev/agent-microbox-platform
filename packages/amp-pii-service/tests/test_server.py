@@ -79,3 +79,32 @@ def test_no_warning_is_logged_when_unscanned_media_is_refused(
     build(_STARTABLE)
 
     assert "unscanned_media_allowed" not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "redis://:dummy-secret-0000@amp-pii-redis:6379/0",
+        "redis://default:dummy-secret-0000@amp-pii-redis:6379/0",
+        "rediss://amp-pii-redis:6379/0?password=dummy-secret-0000",
+    ],
+    ids=["password", "user-and-password", "password-in-query"],
+)
+def test_a_redis_url_with_a_password_is_refused(
+    url: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with pytest.raises(SystemExit) as exit_info:
+        build([*_STARTABLE[:2], "--rag-agent-account", "a", "--redis-url", url])
+
+    assert exit_info.value.code == 2
+    err = capsys.readouterr().err
+    assert "--redis-password-file" in err
+    assert "dummy-secret-0000" not in err
+
+
+def test_a_redis_url_with_a_user_but_no_password_is_accepted() -> None:
+    args = parser().parse_args(
+        ["--upstream", "http://key-proxy:8080", "--redis-url", "redis://amp@amp-pii-redis:6379/0"]
+    )
+
+    assert args.redis_url == "redis://amp@amp-pii-redis:6379/0"

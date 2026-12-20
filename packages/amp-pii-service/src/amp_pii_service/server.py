@@ -9,6 +9,7 @@ import argparse
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qs, urlsplit
 
 import uvicorn
 from amp_common.limits import Limit, Limiter
@@ -36,6 +37,17 @@ def _limit(text: str) -> Limit:
         ) from None
 
 
+def _redis_url(text: str) -> str:
+    """A Redis URL without a password: a password on the command line shows in ``ps``."""
+    url = urlsplit(text)
+    if url.password is not None or "password" in parse_qs(url.query):
+        raise argparse.ArgumentTypeError(
+            "the URL must not carry a password (it would show in the process list); "
+            "put the password in a file and pass --redis-password-file"
+        )
+    return text
+
+
 def parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="amp-pii-service")
     p.add_argument("--upstream", required=True, help="the key proxy's base URL")
@@ -49,7 +61,12 @@ def parser() -> argparse.ArgumentParser:
         help="where `amp-pii-models install` put the spaCy models",
     )
     p.add_argument("--store", choices=["redis", "memory"], default="redis")
-    p.add_argument("--redis-url", default="redis://localhost:6379/0", help="without a password")
+    p.add_argument(
+        "--redis-url",
+        type=_redis_url,
+        default="redis://localhost:6379/0",
+        help="without a password (refused otherwise; see --redis-password-file)",
+    )
     p.add_argument("--redis-password-file", type=Path)
     p.add_argument("--ttl-seconds", type=int, default=24 * 3600, help="idle time of a session")
     p.add_argument("--audience", default="amp-pii-service")

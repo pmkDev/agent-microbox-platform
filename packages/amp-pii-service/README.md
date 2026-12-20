@@ -52,7 +52,7 @@ Why this format:
 
 ## Mapping
 
-Redis (`--store redis`, the default), inside the service's network boundary. A session is two hashes, `amp:pii:<sha256 of the session>:fwd` and `:rev`, written in a WATCH/MULTI transaction so concurrent requests agree on pseudonyms. The TTL (`--ttl-seconds`, default 24 h) is renewed on every use; a session idle for longer is forgotten. `--store memory` keeps one replica's mapping in process memory, for development. The mapping is never logged and never returned.
+Redis (`--store redis`, the default), inside the service's network boundary. A session is two hashes, `amp:pii:<sha256 of the session>:fwd` and `:rev`, written in a WATCH/MULTI transaction so concurrent requests agree on pseudonyms. The TTL (`--ttl-seconds`, default 24 h) is renewed on every use; a session idle for longer is forgotten. `--redis-url` must not carry a password (in the URL's user info or as `?password=`): the service refuses to start with one, because command-line arguments show in the process list. A password, if Redis gets one, goes in a file named by `--redis-password-file`. `--store memory` keeps one replica's mapping in process memory, for development. The mapping is never logged and never returned.
 
 ## Detection
 
