@@ -156,11 +156,21 @@ amp_lite_down() {
     stopped=1
   fi
   # Sandbox containers and egress sidecars wrangler dev left behind (it labels them).
+  # wrangler dev may still be removing some of them, so Docker can answer "No such
+  # container" or "removal ... already in progress": not errors here. What counts is
+  # that Docker lists none of them in the end.
   left=$(docker ps --all --quiet --filter "name=-amp-sandbox-RunSandbox-" 2>/dev/null || true)
   if [ -n "$left" ]; then
     # shellcheck disable=SC2086 # one id per word
-    docker rm --force $left >/dev/null
+    docker rm --force $left >/dev/null 2>&1 || true
     stopped=1
+    for _ in $(seq 60); do
+      [ -z "$(docker ps --all --quiet --filter "name=-amp-sandbox-RunSandbox-" 2>/dev/null)" ] && break
+      sleep 1
+    done
+    left=$(docker ps --all --quiet --filter "name=-amp-sandbox-RunSandbox-" 2>/dev/null || true)
+    [ -z "$left" ] || amp_die "Docker still lists lite mode's sandbox containers after 60 s: ${left//$'\n'/ }" \
+      "Look: docker ps --all --filter name=-amp-sandbox-RunSandbox-"
   fi
   if [ "$stopped" = 1 ]; then
     amp_did "the container backend's Worker, its sandboxes and its model upstream stopped"
