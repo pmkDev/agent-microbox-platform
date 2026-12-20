@@ -77,7 +77,7 @@ The models are plain-text pins in [`src/amp_pii_service/spacy-models.env`](src/a
 
 ## Logs and metrics
 
-Logs go to stderr as JSON lines through `amp_common.logs` (credentials redacted by `amp_common.redact`). One `request` line per call: method, path, status, latency, caller kind, a digest of the session, the run id for forwarders, the upstream status, the limit hit, and detection counts per entity type. Never headers, bodies, values or exception messages.
+Logs go to stderr as JSON lines through `amp_common.logs` (credentials redacted by `amp_common.redact`: any field whose name has a word such as `key`, `token`, `secret`, `password`, `credential`, `cookie` or `session`). One `request` line per call: method, path, status, latency, caller kind, a digest of the session (`session_digest`), the run id for forwarders, the upstream status, the limit hit, and detection counts per entity type. Never headers, bodies, values or exception messages.
 
 Metrics on `--metrics-port` (default 9090), in their own registry:
 

@@ -54,7 +54,7 @@ def create_app(agent: RagAgent, *, logger: JsonLogger | None = None) -> Any:
             )
         if not isinstance(session, str) or _SESSION_ID.fullmatch(session) is None:
             return _error(400, "invalid_request_error", "session: 1-128 [A-Za-z0-9._:-]")
-        log_fields["session"] = session_digest(session)
+        log_fields["session_digest"] = session_digest(session)
         visitor = request.headers.get("x-amp-visitor")
         try:
             answer = await agent.ask(question, session=session, visitor=visitor)

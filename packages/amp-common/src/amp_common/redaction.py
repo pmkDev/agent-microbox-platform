@@ -4,25 +4,54 @@ Services pass request headers, configuration and log fields through
 :func:`redact` before they reach a log line, a trace or an error response.
 """
 
+import re
 from collections.abc import Mapping, Sequence
 from typing import cast
 
 REDACTED = "[REDACTED]"
 
-# Field names, normalized to lower case with "-" as "_", whose values are credentials.
-_SENSITIVE_NAMES = frozenset(
-    {"authorization", "proxy_authorization", "x_api_key", "api_key", "cookie", "set_cookie"}
+# A field is a credential if one of the words of its name is one of these, or one of these
+# plus "s" ("credentials", "cookies"). Words are split at "_", "-", ".", spaces and
+# camelCase humps, so "x-api-key", "apiKey" and "session_cookie" match and "monkey" or
+# "tokenizer" do not. "tokens" is left out on purpose: "input_tokens" and the like are
+# counts, not credentials.
+_SENSITIVE_WORDS = frozenset(
+    {
+        "key",
+        "apikey",
+        "credential",
+        "secret",
+        "token",
+        "password",
+        "passwd",
+        "authorization",
+        "cookie",
+        "session",
+    }
 )
-# A field named exactly like one of these, or ending in "_" plus one, is a credential.
-# "input_tokens" and the like are counts, not credentials, and are kept.
-_SENSITIVE_WORDS = ("token", "secret", "password")
+_PLURAL_EXCEPTIONS = frozenset({"tokens"})
+# Counts are numbers about something, never the thing itself ("token_count").
+_COUNT_WORDS = frozenset({"count", "counts"})
+# Names AMP's services log on purpose, known to hold no credential: a session digest is a
+# truncated SHA-256 of the session, which identifies it in logs but cannot be used as one.
+_SAFE_NAMES = frozenset({"session_digest"})
+_HUMP = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
+_SEPARATORS = re.compile(r"[^A-Za-z0-9]+")
+
+
+def _words(name: str) -> list[str]:
+    return [word.lower() for word in _SEPARATORS.split(_HUMP.sub("_", name)) if word]
 
 
 def _is_sensitive(name: str) -> bool:
-    normalized = name.lower().replace("-", "_")
-    if normalized in _SENSITIVE_NAMES:
-        return True
-    return any(normalized == word or normalized.endswith(f"_{word}") for word in _SENSITIVE_WORDS)
+    words = _words(name)
+    if "_".join(words) in _SAFE_NAMES or (words and words[-1] in _COUNT_WORDS):
+        return False
+    return any(
+        word in _SENSITIVE_WORDS
+        or (word not in _PLURAL_EXCEPTIONS and word.endswith("s") and word[:-1] in _SENSITIVE_WORDS)
+        for word in words
+    )
 
 
 def redact(data: Mapping[str, object]) -> dict[str, object]:

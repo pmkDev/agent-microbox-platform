@@ -149,7 +149,7 @@ def create_app(
                 400, "invalid_request_error", f"{header}: a session id of 1-128 [A-Za-z0-9._:-]"
             )
         key = session_key(caller, session)
-        log_fields["session"] = hashlib.sha256(key.encode()).hexdigest()[:16]
+        log_fields["session_digest"] = hashlib.sha256(key.encode()).hexdigest()[:16]
         if caller.kind == "forwarder":
             log_fields["run_id"] = session
         visitor = request.headers.get("x-amp-visitor") if caller.kind == "rag-agent" else None
