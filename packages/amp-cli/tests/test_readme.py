@@ -21,6 +21,8 @@ EXTERNAL = {
     "export": "the shell",
     "curl": "curl",
     "k3s": "k3s, installed by ./setup",
+    "cosign": "cosign, to verify a published image's signature",
+    "gh": "the GitHub CLI, to verify a published image's attestations",
 }
 
 

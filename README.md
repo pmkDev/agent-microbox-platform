@@ -133,11 +133,8 @@ Every step, the charts and the network: [docs/setup.md](docs/setup.md). Everythi
 `./setup` builds AMP's images from your checkout and pulls none of them. The same images, built from `main`, are published to GHCR as `ghcr.io/pmkdev/amp-<name>` (key-proxy, forwarder, mock-model, pii-service, sandbox-service, exporter, rag-agent, cli, microvm-runner, sandbox-image), signed keyless with cosign by [`images.yml`](.github/workflows/images.yml) on `main`, with SPDX SBOM and SLSA provenance attestations. Verify one by digest:
 
 ```sh
-cosign verify ghcr.io/pmkdev/amp-key-proxy@sha256:<digest> \
-  --certificate-identity https://github.com/pmkDev/agent-microbox-platform/.github/workflows/images.yml@refs/heads/main \
-  --certificate-oidc-issuer https://token.actions.githubusercontent.com
-gh attestation verify oci://ghcr.io/pmkdev/amp-key-proxy@sha256:<digest> --repo pmkDev/agent-microbox-platform \
-  --signer-workflow pmkDev/agent-microbox-platform/.github/workflows/images.yml --source-ref refs/heads/main
+cosign verify ghcr.io/pmkdev/amp-key-proxy@sha256:<digest> --certificate-identity https://github.com/pmkDev/agent-microbox-platform/.github/workflows/images.yml@refs/heads/main --certificate-oidc-issuer https://token.actions.githubusercontent.com
+gh attestation verify oci://ghcr.io/pmkdev/amp-key-proxy@sha256:<digest> --repo pmkDev/agent-microbox-platform --signer-workflow pmkDev/agent-microbox-platform/.github/workflows/images.yml --source-ref refs/heads/main
 ```
 
 The digests of each publish are in the `images` run's summary and its artefact `image-digests`; the tag `sha-<commit>` names one commit's image. More in [docs/setup.md](docs/setup.md#published-images).
