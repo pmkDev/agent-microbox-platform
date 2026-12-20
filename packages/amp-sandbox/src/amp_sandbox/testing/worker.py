@@ -23,6 +23,9 @@ WORKER_DIR = Path(__file__).resolve().parents[5] / "workers" / "sandbox"
 FIREWALL = Path(__file__).resolve().parents[5] / "deploy" / "lite-firewall.sh"
 #: The first start builds the sandbox image and pulls the egress sidecar.
 _READY_TIMEOUT_S = 900.0
+#: The name part of every sandbox container and egress sidecar wrangler dev starts.
+_SANDBOX_CONTAINER_FILTER = "name=-amp-sandbox-RunSandbox-"
+_CONTAINERS_GONE_TIMEOUT_S = 60.0
 
 
 class WorkerUnavailableError(Exception):
@@ -101,6 +104,7 @@ def local_worker(
         f"MODEL_UPSTREAM:{model_upstream}",
     ]
     environment = {**os.environ, "WRANGLER_SEND_METRICS": "false", "CI": "true"}
+    before = _sandbox_containers()
     with log.open("wb") as output:
         process = subprocess.Popen(  # noqa: S603 - the pinned wrangler with fixed arguments
             command,
@@ -124,6 +128,37 @@ def local_worker(
             with contextlib.suppress(ProcessLookupError):
                 os.killpg(process.pid, signal.SIGKILL)
             process.wait()
+        # wrangler dev stops a sandbox's container but can leave its egress sidecar
+        # running, port published, after it exits. Remove what this run started, and
+        # only that: containers that were there before belong to someone else.
+        _remove_containers(_sandbox_containers() - before)
+
+
+def _sandbox_containers() -> set[str]:
+    """The ids of every sandbox container and egress sidecar, running or not."""
+    listed = subprocess.run(  # noqa: S603 - docker with fixed arguments
+        ["docker", "ps", "--all", "--quiet", "--no-trunc", "--filter", _SANDBOX_CONTAINER_FILTER],  # noqa: S607
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return set(listed.stdout.split())
+
+
+def _remove_containers(ids: set[str]) -> None:
+    """Remove the containers and wait until Docker no longer lists them."""
+    if not ids:
+        return
+    subprocess.run(  # noqa: S603 - docker with container ids it listed itself
+        ["docker", "rm", "--force", *sorted(ids)],  # noqa: S607
+        capture_output=True,
+        check=False,
+    )
+    deadline = time.monotonic() + _CONTAINERS_GONE_TIMEOUT_S
+    while left := ids & _sandbox_containers():
+        if time.monotonic() > deadline:
+            raise RuntimeError(f"Docker did not remove the sandbox containers {sorted(left)}")
+        time.sleep(0.5)
 
 
 def _wait_until_ready(url: str, process: subprocess.Popen[bytes], log: Path) -> None:
