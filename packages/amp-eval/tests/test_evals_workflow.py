@@ -43,7 +43,6 @@ def _run(event: str, ref: str, head_repository: str | None = None) -> dict[str, 
 RUNS = {
     "schedule": (_run("schedule", "refs/heads/main"), True),
     "dispatch on main": (_run("workflow_dispatch", "refs/heads/main"), True),
-    "push to main": (_run("push", "refs/heads/main"), True),
     "pull request from this repository": (
         _run("pull_request", "refs/pull/7/merge", REPOSITORY),
         True,
@@ -67,6 +66,13 @@ def test_a_fork_cannot_trigger_a_run_with_the_base_repository_s_privileges() -> 
 
     assert "pull_request_target" not in triggers
     assert "workflow_run" not in triggers
+
+
+def test_the_real_eval_runs_only_when_the_spec_asks_for_it() -> None:
+    # Spec: weekly, on manual dispatch, and on pull requests that touch prompts, models or
+    # retrieval. Not again on the push to main after such a pull request merged (owner
+    # decision, 2026-12-20): that run would cost as much and show nothing new.
+    assert set(_workflow()["on"]) == {"schedule", "workflow_dispatch", "pull_request"}
 
 
 def test_only_the_real_eval_can_mint_an_oidc_token_and_only_in_the_evals_environment() -> None:
@@ -135,7 +141,7 @@ def test_the_weekly_run_fails_without_configuration(tmp_path: Path) -> None:
     assert "::error title=Weekly real-model eval not configured::" in check.stdout
 
 
-@pytest.mark.parametrize("event", ["workflow_dispatch", "push", "pull_request"])
+@pytest.mark.parametrize("event", ["workflow_dispatch", "pull_request"])
 def test_other_runs_without_configuration_give_a_notice(tmp_path: Path, event: str) -> None:
     check = _check(tmp_path, event)
 
@@ -159,7 +165,6 @@ def test_a_pull_request_never_falls_back_to_main_s_rule(tmp_path: Path) -> None:
     [
         ("schedule", "fdrl_main"),
         ("workflow_dispatch", "fdrl_main"),
-        ("push", "fdrl_main"),
         ("pull_request", "fdrl_pr"),
     ],
 )

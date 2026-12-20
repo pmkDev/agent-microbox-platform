@@ -7,8 +7,8 @@
 # and on pull requests from this repository, never from forks. A pull request's run waits
 # until a required reviewer of the environment approves it. No model key is stored in
 # GitHub. Without the federation configuration the weekly run fails, so a misconfigured
-# schedule is never green; a dispatched run, a push or a pull request says so and succeeds
-# without calling a model.
+# schedule is never green; a dispatched run or a pull request says so and succeeds without
+# calling a model.
 #
 # A drop beyond tolerance on the weekly schedule opens or updates one GitHub issue and
 # posts to Slack (ADR-0007). A dispatch with drill: true proves that path on demand: it
@@ -29,13 +29,6 @@ on:
   # Pull requests that touch prompts, models or retrieval: the real eval, in the evals
   # environment, once a required reviewer approves (docs/evals.md). Never from a fork.
   pull_request:
-    paths:
-      - "packages/amp-rag-agent/src/**"
-      - "packages/amp-eval/src/**"
-      - "packages/amp-corpus/src/**"
-      - ".github/workflows/evals.yml"
-  push:
-    branches: [main]
     paths:
       - "packages/amp-rag-agent/src/**"
       - "packages/amp-eval/src/**"
@@ -67,7 +60,7 @@ jobs:
     steps:
       - name: Say when the real-model eval runs
         run: |
-          message="The real-model eval runs on main (weekly, on dispatch, on pushes that touch prompts, models or retrieval) and, once approved in the evals environment, on such pull requests from this repository; never on a fork's pull request or another ref (ADR-0006, docs/evals.md). This run calls no model."
+          message="The real-model eval runs on main (weekly and on dispatch) and, once approved in the evals environment, on such pull requests from this repository; never on a fork's pull request or another ref (ADR-0006, docs/evals.md). This run calls no model."
           echo "::notice title=Real-model eval not run::$message"
           echo "$message" >> "$GITHUB_STEP_SUMMARY"
 
@@ -96,8 +89,8 @@ jobs:
       # true only for a dispatch with drill: true.
       DRILL: ${{ github.event_name == 'workflow_dispatch' && inputs.drill }}
     steps:
-      # The weekly run must call the model: without configuration it fails. A dispatch, a
-      # push or a pull request says so and succeeds. A pull request federates with its own
+      # The weekly run must call the model: without configuration it fails. A dispatch or a
+      # pull request says so and succeeds. A pull request federates with its own
       # rule (docs/evals.md), never with main's.
       - name: Federation configuration
         id: config
