@@ -1,0 +1,117 @@
+# The public live demo on Cloudflare (docs/live-demo.md, ticket #22): deployed from main
+# only, by this workflow only, in the protected GitHub environment `live-demo` (required
+# reviewer, deployment branch main). Each deploy checks and tests the Worker first, then
+# runs the egress contract test against the deployed Worker. The same environment flips
+# the kill switch on demand. Credentials: ADR-0010.
+name: live-demo
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - workers/sandbox/**
+      - packages/amp-pii-service/**
+      - packages/amp-common/**
+      - packages/amp-sandbox/**
+      - deploy/live-demo.sh
+      - .github/workflows/live-demo.yml
+      - pyproject.toml
+      - uv.lock
+  workflow_dispatch:
+    inputs:
+      action:
+        description: deploy, or flip the kill switch
+        type: choice
+        options: [deploy, kill-switch-on, kill-switch-off]
+        default: deploy
+
+permissions:
+  contents: read
+
+# One change to the live demo at a time; a deploy is never cancelled half-way.
+concurrency:
+  group: live-demo
+  cancel-in-progress: false
+
+env:
+  # renovate: datasource=pypi depName=uv
+  UV_VERSION: "0.13.15"
+
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || inputs.action == 'deploy')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    environment:
+      name: live-demo
+      url: ${{ steps.deploy.outputs.url }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: workers/sandbox/.node-version
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+
+      - name: Worker packages (pinned in package-lock.json)
+        working-directory: workers/sandbox
+        run: npm ci --no-audit --no-fund
+
+      - name: Worker type check and tests (limits, budget, kill switch, no visitor text)
+        working-directory: workers/sandbox
+        run: |
+          npm run check
+          npm test
+
+      - name: Install
+        run: uv sync --locked --all-packages
+
+      # Builds the sandbox and PII service images, deploys, runs the egress contract test
+      # against the deployed Worker, then retires the sandbox API's token.
+      - name: Deploy and test the deployed Worker
+        id: deploy
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          ANTHROPIC_DEMO_KEY: ${{ secrets.ANTHROPIC_DEMO_KEY }}
+          TURNSTILE_SECRET_KEY: ${{ secrets.TURNSTILE_SECRET_KEY }}
+          LANGFUSE_PUBLIC_KEY: ${{ secrets.LANGFUSE_PUBLIC_KEY }}
+          LANGFUSE_SECRET_KEY: ${{ secrets.LANGFUSE_SECRET_KEY }}
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+        run: deploy/live-demo.sh deploy
+
+  kill-switch:
+    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.action != 'deploy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: live-demo
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: workers/sandbox/.node-version
+
+      - name: Worker packages (pinned in package-lock.json)
+        working-directory: workers/sandbox
+        run: npm ci --no-audit --no-fund
+
+      - name: Flip the kill switch
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          STATE: ${{ inputs.action == 'kill-switch-on' && 'on' || 'off' }}
+        run: deploy/live-demo.sh kill-switch "$STATE"
