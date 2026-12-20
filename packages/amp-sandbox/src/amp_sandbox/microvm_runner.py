@@ -52,8 +52,10 @@ INPUT_DIR = Path("/var/run/amp/input")
 #: The run pod's emptyDir: the microsandbox home, the checkout, microbox's state and
 #: outputs. Kubelet makes an emptyDir world-writable without the sticky bit, which msb
 #: refuses above its home ("permits path substitution") unless a directory of its own
-#: user with mode 0700 lies between: the image's /opt/amp-microvm is that directory.
-WORK_DIR = Path("/opt/amp-microvm/work")
+#: user with mode 0700 lies between: the image's /amp is that directory. The paths are
+#: short on purpose: msb derives Unix socket paths from its home, and they must stay
+#: below 108 bytes.
+WORK_DIR = Path("/amp/w")
 #: The microsandbox runtime in the image, linked into the microsandbox home at start.
 MSB_DIR = Path("/opt/microsandbox")
 #: The forwarder on the pod's loopback, as microbox's amp-forwarder profile expects it.
@@ -303,6 +305,8 @@ class Runner:
         self.forwarder = forwarder
         self.forwarder_wait_s = forwarder_wait_s
         self.home = work_dir / "home"
+        #: The microsandbox home (MSB_HOME): kept short, see WORK_DIR.
+        self.msb_home = work_dir / "msb"
         self.tmp = work_dir / "tmp"
         self.repo = work_dir / "repo"
         self.events_dir = work_dir / "out"
@@ -353,16 +357,19 @@ class Runner:
         return {
             "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
             "HOME": str(self.home),
+            "MSB_HOME": str(self.msb_home),
             "TMPDIR": str(self.tmp),
             "LANG": "C.UTF-8",
         }
 
     def _prepare(self) -> None:
-        for directory in (self.home, self.tmp, self.repo, self.events_dir, self.state_dir):
+        for directory in (
+            self.home, self.msb_home, self.tmp, self.repo, self.events_dir, self.state_dir,
+        ):  # fmt: skip
             directory.mkdir(parents=True, exist_ok=True)
-        # microsandbox looks for its runtime pair in its home (~/.microsandbox).
+        # microsandbox looks for its runtime pair in its home (MSB_HOME).
         if self.msb_dir.exists():
-            home = self.home / ".microsandbox"
+            home = self.msb_home
             for sub in ("bin", "lib"):
                 (home / sub).mkdir(parents=True, exist_ok=True)
                 for item in sorted((self.msb_dir / sub).iterdir()):
