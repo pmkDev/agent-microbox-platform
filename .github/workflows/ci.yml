@@ -178,7 +178,3 @@ jobs:
             --format requirements.txt --output-file "$RUNNER_TEMP/requirements.txt"
           uv run --locked pip-audit --strict --disable-pip --require-hashes \
             --requirement "$RUNNER_TEMP/requirements.txt"
-
-  # TODO(images): add the image vulnerability scan as a required check once the
-  # first AMP image is built (spec, "Supply chain"). Scan every image built in
-  # this workflow, pinned by digest, and fail on fixable high or critical findings.
