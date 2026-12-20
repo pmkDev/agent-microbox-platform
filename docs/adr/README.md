@@ -15,4 +15,4 @@ One file per decision, `NNNN-short-title.md`, with status, date, context, decisi
 | [0009](0009-typescript-for-the-container-backend-worker.md) | TypeScript for the container backend's Worker |
 | [0010](0010-live-demo-deploy-credential.md) | The live demo's deploy credential: a scoped, expiring Cloudflare token in a protected environment |
 | [0011](0011-kvm-device-plugin-runtime-default-profiles.md) | /dev/kvm through a device plugin; run pods under restricted Pod Security and the runtime's default profiles (proposed) |
-| [0012](0012-microvm-run-pods-fetch-their-image.md) | microVM run pods reach public HTTPS for microbox's image fetch and signature check (proposed, owner decision) |
+| [0012](0012-microvm-run-pods-fetch-their-image.md) | microVM run pods reach public HTTPS for microbox's image fetch and signature check |

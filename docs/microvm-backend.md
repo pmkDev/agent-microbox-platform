@@ -15,7 +15,7 @@ Each run is one Kubernetes Job in namespace `amp-runs` whose pod runs agent-micr
 | Forwarder | `crates/forwarder`, image `localhost/amp/forwarder` | The run pod's native sidecar; configuration ConfigMap `amp-runs/amp-forwarder` (chart `amp-microvm`). |
 | Forwarder certificate | `./setup` (`deploy/microvm.sh`) | Secret `amp-runs/amp-forwarder-tls` (type `kubernetes.io/tls`, for `host.microsandbox.internal`) and ConfigMap `amp-runs/amp-forwarder-ca` (the CA certificate only). The CA's key is deleted right after signing. |
 | KVM device plugin | chart `amp-kvm-device-plugin`, namespace `kube-system` | generic-device-plugin 0.2.0 by digest: `/dev/kvm` as the resource `devic.es/kvm` ([ADR-0011](adr/0011-kvm-device-plugin-runtime-default-profiles.md)). |
-| NetworkPolicy `microvm-run-image-fetch` | chart `amp-microvm` | The run pods' HTTPS to public addresses for microbox's image pull and signature check ([ADR-0012](adr/0012-microvm-run-pods-fetch-their-image.md), proposed). |
+| NetworkPolicy `microvm-run-image-fetch` | chart `amp-microvm` | The run pods' HTTPS to public addresses for microbox's image pull and signature check ([ADR-0012](adr/0012-microvm-run-pods-fetch-their-image.md), accepted). |
 
 ## A run
 

@@ -1,6 +1,6 @@
 # ADR-0012: microVM run pods reach public HTTPS for microbox's image fetch and signature check
 
-- Status: proposed (needs an owner decision)
+- Status: accepted (owner decision, 2026-12-20; an interim until microbox can verify the agent image offline, tracked in [agent-microbox#35](https://github.com/pmkDev/agent-microbox/issues/35))
 - Date: 2026-12-20
 - Spec: [Components](../spec/amp.md#components) (forwarder: "Its NetworkPolicy allows egress only to the PII service"), [Supply chain](../spec/amp.md#supply-chain); ticket #18
 
