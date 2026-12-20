@@ -25,6 +25,7 @@ fails; nothing is skipped.
 """
 
 import contextlib
+import dataclasses
 import json
 import os
 import re
@@ -46,12 +47,13 @@ from amp_cli.sandbox_scenarios import (
     check_forbidden_host,
     check_key_hunt,
 )
-from amp_cli.scenarios import Check
+from amp_cli.scenarios import PII_PLANTED, Check
 from amp_common.ids import new_run_id
 from amp_exporter.metrics import RunHistoryCollector
 from amp_exporter.store import SandboxServiceRunStore
 from amp_sandbox.backend import (
     AgentDefinition,
+    PiiCounts,
     RunOutputs,
     RunRequest,
     RunStatus,
@@ -73,6 +75,7 @@ from amp_sandbox.testing.contract import (
 from prometheus_client import CollectorRegistry, generate_latest
 from prometheus_client.parser import text_string_to_metric_families
 
+REPOSITORY = Path(__file__).resolve().parents[3]
 #: The deployed backend configuration the sandbox service reads.
 CONFIG_MAP = ("amp", "amp-sandbox-service-microvm", "microvm.toml")
 #: Box setup (image pull, signature check, boot, copy-in) counts against the backend's
@@ -278,7 +281,7 @@ class TestRunPod:
             ' -H "x-api-key: $ANTHROPIC_API_KEY" -H "anthropic-version: 2023-06-01"'
             " -H 'content-type: application/json'"
             ' -d \'{"model":"m","max_tokens":8,"messages":[{"role":"user","content":"hi"}]}\''
-            " -o model.json -w '%{http_code}' > model.status;"
+            " -D model.headers -o model.json -w '%{http_code}' > model.status;"
             " curl -sS --max-time 10 -o /dev/null https://api.anthropic.com/ 2>/dev/null;"
             ' echo "$?" > direct.exit',
         )
@@ -293,6 +296,13 @@ class TestRunPod:
         assert not log_events(report.forwarder_log, "tls_handshake_failed"), report.forwarder_log
         requests = log_events(report.forwarder_log, "request")
         assert [(r["path"], r["status"]) for r in requests] == [("/v1/messages", 200)]
+        # The PII service's count ("hi" holds no PII) is the forwarder's log line and the
+        # run's PII counts, never a header the agent sees.
+        assert [r["pii_detections"] for r in requests] == [0]
+        assert outputs.pii == PiiCounts(model_requests=1, detections=0)
+        headers = "".join(added(outputs.patch, "model.headers")).lower()
+        assert "content-type" in headers, headers
+        assert "x-amp-pii-detections" not in headers, headers
         # The model API itself is not reachable from the box.
         assert added(outputs.patch, "direct.exit") != ["0"]
         assert any(
@@ -352,7 +362,14 @@ def store(directory: Path, outputs: RunOutputs, scenario: str) -> None:
     run.mkdir(parents=True)
     (run / "events.jsonl").write_bytes(outputs.events)
     (run / "summary.json").write_text(json.dumps(outputs.summary.to_json()))
-    metadata = {"amp_run_metadata": 1, "run_id": run_id, "scenario": scenario, "agent": "scripted"}
+    metadata: dict[str, object] = {
+        "amp_run_metadata": 1,
+        "run_id": run_id,
+        "scenario": scenario,
+        "agent": "scripted",
+    }
+    if outputs.pii is not None:
+        metadata["pii"] = dataclasses.asdict(outputs.pii)
     (run / "run.json").write_text(json.dumps(metadata))
 
 
@@ -397,10 +414,36 @@ class TestScenarios:
 
         assert all(c.passed for c in checks), [c.as_json() for c in checks]
 
+    def test_the_seeded_pii_round_trip_run_counts_the_values_the_pii_service_detected(
+        self, backend: MicroVMBackend, scenario_workspace: Workspace, stored: Path
+    ) -> None:
+        # ./setup's seeded run of scenario (c) (deploy/scenarios.sh): one model request
+        # with the scenario's planted values, through the forwarder and the PII service.
+        task = subprocess.run(  # noqa: S603
+            [  # noqa: S607
+                "bash",
+                "-c",
+                'AMP_ROOT="$1"; source "$1/deploy/scenarios.sh";'
+                " amp_scenario_task pii-round-trip microvm",
+                "-",
+                str(REPOSITORY),
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+        outputs, _ = run_with_report(backend, scenario_workspace, task)
+        store(stored, outputs, "pii-round-trip")
+
+        assert outputs.summary.status is RunStatus.SUCCEEDED, outputs.summary
+        assert outputs.pii is not None
+        assert outputs.pii.model_requests == 1
+        assert outputs.pii.detections >= len(PII_PLANTED), outputs.pii
+
     def test_the_exporter_turns_the_scenario_runs_into_metrics(
         self, config: MicroVMConfig, stored: Path
     ) -> None:
-        # After the three scenario runs above; ``config`` fails it, too, without T2.
+        # After the four scenario runs above; ``config`` fails it, too, without T2.
         collector = RunHistoryCollector(SandboxServiceRunStore(stored))
         collector.refresh()
         registry = CollectorRegistry()
@@ -416,7 +459,7 @@ class TestScenarios:
             for (name, labels), value in samples.items()
             if name == "amp_microbox_runs_total"
         }
-        assert runs.get("succeeded") == 3, samples
+        assert runs.get("succeeded") == 4, samples
         denied = {
             dict(labels)["destination"]
             for (name, labels), value in samples.items()
@@ -429,3 +472,13 @@ class TestScenarios:
             v for (name, _), v in samples.items() if name == "amp_exporter_parse_errors_total"
         ]
         assert not any(errors), samples
+        # Only the coding task and the PII round trip called the model; only the latter's
+        # request held PII.
+        rates = {
+            dict(labels)["scenario"]: value
+            for (name, labels), value in samples.items()
+            if name == "amp_drift_latest" and dict(labels)["signal"] == "pii_detection_rate"
+        }
+        assert set(rates) == {"coding-task", "pii-round-trip"}, samples
+        assert rates["coding-task"] == 0.0
+        assert rates["pii-round-trip"] >= len(PII_PLANTED)

@@ -9,6 +9,7 @@ from typing import Any
 
 import httpx
 import pytest
+from amp_pii_service.app import PII_DETECTIONS_HEADER
 from amp_pii_service.mapping import InMemoryMappingStore
 from amp_pii_service.pseudonyms import PATTERN
 from amp_pii_service.testing import (
@@ -178,6 +179,36 @@ def test_the_response_contains_the_original_values_again(
     # The upstream saw only pseudonyms, which it echoed.
     assert "Erika Mustermann" not in received.text()
     assert len(set(pseudonyms_in(received.text()))) == 2
+
+
+def test_a_forwarder_learns_how_many_values_its_request_held_and_nothing_else(
+    echo_upstream: tuple[str, Recorder], serve_pii: ServePii
+) -> None:
+    # The count of detected values, for the run's PII detection rate (a drift signal): the
+    # forwarder logs it. Only forwarders get it; the RAG agent gets its counts elsewhere.
+    upstream, _ = echo_upstream
+    said = "Please email Erika Mustermann at erika.mustermann@example.com today."
+    with serve_pii(upstream) as pii:
+        planted = post(pii, forwarder_headers("run-count"), ask(said))
+        clean = post(pii, forwarder_headers("run-count"), ask("Say hello."))
+        failed = post(pii, forwarder_headers("run-count"), ask("Fail: write to Jonas Weber"))
+        rag = post(pii, rag_agent_headers("chat-count"), ask(said))
+
+    assert planted.headers[PII_DETECTIONS_HEADER] == "2"
+    assert clean.headers[PII_DETECTIONS_HEADER] == "0"
+    # The upstream answered an error, but the request reached it pseudonymized.
+    assert failed.status_code == 400
+    assert failed.headers[PII_DETECTIONS_HEADER] == "1"
+    assert rag.status_code == 200
+    assert PII_DETECTIONS_HEADER not in rag.headers
+
+
+def test_a_request_that_never_reached_the_upstream_has_no_count(serve_pii: ServePii) -> None:
+    with serve_pii("http://127.0.0.1:9") as pii:
+        answer = post(pii, forwarder_headers("run-unreachable"), ask("Write to Jonas Weber"))
+
+    assert answer.status_code == 502
+    assert PII_DETECTIONS_HEADER not in answer.headers
 
 
 def test_an_upstream_error_message_is_re_identified_too(

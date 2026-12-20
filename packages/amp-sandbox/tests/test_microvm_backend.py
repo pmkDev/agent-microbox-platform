@@ -18,6 +18,7 @@ import pytest
 from amp_sandbox.backend import (
     AgentDefinition,
     BackendError,
+    PiiCounts,
     RunRequest,
     RunStatus,
     SandboxGoneError,
@@ -95,11 +96,17 @@ def running_pod(name: str) -> dict[str, Any]:
 
 class FakeApi(KubernetesApi):
     def __init__(
-        self, pod_status: Pod, microbox_log: str, *, refuse_config_maps: bool = False
+        self,
+        pod_status: Pod,
+        microbox_log: str,
+        *,
+        refuse_config_maps: bool = False,
+        forwarder_log: str = '{"event":"stopped"}\n',
     ) -> None:
         super().__init__("http://fake.invalid")
         self.pod_status = pod_status
         self.microbox_log = microbox_log
+        self.forwarder_log = forwarder_log
         self.refuse_config_maps = refuse_config_maps
         self.jobs: dict[str, dict[str, Any]] = {}
         self.config_maps: dict[str, dict[str, Any]] = {}
@@ -154,9 +161,7 @@ class FakeApi(KubernetesApi):
             container = query["container"]
             return Answer(
                 200,
-                (
-                    self.microbox_log if container == "microbox" else '{"event":"stopped"}\n'
-                ).encode(),
+                (self.microbox_log if container == "microbox" else self.forwarder_log).encode(),
             )
         if method == "DELETE" and path.startswith(f"{jobs}/"):
             return _json(200 if self.jobs.pop(path.rsplit("/", 1)[1], None) else 404, {})
@@ -255,6 +260,52 @@ def test_a_run_goes_through_a_job_its_input_and_the_runners_result(request_: Run
     with pytest.raises(SandboxGoneError):
         microvm.collect(sandbox)
     microvm.destroy(sandbox)  # idempotent
+
+
+def forwarder_request(status: int, **fields: object) -> str:
+    line = {"event": "request", "method": "POST", "path": "/v1/messages", "status": status}
+    return json.dumps({**line, "upstream": "pii-service", "run_id": "run-1", **fields})
+
+
+def test_the_pii_service_counts_in_the_forwarders_log_become_the_runs_pii_counts(
+    request_: RunRequest,
+) -> None:
+    # Two model requests the PII service scanned (5 and 2 values); one it refused (no
+    # count), one the forwarder refused itself, and lines that are not the forwarder's
+    # request lines. Counts that are not a non-negative integer are not counts.
+    log = "\n".join(
+        [
+            '{"event":"listening"}',
+            forwarder_request(200, pii_detections=5),
+            forwarder_request(401),
+            forwarder_request(200, pii_detections=2),
+            forwarder_request(429, pii_detections=-1),
+            forwarder_request(200, pii_detections=True),
+            forwarder_request(200, pii_detections="3"),
+            json.dumps({"event": "refused", "pii_detections": 9}),
+            "not json",
+            "",
+        ]
+    )
+    api = FakeApi(ended_pod, succeeded_log("run-1"), forwarder_log=log)
+    microvm = backend(api)
+    sandbox = microvm.start(request_)
+
+    microvm.exec(sandbox)
+
+    assert microvm.collect(sandbox).pii == PiiCounts(model_requests=2, detections=7)
+    microvm.destroy(sandbox)
+
+
+def test_a_run_without_scanned_model_requests_has_no_pii_counts(request_: RunRequest) -> None:
+    api = FakeApi(ended_pod, succeeded_log("run-1"), forwarder_log=forwarder_request(401) + "\n")
+    microvm = backend(api)
+    sandbox = microvm.start(request_)
+
+    microvm.exec(sandbox)
+
+    assert microvm.collect(sandbox).pii is None
+    microvm.destroy(sandbox)
 
 
 def test_a_failed_input_leaves_no_job(request_: RunRequest) -> None:

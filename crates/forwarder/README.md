@@ -15,7 +15,7 @@ The configuration is the same for every run; the run id comes from the run's Job
 - Forwards only `POST /v1/messages` and `POST /v1/messages/count_tokens`, query string included: the paths the key proxy accepts. Whether the upstream supports `count_tokens` is the key proxy's decision. Any other path gets a Messages API `404 not_found_error`; another method on those paths gets `405 invalid_request_error`. Neither is forwarded.
 - Passes on only `content-type`, `accept`, `user-agent`, `anthropic-version` and `anthropic-beta`. Every other request header is dropped: every credential header (`authorization`, `x-api-key`, `proxy-authorization`, `cookie`, any vendor's own), and the PII service's session headers (`x-run-id`, `x-amp-session`, `x-amp-visitor`), so the agent can neither authenticate nor name a run or session of its own. Then it adds `x-run-id: <run id>` and `authorization: Bearer <service-account token>`.
 - Reads the pod's projected service-account token from `token.file` at start, and again whenever the file changes (another inode, size, mtime or ctime). The kubelet's `..data` symlink swap counts as a change. If the file is missing, empty or malformed at start, the forwarder does not start. If a later version is unusable, it keeps the last good token and logs `credential_reload_failed`.
-- Passes the PII service's response through frame by frame as it arrives: status, body and headers. It drops hop-by-hop headers and `set-cookie`. Errors pass through unchanged. If the PII service cannot be reached, the agent gets `502 api_error`.
+- Passes the PII service's response through frame by frame as it arrives: status, body and headers. It drops hop-by-hop headers and `set-cookie`, and `x-amp-pii-detections`, the PII service's count of PII values it detected in the request, which it logs instead (`pii_detections`): the microVM backend sums those lines into the run's PII counts, from which the exporter takes its PII detection rate (a drift signal). Errors pass through unchanged. If the PII service cannot be reached, the agent gets `502 api_error`.
 - Holds the token in `amp_secret::Secret`, which never prints and is wiped on drop, and reads it into pre-sized buffers that are wiped too. Each request's copy (the outgoing header, and what hyper and rustls write) is marked sensitive but not wiped ([limits](../../docs/limits.md#secret-limits)).
 
 ## Configuration
@@ -47,7 +47,7 @@ Log lines go to stderr, one JSON object per line. They never contain headers, bo
 | `event` | Fields |
 |---|---|
 | `listening` | `addr`, `run_id` |
-| `request` | `method`, `path`, `status`, `latency_ms` (until the body ended), `upstream` (`pii-service`, or `null` for a refused request), `run_id` |
+| `request` | `method`, `path`, `status`, `latency_ms` (until the body ended), `upstream` (`pii-service`, or `null` for a refused request), `run_id`; `pii_detections` when the PII service said how many PII values it detected in the request (a count, never a value) |
 | `tls_established` | `alpn`: the protocol the TLS handshake negotiated, `http/1.1`, or `null` when the client offered none |
 | `tls_handshake_failed` | none |
 | `credential_reloaded` | none: the token file changed |

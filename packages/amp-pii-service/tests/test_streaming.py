@@ -19,7 +19,7 @@ import httpx
 import pytest
 from amp_conformance import ServerSentEvent, assemble_stream, parse_sse, serve_asgi
 from amp_mock_model import create_app as create_mock_app
-from amp_pii_service.app import session_key
+from amp_pii_service.app import PII_DETECTIONS_HEADER, session_key
 from amp_pii_service.mapping import InMemoryMappingStore
 from amp_pii_service.pseudonyms import PATTERN
 from amp_pii_service.testing import (
@@ -121,6 +121,22 @@ def deltas(events: list[ServerSentEvent], field: str) -> list[str]:
 def echoed(received: Recorder) -> str:
     """What the mock echoed as text: the pseudonymized request."""
     return PREFIX + received.bodies[-1]["messages"][-1]["content"]
+
+
+def test_a_streamed_answer_tells_the_forwarder_how_many_values_its_request_held(
+    echo_chain: EchoChain, serve_pii: ServePii
+) -> None:
+    with (
+        echo_chain() as (upstream, _),
+        serve_pii(upstream) as pii,
+        httpx.Client(
+            base_url=pii, headers=forwarder_headers("run-stream-count"), timeout=30
+        ) as client,
+    ):
+        response = client.post("/v1/messages", json=ask("Ask Jonas Weber about it."))
+
+    assert response.headers["content-type"].startswith("text/event-stream")
+    assert response.headers[PII_DETECTIONS_HEADER] == "1"
 
 
 def test_a_pseudonym_split_across_two_deltas_is_re_identified(

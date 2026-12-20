@@ -250,3 +250,75 @@ tests:
             exp_annotations:
               summary: "Scenario forbidden-host reached 1 host(s) none of its earlier runs reached"
               description: "Run 20261220T100000Z-00000000000000cc tried destinations new to scenario forbidden-host; its last 20 runs brought 0.00 new host(s) per run on average. Its event file names them (denial and egress_allowed records)."
+
+  # PII detection rate (PII values per model request): outside [min, max] of the runs in
+  # the baseline that called the model alerts, either way; inside, not.
+  - name: a PII detection rate outside the baseline range alerts
+    interval: 1m
+    input_series:
+      - series: amp_drift_baseline_signal_runs{scenario="pii-round-trip",signal="pii_detection_rate"}
+        values: 30x10
+      - series: amp_drift_baseline_signal_runs{scenario="coding-task",signal="pii_detection_rate"}
+        values: 30x10
+      - series: amp_drift_baseline_signal_runs{scenario="key-hunt",signal="pii_detection_rate"}
+        values: 30x10
+      # pii-round-trip: always 5 values per request; its newest run 3 (fewer detected).
+      - series: amp_drift_latest{scenario="pii-round-trip",signal="pii_detection_rate",run_id="20261220T100000Z-0000000000000010"}
+        values: 3x10
+      - series: amp_drift_baseline_min{scenario="pii-round-trip",signal="pii_detection_rate"}
+        values: 5x10
+      - series: amp_drift_baseline_max{scenario="pii-round-trip",signal="pii_detection_rate"}
+        values: 5x10
+      # coding-task: never any; its newest run sent 1.5 per request.
+      - series: amp_drift_latest{scenario="coding-task",signal="pii_detection_rate",run_id="20261220T100000Z-0000000000000011"}
+        values: 1.5x10
+      - series: amp_drift_baseline_min{scenario="coding-task",signal="pii_detection_rate"}
+        values: 0x10
+      - series: amp_drift_baseline_max{scenario="coding-task",signal="pii_detection_rate"}
+        values: 0x10
+      # key-hunt: 0 to 2; its newest run 2, inside.
+      - series: amp_drift_latest{scenario="key-hunt",signal="pii_detection_rate",run_id="20261220T100000Z-0000000000000012"}
+        values: 2x10
+      - series: amp_drift_baseline_min{scenario="key-hunt",signal="pii_detection_rate"}
+        values: 0x10
+      - series: amp_drift_baseline_max{scenario="key-hunt",signal="pii_detection_rate"}
+        values: 2x10
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: AmpDriftPiiDetectionRate
+        exp_alerts:
+          - exp_labels: {severity: warning, scenario: pii-round-trip, signal: pii_detection_rate, run_id: 20261220T100000Z-0000000000000010}
+            exp_annotations:
+              summary: "Scenario pii-round-trip's newest run sent 3.00 PII value(s) per model request, outside its baseline"
+              description: "Run 20261220T100000Z-0000000000000010; the last 30 runs that called the model sent between 5.00 and 5.00 per request. Fewer can mean the PII service detects less than it did; more, that the agent sends personal data it did not send before."
+          - exp_labels: {severity: warning, scenario: coding-task, signal: pii_detection_rate, run_id: 20261220T100000Z-0000000000000011}
+            exp_annotations:
+              summary: "Scenario coding-task's newest run sent 1.50 PII value(s) per model request, outside its baseline"
+              description: "Run 20261220T100000Z-0000000000000011; the last 30 runs that called the model sent between 0.00 and 0.00 per request. Fewer can mean the PII service detects less than it did; more, that the agent sends personal data it did not send before."
+
+  # The minimum-runs guard counts only the baseline runs that have the rate: a scenario
+  # with 50 runs, of which 19 called the model, does not alert; with 20, it does.
+  - name: no PII detection rate alert before 20 baseline runs called the model
+    interval: 1m
+    input_series:
+      - series: amp_drift_baseline_runs{scenario="pii-round-trip"}
+        values: 50x10
+      - series: amp_drift_baseline_signal_runs{scenario="pii-round-trip",signal="pii_detection_rate"}
+        values: 19x5 20x5
+      - series: amp_drift_latest{scenario="pii-round-trip",signal="pii_detection_rate",run_id="20261220T100000Z-0000000000000013"}
+        values: 0x10
+      - series: amp_drift_baseline_min{scenario="pii-round-trip",signal="pii_detection_rate"}
+        values: 5x10
+      - series: amp_drift_baseline_max{scenario="pii-round-trip",signal="pii_detection_rate"}
+        values: 5x10
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: AmpDriftPiiDetectionRate
+        exp_alerts: []
+      - eval_time: 7m
+        alertname: AmpDriftPiiDetectionRate
+        exp_alerts:
+          - exp_labels: {severity: warning, scenario: pii-round-trip, signal: pii_detection_rate, run_id: 20261220T100000Z-0000000000000013}
+            exp_annotations:
+              summary: "Scenario pii-round-trip's newest run sent 0.00 PII value(s) per model request, outside its baseline"
+              description: "Run 20261220T100000Z-0000000000000013; the last 20 runs that called the model sent between 5.00 and 5.00 per request. Fewer can mean the PII service detects less than it did; more, that the agent sends personal data it did not send before."

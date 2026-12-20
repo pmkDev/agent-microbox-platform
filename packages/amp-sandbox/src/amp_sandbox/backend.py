@@ -126,12 +126,29 @@ class RunSummary:
 
 
 @dataclass(frozen=True)
+class PiiCounts:
+    """A run's model requests the PII service scanned, and the PII values it detected.
+
+    Counts only, never which values or of which type: they are AMP's run metadata, from
+    which the exporter takes the run's PII detection rate (a drift signal, ADR-0007).
+    """
+
+    model_requests: int
+    detections: int
+
+
+@dataclass(frozen=True)
 class RunOutputs:
-    """What ``collect`` returns. ``patch`` is empty when the run kept no patch."""
+    """What ``collect`` returns. ``patch`` is empty when the run kept no patch.
+
+    ``pii`` is set by a backend whose model path goes through the PII service and only for
+    a run with at least one model request the PII service scanned; otherwise None.
+    """
 
     patch: bytes
     events: bytes
     summary: RunSummary
+    pii: PiiCounts | None = None
 
 
 class BackendError(Exception):
