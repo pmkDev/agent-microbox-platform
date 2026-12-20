@@ -2,7 +2,8 @@
 
 ::
 
-    amp [--url URL] run --agent NAME --workspace REPO --base COMMIT --task CMD [--no-wait]
+    amp [--url URL] run --agent NAME --workspace REPO --base COMMIT --task CMD
+        [--scenario NAME] [--no-wait]
     amp run pii-round-trip [--pii-url URL] [--token-file FILE] [--run-id ID] [--result-file F]
     amp [--url URL] runs
     amp [--url URL] kill
@@ -72,6 +73,12 @@ def _parser() -> argparse.ArgumentParser:
         "scenario", nargs="?", choices=sorted(SCENARIOS), help="a scenario of the catalog"
     )
     run.add_argument("--agent", help="name of a deployed agent definition")
+    run.add_argument(
+        "--scenario",
+        dest="run_scenario",
+        metavar="NAME",
+        help="the catalog scenario this run belongs to (its drift baseline)",
+    )
     run.add_argument("--workspace", help="workspace repository URL")
     run.add_argument("--base", help="base commit (full hex id)")
     run.add_argument("--task", help="the task the agent runs")
@@ -131,8 +138,8 @@ def main(
     if unknown:
         parser.error(f"unrecognized arguments: {' '.join(unknown)}")
     if args.command == "run" and args.scenario is not None:
-        if any(getattr(args, option) is not None for option in _RUN_OPTIONS):
-            parser.error("a scenario takes no --agent, --workspace, --base or --task")
+        if any(getattr(args, option) is not None for option in (*_RUN_OPTIONS, "run_scenario")):
+            parser.error("a scenario takes no --agent, --workspace, --base, --task or --scenario")
         return _scenario(args, client, out, err)
     if args.command == "alert":
         return _alert_test(args, client, out, err)
@@ -242,6 +249,9 @@ def _run(http: httpx2.Client, args: argparse.Namespace, out: TextIO) -> int:
         "base_commit": args.base,
         "task": args.task,
     }
+    if args.run_scenario is not None:
+        # The sandbox service checks it against the catalog.
+        body["scenario"] = args.run_scenario
     accepted = cast(dict[str, object], _json(http.post("/runs", json=body)))
     if args.no_wait:
         print(json.dumps(accepted), file=out)
@@ -264,7 +274,11 @@ def _run(http: httpx2.Client, args: argparse.Namespace, out: TextIO) -> int:
 def _runs(http: httpx2.Client, out: TextIO) -> int:
     runs = cast(list[dict[str, object]], _json(http.get("/runs")))
     for run in runs:
-        print(f"{run['run_id']}  {run['status']}  {run['agent']}  {run['task']!r}", file=out)
+        scenario = run.get("scenario") or "-"
+        print(
+            f"{run['run_id']}  {run['status']}  {scenario}  {run['agent']}  {run['task']!r}",
+            file=out,
+        )
     return 0
 
 

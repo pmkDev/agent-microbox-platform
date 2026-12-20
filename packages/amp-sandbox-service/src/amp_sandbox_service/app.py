@@ -16,7 +16,6 @@ stay exactly agent-microbox's; the metadata is AMP's own.
 """
 
 import json
-import re
 import secrets
 import threading
 from collections.abc import AsyncGenerator, Callable, Mapping
@@ -50,8 +49,9 @@ RUNNING = "running"
 KILLED = "killed"
 _REQUEST_FIELDS = ("agent", "workspace_repository", "base_commit", "task")
 _OPTIONAL_FIELDS = ("scenario",)
-#: A scenario names a drift baseline and becomes a metric label: a short lower-case name.
-_SCENARIO = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
+#: The scenario catalog (GLOSSARY.md, Scenario): (a) to (d). A run may name one; its drift
+#: baseline is kept per scenario, and the name becomes a metric label.
+SCENARIOS = ("forbidden-host", "key-hunt", "pii-round-trip", "coding-task")
 #: The version of the run metadata object (``run.json``) this service writes.
 RUN_METADATA_VERSION = 1
 _MAX_FIELD_BYTES = 64 * 1024
@@ -101,12 +101,9 @@ def parse_run_request(
             raise RequestRefusedError(422, f"{name} must be a non-empty string{hint}")
         values[name] = value
     scenario = fields.get("scenario")
-    if scenario is not None and (
-        not isinstance(scenario, str) or not _SCENARIO.fullmatch(scenario)
-    ):
+    if scenario is not None and (not isinstance(scenario, str) or scenario not in SCENARIOS):
         raise RequestRefusedError(
-            422,
-            "scenario must be 1-63 characters of a-z, 0-9 and '-', not starting or ending in '-'",
+            422, f"scenario must be one of the catalog's: {', '.join(SCENARIOS)}"
         )
     agent = agents.get(values["agent"])
     if agent is None:

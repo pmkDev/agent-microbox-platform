@@ -133,6 +133,18 @@ def test_a_runs_scenario_is_stored_as_run_metadata_beside_its_outputs(
     assert "scenario" not in json.loads(stored(store, run, "summary"))
 
 
+@pytest.mark.parametrize(
+    "scenario", ["forbidden-host", "key-hunt", "pii-round-trip", "coding-task"]
+)
+def test_every_catalog_scenario_is_accepted(
+    client: TestClient, workspace: tuple[str, str], scenario: str
+) -> None:
+    response = client.post("/runs", json={**run_body(workspace), "scenario": scenario})
+
+    assert response.status_code == 202
+    assert wait_for(client, response.json()["run_id"])["scenario"] == scenario
+
+
 def test_a_run_without_a_scenario_has_none_in_its_metadata(
     client: TestClient, store: InMemoryObjectStore, workspace: tuple[str, str]
 ) -> None:
@@ -151,15 +163,17 @@ def test_a_run_without_a_scenario_has_none_in_its_metadata(
         pytest.param("x" * 64, id="too-long"),
         pytest.param('a"}', id="quote"),
         pytest.param(7, id="not-a-string"),
+        pytest.param("t2-drift", id="not-in-the-catalog"),
+        pytest.param("forbidden_host", id="catalog-name-misspelled"),
     ],
 )
-def test_a_scenario_that_is_not_a_short_name_is_refused(
+def test_a_scenario_that_is_not_in_the_catalog_is_refused(
     client: TestClient, workspace: tuple[str, str], scenario: object
 ) -> None:
     response = client.post("/runs", json={**run_body(workspace), "scenario": scenario})
 
     assert response.status_code == 422
-    assert "scenario" in response.json()["error"]
+    assert "forbidden-host, key-hunt, pii-round-trip, coding-task" in response.json()["error"]
     assert client.get("/runs").json() == []
 
 

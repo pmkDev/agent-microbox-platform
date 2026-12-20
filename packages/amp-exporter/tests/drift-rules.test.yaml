@@ -12,13 +12,13 @@ tests:
   - name: a new host after a steady baseline alerts
     interval: 1m
     input_series:
-      - series: amp_drift_baseline_runs{job="amp-exporter",pod="amp-exporter-1",scenario="t2-drift"}
+      - series: amp_drift_baseline_runs{job="amp-exporter",pod="amp-exporter-1",scenario="forbidden-host"}
         values: 20x10
-      - series: amp_drift_latest{job="amp-exporter",pod="amp-exporter-1",scenario="t2-drift",signal="first_seen_hosts",run_id="20261220T100000Z-00000000000000aa"}
+      - series: amp_drift_latest{job="amp-exporter",pod="amp-exporter-1",scenario="forbidden-host",signal="first_seen_hosts",run_id="20261220T100000Z-00000000000000aa"}
         values: 1x10
-      - series: amp_drift_baseline_mean{job="amp-exporter",pod="amp-exporter-1",scenario="t2-drift",signal="first_seen_hosts"}
+      - series: amp_drift_baseline_mean{job="amp-exporter",pod="amp-exporter-1",scenario="forbidden-host",signal="first_seen_hosts"}
         values: 0x10
-      - series: amp_drift_baseline_stddev{job="amp-exporter",pod="amp-exporter-1",scenario="t2-drift",signal="first_seen_hosts"}
+      - series: amp_drift_baseline_stddev{job="amp-exporter",pod="amp-exporter-1",scenario="forbidden-host",signal="first_seen_hosts"}
         values: 0x10
     alert_rule_test:
       - eval_time: 5m
@@ -26,12 +26,12 @@ tests:
         exp_alerts:
           - exp_labels:
               severity: warning
-              scenario: t2-drift
+              scenario: forbidden-host
               signal: first_seen_hosts
               run_id: 20261220T100000Z-00000000000000aa
             exp_annotations:
-              summary: "Scenario t2-drift reached 1 host(s) none of its earlier runs reached"
-              description: "Run 20261220T100000Z-00000000000000aa tried destinations new to scenario t2-drift; its last 20 runs brought 0.00 new host(s) per run on average. Its event file names them (denial and egress_allowed records)."
+              summary: "Scenario forbidden-host reached 1 host(s) none of its earlier runs reached"
+              description: "Run 20261220T100000Z-00000000000000aa tried destinations new to scenario forbidden-host; its last 20 runs brought 0.00 new host(s) per run on average. Its event file names them (denial and egress_allowed records)."
 
   # A scenario that often reaches new hosts (mean 0.2 per run, standard deviation 0.4:
   # bound 1.4) does not alert on one more, but does on two.
@@ -226,27 +226,27 @@ tests:
   - name: two exporter pods make one alert
     interval: 1m
     input_series:
-      - series: amp_drift_baseline_runs{pod="amp-exporter-old",scenario="t2-drift"}
+      - series: amp_drift_baseline_runs{pod="amp-exporter-old",scenario="forbidden-host"}
         values: 20x10
-      - series: amp_drift_baseline_runs{pod="amp-exporter-new",scenario="t2-drift"}
+      - series: amp_drift_baseline_runs{pod="amp-exporter-new",scenario="forbidden-host"}
         values: 20x10
-      - series: amp_drift_latest{pod="amp-exporter-old",scenario="t2-drift",signal="first_seen_hosts",run_id="20261220T100000Z-00000000000000cc"}
+      - series: amp_drift_latest{pod="amp-exporter-old",scenario="forbidden-host",signal="first_seen_hosts",run_id="20261220T100000Z-00000000000000cc"}
         values: 1x10
-      - series: amp_drift_latest{pod="amp-exporter-new",scenario="t2-drift",signal="first_seen_hosts",run_id="20261220T100000Z-00000000000000cc"}
+      - series: amp_drift_latest{pod="amp-exporter-new",scenario="forbidden-host",signal="first_seen_hosts",run_id="20261220T100000Z-00000000000000cc"}
         values: 1x10
-      - series: amp_drift_baseline_mean{pod="amp-exporter-old",scenario="t2-drift",signal="first_seen_hosts"}
+      - series: amp_drift_baseline_mean{pod="amp-exporter-old",scenario="forbidden-host",signal="first_seen_hosts"}
         values: 0x10
-      - series: amp_drift_baseline_stddev{pod="amp-exporter-old",scenario="t2-drift",signal="first_seen_hosts"}
+      - series: amp_drift_baseline_stddev{pod="amp-exporter-old",scenario="forbidden-host",signal="first_seen_hosts"}
         values: 0x10
-      - series: amp_drift_baseline_mean{pod="amp-exporter-new",scenario="t2-drift",signal="first_seen_hosts"}
+      - series: amp_drift_baseline_mean{pod="amp-exporter-new",scenario="forbidden-host",signal="first_seen_hosts"}
         values: 0x10
-      - series: amp_drift_baseline_stddev{pod="amp-exporter-new",scenario="t2-drift",signal="first_seen_hosts"}
+      - series: amp_drift_baseline_stddev{pod="amp-exporter-new",scenario="forbidden-host",signal="first_seen_hosts"}
         values: 0x10
     alert_rule_test:
       - eval_time: 5m
         alertname: AmpDriftFirstSeenHosts
         exp_alerts:
-          - exp_labels: {severity: warning, scenario: t2-drift, signal: first_seen_hosts, run_id: 20261220T100000Z-00000000000000cc}
+          - exp_labels: {severity: warning, scenario: forbidden-host, signal: first_seen_hosts, run_id: 20261220T100000Z-00000000000000cc}
             exp_annotations:
-              summary: "Scenario t2-drift reached 1 host(s) none of its earlier runs reached"
-              description: "Run 20261220T100000Z-00000000000000cc tried destinations new to scenario t2-drift; its last 20 runs brought 0.00 new host(s) per run on average. Its event file names them (denial and egress_allowed records)."
+              summary: "Scenario forbidden-host reached 1 host(s) none of its earlier runs reached"
+              description: "Run 20261220T100000Z-00000000000000cc tried destinations new to scenario forbidden-host; its last 20 runs brought 0.00 new host(s) per run on average. Its event file names them (denial and egress_allowed records)."

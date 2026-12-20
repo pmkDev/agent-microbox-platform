@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # T2: a provoked behavioral drift reaches the Slack webhook (ADR-0007, issue #19). Seeds a
-# baseline of runs of scenario t2-drift through the sandbox service (fake backend), each
-# denied the same host; then one run of the same scenario that also tries a host no earlier
-# run tried. The exporter turns the stored runs into drift gauges, Prometheus's rules
+# baseline of runs of the catalog scenario forbidden-host through the sandbox service (fake
+# backend), each denied the same host; then one run of the same scenario that also tries a
+# host no earlier run tried. The exporter turns the stored runs into drift gauges, Prometheus's rules
 # compare the newest run with its baseline, and AmpDriftFirstSeenHosts for that run must
 # arrive at the webhook stub through Alertmanager's Slack receiver.
 #
@@ -11,7 +11,7 @@
 set -euo pipefail
 
 kubectl() { k3s kubectl "$@"; }
-scenario=t2-drift
+scenario=forbidden-host
 # The rules' minimum-runs guard is 20: the drift run's baseline is exactly these runs.
 seeds=20
 workspace=/tmp/t2-drift-workspace
@@ -74,7 +74,7 @@ reach() {
 
 ids=()
 for _ in $(seq "$seeds"); do
-  ids+=("$(submit "$(reach "['known.t2-drift.example']")")")
+  ids+=("$(submit "$(reach "['known.drift.example']")")")
 done
 wait_done "${ids[@]}"
 echo "$seeds baseline runs of $scenario done"
@@ -97,7 +97,7 @@ if kubectl logs --namespace amp-monitoring amp-alert-webhook-stub | grep -qF Amp
   exit 1
 fi
 
-drift=$(submit "$(reach "['known.t2-drift.example', 'new.t2-drift.example']")")
+drift=$(submit "$(reach "['known.drift.example', 'new.drift.example']")")
 wait_done "$drift"
 echo "drift run $drift done"
 

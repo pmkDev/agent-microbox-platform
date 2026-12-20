@@ -78,7 +78,7 @@ jobs:
           done
           k3s kubectl logs --namespace amp-monitoring amp-alert-webhook-stub | grep -F "$test_id"
 
-      # Behavioral drift (ADR-0007): a baseline of runs of one scenario through the sandbox
+      # Behavioral drift (ADR-0007): a baseline of runs of one catalog scenario through the sandbox
       # service (fake backend), then a run that tries a host none of them tried; the drift
       # alert for that run must arrive at the same stub.
       - name: A provoked drift reaches the webhook
