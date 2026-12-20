@@ -26,9 +26,13 @@ environments:
           endpoints: []
         monitoring:
           enabled: true
+        # The sandbox backend; in lite mode the Worker's address on the node and a SHA-256
+        # prefix of its tokens (never a token), which restarts the pods that hold one when
+        # ./setup replaces them.
         sandbox:
           backend: fake
           workerAddress: ""
+          workerTokenDigest: ""
         # Full mode's microVM backend (./setup --mode full): the KVM device plugin, the run
         # namespace's forwarder configuration and image egress, and the sandbox service's
         # backend. kvmGroup is the host's kvm GID (0: none).

@@ -17,3 +17,4 @@ One file per decision, `NNNN-short-title.md`, with status, date, context, decisi
 | [0011](0011-kvm-device-plugin-runtime-default-profiles.md) | /dev/kvm through a device plugin; run pods under restricted Pod Security and the runtime's default profiles |
 | [0012](0012-microvm-run-pods-fetch-their-image.md) | microVM run pods reach public HTTPS for microbox's image fetch and signature check |
 | [0013](0013-ci-evidence-federates-in-its-own-environment.md) | The CI evidence run federates in its own environment, with its own rule |
+| [0014](0014-lite-mode-worker-calls-the-pii-service.md) | In local lite mode the Worker calls the PII service as a forwarder (proposed) |

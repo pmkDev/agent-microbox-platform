@@ -3,15 +3,18 @@
 Forwarders present their pod's projected, audience-bound service-account token; the RAG
 agent presents its own in-cluster service-account token. In the cluster a
 :class:`TokenReviewVerifier` asks the Kubernetes API whether the token is valid for the
-PII service's audience and maps the service account to a caller kind. On Cloudflare
-Containers, in the live demo, there is no Kubernetes: a :class:`SharedTokenVerifier`
-accepts the one token the demo's Worker gave the container when it started it. T1 tests
-use a :class:`StaticVerifier` with dummy tokens.
+PII service's audience and maps the service account to a caller kind. A
+:class:`SharedTokenVerifier` accepts the one token of a container backend's Worker, which
+has no service account: on Cloudflare Containers, in the live demo, the token the demo's
+Worker gave the container when it started it (the RAG agent's kind); in local lite mode the
+token ./setup generated for the Worker under ``wrangler dev`` (the forwarder's kind), next
+to TokenReview for everyone else (:class:`AnyOfVerifier`). T1 tests use a
+:class:`StaticVerifier` with dummy tokens.
 """
 
 import hmac
 import ssl
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, Protocol, cast
@@ -50,24 +53,49 @@ class StaticVerifier:
 
 
 class SharedTokenVerifier:
-    """One caller, the live demo's Worker, known by a token it shares with this service.
+    """One caller, a container backend's Worker, known by a token it shares with this service.
 
-    The Worker makes a random token each time it starts the PII service's container and
-    passes it in the container's environment; the Worker is the only one that can reach
-    the container. It calls as the RAG agent does: a chat session per visitor run, and
-    ``/amp/v1/pseudonymize`` for what the model saw. Compared in constant time.
+    - ``kind="rag-agent"`` (the live demo): the Worker makes a random token each time it
+      starts the PII service's container and passes it in the container's environment; the
+      Worker is the only one that can reach the container. It calls as the RAG agent does:
+      a chat session per visitor run, and ``/amp/v1/pseudonymize`` for what the model saw.
+    - ``kind="forwarder"`` (local lite mode): ./setup generates the token once, keeps it in
+      a cluster Secret and gives it to the Worker under ``wrangler dev``, which calls as a
+      run's forwarder does: ``X-Run-Id`` names the run, and the pseudonymize endpoint is
+      refused.
+
+    Each kind has its own principal, so its sessions never meet another caller's.
+    Compared in constant time.
     """
 
-    PRINCIPAL = "live-demo-worker"
+    PRINCIPALS: Mapping[CallerKind, str] = {
+        "rag-agent": "live-demo-worker",
+        "forwarder": "lite-mode-worker",
+    }
 
-    def __init__(self, token: str) -> None:
+    def __init__(self, token: str, *, kind: CallerKind = "rag-agent") -> None:
         if len(token) < 32:
             raise ValueError("the shared token must be at least 32 characters")
         self._token = token.encode()
+        self._caller = Caller(principal=self.PRINCIPALS[kind], kind=kind)
 
     async def verify(self, token: str) -> Caller | None:
         if hmac.compare_digest(token.encode(), self._token):
-            return Caller(principal=self.PRINCIPAL, kind="rag-agent")
+            return self._caller
+        return None
+
+
+class AnyOfVerifier:
+    """Asks each verifier in turn; the first that knows the token names the caller."""
+
+    def __init__(self, verifiers: Sequence[Verifier]) -> None:
+        self._verifiers = list(verifiers)
+
+    async def verify(self, token: str) -> Caller | None:
+        for verifier in self._verifiers:
+            caller = await verifier.verify(token)
+            if caller is not None:
+                return caller
         return None
 
 

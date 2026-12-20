@@ -15,6 +15,10 @@ spec:
         {{- if eq .Values.backend "microvm" }}
         checksum/microvm: {{ include (print $.Template.BasePath "/microvm-configmap.yaml") . | sha256sum }}
         {{- end }}
+        {{- if eq .Values.backend "container" }}
+        # It reads the Worker's token once, at start: a new token restarts it.
+        amp.pmkdev.github.io/worker-token-digest: {{ .Values.worker.tokenDigest | quote }}
+        {{- end }}
     spec:
       {{- if eq .Values.backend "microvm" }}
       # Its own token, for the API server: the microVM backend's Jobs (templates/rbac.yaml).

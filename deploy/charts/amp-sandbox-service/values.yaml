@@ -28,6 +28,8 @@ worker:
   port: 8787
   # A Secret in the release namespace holding the token the Worker expects, under `token`.
   tokenSecret: amp-sandbox-worker-token
+  # A SHA-256 prefix of the Worker's tokens (never a token), set by ./setup.
+  tokenDigest: ""
 
 resources:
   requests: {cpu: 50m, memory: 64Mi}

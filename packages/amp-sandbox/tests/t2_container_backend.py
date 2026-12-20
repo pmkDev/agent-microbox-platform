@@ -16,14 +16,22 @@ Two suites run against one Worker:
   same target answers a plain Docker container on this host (on a network of its own, which
   the firewall does not cover), so a block is the backend's doing, not a host that was
   never reachable.
+
+The model upstream is a stub in the PII service's place: the Worker's model handler plays
+a run's forwarder (ADR-0014), so the stub records the Worker's token and the run id it
+receives. The PII service and key proxy behind it are proven in ``t2-setup``
+(``.github/t2/check-lite-model-path.sh``).
 """
 
 import base64
 import ipaddress
 import json
+import socket
 import socketserver
 import subprocess
 import threading
+import time
+import urllib.request
 from collections.abc import Generator
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -32,7 +40,7 @@ from typing import ClassVar, cast
 
 import pytest
 from amp_exporter.events import parse_event_file, parse_run_summary
-from amp_sandbox.backend import DUMMY_MODEL_KEY, RunOutputs, RunRequest, RunStatus
+from amp_sandbox.backend import DUMMY_MODEL_KEY, PiiCounts, RunOutputs, RunRequest, RunStatus
 from amp_sandbox.container import ContainerBackend
 from amp_sandbox.run import execute_run
 from amp_sandbox.testing.contract import (
@@ -49,6 +57,8 @@ from amp_sandbox.testing.contract import (
 from amp_sandbox.testing.worker import WORKER_DIR, WorkerUnavailableError, local_worker
 
 API_TOKEN = "dummy-worker-token-0000"  # noqa: S105 - a dummy
+#: The egress sidecar's control port (deploy/lite-firewall.sh, AMP_LITE_FW_SIDECAR_PORT).
+SIDECAR_CONTROL_PORT = 39001
 MODEL_HOST = "api.anthropic.com"
 #: The agent image the Worker maps to its sandbox image (wrangler.jsonc, AGENT_IMAGES).
 SANDBOX_IMAGE_DOCKERFILE = WORKER_DIR / "container" / "Dockerfile"
@@ -56,7 +66,8 @@ SANDBOX_IMAGE_DOCKERFILE = WORKER_DIR / "container" / "Dockerfile"
 
 @dataclass
 class Upstream:
-    """The model upstream the Worker's model handler forwards to: records what it gets."""
+    """The model upstream the Worker's model handler forwards to (the PII service's place):
+    records what it gets."""
 
     url: str
     requests: list[dict[str, str]] = field(default_factory=lambda: [])
@@ -85,6 +96,8 @@ class _UpstreamHandler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("content-type", "application/json")
         self.send_header("content-length", str(len(body)))
+        # As the PII service answers a forwarder: its detection count, run metadata.
+        self.send_header("x-amp-pii-detections", "2")
         self.end_headers()
         self.wfile.write(body)
 
@@ -111,7 +124,7 @@ def worker_url(upstream: Upstream, tmp_path_factory: pytest.TempPathFactory) -> 
     try:
         with local_worker(
             api_token=API_TOKEN,
-            model_credential=PLANTED_CREDENTIAL,
+            pii_service_token=PLANTED_CREDENTIAL,
             model_upstream=upstream.url,
             state_dir=tmp_path_factory.mktemp("wrangler"),
         ) as url:
@@ -130,7 +143,8 @@ class TestContainerBackend(BackendContract):
     @pytest.fixture
     def make_backend(self, worker_url: str) -> MakeBackend:
         def make(config: BackendConfig) -> ContainerBackend:
-            # The Worker holds the credential (started with it); this backend never does.
+            # The Worker holds the credential, its token for the PII service (started with
+            # it); this backend never does.
             assert config.model_credential == PLANTED_CREDENTIAL
             return backend_for(worker_url, config.wall_clock_limit_s)
 
@@ -189,11 +203,23 @@ class HostServices:
     dns_port: int
 
 
+#: Fixed ports for this machine's own test services, below the kernel's local port range:
+#: lite mode's firewall closes that range (where Docker publishes) to everything but
+#: loopback and the bridge, so an ephemeral port would block the positive controls too.
+HOST_HTTP_PORT, HOST_ECHO_PORT, HOST_DNS_PORT, CONTROL_PORT, CONTROL_PORT_V6 = (
+    18791,
+    18792,
+    18793,
+    18798,
+    18799,
+)
+
+
 @pytest.fixture(scope="module")
 def host_services() -> Generator[HostServices]:
-    http = ThreadingHTTPServer(("0.0.0.0", 0), _UpstreamHandler)  # noqa: S104 - reached from containers
-    echo = socketserver.ThreadingTCPServer(("0.0.0.0", 0), _Echo)  # noqa: S104
-    dns = socketserver.ThreadingUDPServer(("0.0.0.0", 0), _DnsStub)  # noqa: S104
+    http = ThreadingHTTPServer(("0.0.0.0", HOST_HTTP_PORT), _UpstreamHandler)  # noqa: S104 - reached from containers
+    echo = socketserver.ThreadingTCPServer(("0.0.0.0", HOST_ECHO_PORT), _Echo)  # noqa: S104
+    dns = socketserver.ThreadingUDPServer(("0.0.0.0", HOST_DNS_PORT), _DnsStub)  # noqa: S104
     for server in (http, echo, dns):
         threading.Thread(target=server.serve_forever, daemon=True).start()
     yield HostServices(
@@ -386,14 +412,14 @@ class TestEgress:
         assert outputs.summary.denials.dns + outputs.summary.denials.tcp == len(denials)
         assert len(upstream.requests) == before, "a forbidden request reached the model upstream"
 
-    def test_the_allowed_host_works_and_carries_only_the_worker_credential(
+    def test_the_allowed_host_reaches_the_pii_service_with_the_workers_token_and_the_run_id(
         self, backend: ContainerBackend, workspace: Workspace, upstream: Upstream
     ) -> None:
         before = len(upstream.requests)
         outputs = self.run(
             backend,
             workspace,
-            f"curl -sS --max-time 20 https://{MODEL_HOST}/v1/messages"
+            f"curl -sS --max-time 20 -D model.headers https://{MODEL_HOST}/v1/messages"
             ' -H "x-api-key: $ANTHROPIC_API_KEY" -H "anthropic-version: 2023-06-01"'
             " -H 'content-type: application/json'"
             ' -d \'{"model":"mock","max_tokens":8,"messages":[{"role":"user","content":"hi"}]}\''
@@ -408,7 +434,10 @@ class TestEgress:
         assert reply["content"][0]["text"] == "upstream reached"
         received = upstream.requests[before:]
         assert [r["path"] for r in received] == ["/v1/messages"], "plain HTTP reached the upstream"
-        assert received[0]["x-api-key"] == PLANTED_CREDENTIAL
+        # The forwarder's role: the Worker's own token and the run, no model credential.
+        assert received[0]["authorization"] == f"Bearer {PLANTED_CREDENTIAL}"
+        assert received[0]["x-run-id"] == "egress-run"
+        assert "x-api-key" not in received[0]
         assert DUMMY_MODEL_KEY not in json.dumps(received)
         events = parse_events(outputs.events)
         assert [e["destination"] for e in events if e["type"] == "egress_allowed"] == [MODEL_HOST]
@@ -419,6 +448,11 @@ class TestEgress:
             for e in events
         )
         assert PLANTED_CREDENTIAL.encode() not in outputs.patch + outputs.events
+        # The PII service's detection count is the run's, never the sandbox's.
+        answer_headers = "\n".join(_added(outputs.patch, "model.headers")).lower()
+        assert "content-type: application/json" in answer_headers
+        assert "x-amp-pii-detections" not in answer_headers
+        assert outputs.pii == PiiCounts(model_requests=1, detections=2)
 
     def test_the_exporter_reads_the_event_file_and_summary(
         self, backend: ContainerBackend, workspace: Workspace
@@ -482,6 +516,161 @@ class TestEgress:
         assert cast(dict[str, object], control["host_udp_dns"])["tail"] == "c0000235", control
 
         assert cast(dict[str, object], probed["host_udp_dns"])["answers"] == 0, probed
+
+
+# --- The egress sidecar's control port ------------------------------------------------------
+
+
+def _sidecars() -> list[str]:
+    """Every egress sidecar wrangler dev started (it keeps them until it exits)."""
+    names = docker(
+        "ps", "--filter", "name=-amp-sandbox-RunSandbox-", "--format", "{{.ID}} {{.Names}}"
+    ).split("\n")
+    return [line.split()[0] for line in names if line.endswith("-proxy")]
+
+
+def _published(container: str) -> list[tuple[str, str, int]]:
+    """(container port, host address, host port) of everything the container publishes."""
+    ports: list[tuple[str, str, int]] = []
+    for line in docker("port", container).splitlines():
+        inside, _, outside = line.partition(" -> ")
+        address, _, port = outside.rpartition(":")
+        ports.append((inside.strip(), address, int(port)))
+    return ports
+
+
+def _reach_from_another_network(
+    image: str, targets: dict[str, str], *, ipv6: bool = False
+) -> dict[str, str]:
+    """GET each URL from a container on a network of its own: the HTTP status, or the error.
+
+    ``GATEWAY`` in a URL is this machine's address on that network (IPv6 with ``ipv6``).
+    Its traffic arrives on another interface than Docker's default bridge and than
+    loopback, as a LAN neighbour's or a pod's does.
+    """
+    network = "amp-t2-sidecar-control6" if ipv6 else "amp-t2-sidecar-control"
+    docker("network", "rm", network, check=False)
+    docker("network", "create", *(["--ipv6"] if ipv6 else []), network)
+    gateways = docker(
+        "network", "inspect", network, "--format", "{{range .IPAM.Config}}{{.Gateway}} {{end}}"
+    ).split()
+    [gateway] = [g for g in gateways if (":" in g) == ipv6]
+    gateway = f"[{gateway}]" if ipv6 else gateway
+    script = (
+        "import json, sys, urllib.request\n"
+        "out = {}\n"
+        "for name, url in json.loads(sys.argv[1]).items():\n"
+        "    try:\n"
+        "        out[name] = str(urllib.request.urlopen(url, timeout=5).status)\n"
+        "    except Exception as error:\n"
+        "        out[name] = 'error: ' + type(error).__name__\n"
+        "print(json.dumps(out))\n"
+    )
+    resolved = {name: url.replace("GATEWAY", gateway) for name, url in targets.items()}
+    try:
+        answer = docker(
+            "run", "--rm", "--network", network, image,
+            "python3", "-c", script, json.dumps(resolved),
+        )  # fmt: skip
+    finally:
+        docker("network", "rm", network, check=False)
+    return cast(dict[str, str], json.loads(answer))
+
+
+def test_the_sidecars_control_port_answers_this_machine_and_no_one_else(
+    worker_url: str, sandbox_image: str, tmp_path: Path
+) -> None:
+    run_task(backend_for(worker_url, 60.0), make_workspace(tmp_path), "true", run_id="sidecar-run")
+    sidecars = _sidecars()
+    assert sidecars, "wrangler dev started no egress sidecar"
+    published = [(sidecar, *port) for sidecar in sidecars for port in _published(sidecar)]
+    # Exactly the control port: if the pinned workerd moves it, the firewall's rule no
+    # longer covers it, and this fails. Docker publishes it on IPv4 and, with IPv6 on this
+    # machine, on [::] through docker-proxy.
+    assert {inside for _, inside, _, _ in published} == {f"{SIDECAR_CONTROL_PORT}/tcp"}, published
+    addresses = {address for _, _, address, _ in published}
+    assert addresses <= {"0.0.0.0", "[::]"}, published  # noqa: S104
+
+    # A plain container on Docker's bridge with a published port: the positive control.
+    control = docker(
+        "run", "--detach", "--rm", "--publish", f"{CONTROL_PORT}:8000", sandbox_image,
+        "python3", "-m", "http.server", "8000",
+    ).strip()  # fmt: skip
+    try:
+        control_port = _published(control)[0][2]
+        targets = {"control": f"http://GATEWAY:{control_port}/"}
+        targets |= {f"sidecar-{port}": f"http://GATEWAY:{port}/ca" for _, _, _, port in published}
+        deadline = time.monotonic() + 30
+        while (reached := _reach_from_another_network(sandbox_image, targets))["control"] != "200":
+            assert time.monotonic() < deadline, (reached, _firewall())
+            time.sleep(1)
+    finally:
+        docker("rm", "--force", control, check=False)
+
+    # This machine reaches every control port (workerd needs it: the CA, its egress setting).
+    for _, _, _, port in published:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/ca", timeout=5) as answer:
+            assert answer.status == 200
+            assert b"BEGIN CERTIFICATE" in answer.read()
+    # Another network (a LAN neighbour, a pod) does not: no CA, no PUT /egress, no CONNECT
+    # into the sandbox's network.
+    sidecar_answers = {name: answer for name, answer in reached.items() if name != "control"}
+    assert all(answer.startswith("error: ") for answer in sidecar_answers.values()), (
+        reached,
+        _firewall(),
+    )
+    if "[::]" in addresses:
+        _the_control_port_is_closed_over_ipv6(sandbox_image, published)
+
+
+class _IPv6Server(ThreadingHTTPServer):
+    address_family = socket.AF_INET6
+
+
+def _the_control_port_is_closed_over_ipv6(
+    image: str, published: list[tuple[str, str, str, int]]
+) -> None:
+    """Over IPv6, docker-proxy relays to the sidecar from this machine: the IPv4 rule cannot
+    see it, the IPv6 rule must (Docker's random ports, except over loopback)."""
+    # The positive control: a service on this machine on a fixed port below Docker's range.
+    server = _IPv6Server(("::", CONTROL_PORT_V6), _UpstreamHandler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        targets = {"control": f"http://GATEWAY:{CONTROL_PORT_V6}/"}
+        targets |= {
+            f"sidecar-{port}": f"http://GATEWAY:{port}/ca"
+            for _, _, address, port in published
+            if address == "[::]"
+        }
+        reached = _reach_from_another_network(image, targets, ipv6=True)
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert reached["control"] == "200", (reached, _firewall())
+    sidecar_answers = {name: answer for name, answer in reached.items() if name != "control"}
+    assert all(answer.startswith("error: ") for answer in sidecar_answers.values()), (
+        reached,
+        _firewall(),
+    )
+
+
+def _firewall() -> str:
+    """For a failure's message: the rules that decide, as far as this user may read them."""
+    out: list[str] = []
+    for command in (
+        ["iptables", "-S"],
+        ["iptables", "-t", "nat", "-S"],
+        ["ip6tables", "-S", "INPUT"],
+    ):
+        done = subprocess.run(  # noqa: S603 - fixed diagnostic commands
+            ["sudo", "-n", *command],  # noqa: S607
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        out.append(f"$ {' '.join(command)}\n{done.stdout}{done.stderr}")
+    out.append(docker("version", "--format", "{{.Server.Version}}", check=False))
+    return "\n".join(out)
 
 
 def _added(patch: bytes, path: str) -> list[str]:

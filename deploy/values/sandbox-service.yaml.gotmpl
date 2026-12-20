@@ -4,6 +4,7 @@
 backend: {{ .Values.sandbox.backend | quote }}
 worker:
   address: {{ .Values.sandbox.workerAddress | quote }}
+  tokenDigest: {{ .Values.sandbox.workerTokenDigest | default "" | quote }}
 microvm:
   kvmGroup: {{ .Values.microvm.kvmGroup }}
   {{- with .Values.kubeApiServer.endpoints }}

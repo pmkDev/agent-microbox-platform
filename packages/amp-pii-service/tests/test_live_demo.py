@@ -91,13 +91,15 @@ def test_the_demo_configuration_refuses_to_start_without_a_strong_token(
     assert "at least 32 characters" in capsys.readouterr().err
 
 
-def test_the_worker_token_replaces_service_accounts_and_does_not_join_them(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+def test_the_demo_configuration_names_no_service_account(
+    detector: Detector, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # Without service accounts the Worker's token is the only way in. (Local lite mode
+    # joins it to them: tests/test_lite_worker.py.)
     monkeypatch.setenv("AMP_PII_WORKER_TOKEN", WORKER_TOKEN)
-    with pytest.raises(SystemExit):
-        build([*_DEMO_ARGS, "--forwarder-account", "system:serviceaccount:amp-runs:forwarder"])
-    assert "replaces the service accounts" in capsys.readouterr().err
+    _, args, _ = build(_DEMO_ARGS)
+    assert (args.forwarder_account, args.rag_agent_account) == ([], [])
+    assert args.worker_kind == "rag-agent"
 
 
 def test_a_missing_upstream_ca_file_is_refused(

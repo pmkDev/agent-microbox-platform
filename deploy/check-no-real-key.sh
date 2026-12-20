@@ -6,7 +6,9 @@
 #      (dummy-<letters, digits, dashes>). The key proxy's credential is one of them. One
 #      exception, by name and shape: amp/amp-langfuse-keys holds the local Langfuse
 #      project's keys, which ./setup generates (pk-lf-<uuid>, sk-lf-<uuid>); they open
-#      nothing outside the cluster. Full mode's amp-runs/amp-forwarder-tls is a
+#      nothing outside the cluster. So do lite mode's two tokens for the Worker, which
+#      ./setup generates too (amp-lite-<64 hex>, deploy/lite.sh): the sandbox service's for
+#      the Worker and the Worker's for the PII service. Full mode's amp-runs/amp-forwarder-tls is a
 #      kubernetes.io/tls Secret, the forwarder's server certificate and key, not a
 #      credential: it is not checked here.
 #   2. No Secret, ConfigMap, Helm release record or pod spec anywhere in the cluster holds
@@ -26,6 +28,8 @@ uuid='[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
 declare -A generated=(
   [amp/amp-langfuse-keys/public-key]="^pk-lf-$uuid\$"
   [amp/amp-langfuse-keys/secret-key]="^sk-lf-$uuid\$"
+  [amp/amp-sandbox-worker-token/token]='^amp-lite-[0-9a-f]{64}$'
+  [amp/amp-pii-worker-token/token]='^amp-lite-[0-9a-f]{64}$'
 )
 # amp_common.keys.ANTHROPIC_KEY_SHAPE (packages/amp-common/tests/test_keys.py keeps them equal).
 real_key='sk-ant-[A-Za-z0-9_-]{8,}'
@@ -46,7 +50,7 @@ for namespace in "${namespaces[@]}"; do
     fi
   done < <("${kubectl[@]}" get secrets --namespace "$namespace" --output go-template='{{range .items}}{{if eq .type "Opaque"}}{{$name := .metadata.name}}{{range $key, $value := .data}}{{$name}}/{{$key}}={{$value | base64decode}}{{"\n"}}{{end}}{{end}}{{end}}')
 done
-echo "AMP Secrets: $values value(s) in ${namespaces[*]}, every one a dummy (or a generated Langfuse key) unless listed above"
+echo "AMP Secrets: $values value(s) in ${namespaces[*]}, every one a dummy (or a generated Langfuse key or lite-mode token) unless listed above"
 
 # 2. Nothing shaped like a real key, cluster-wide.
 matches() { grep -Ec -e "$real_key" || true; }

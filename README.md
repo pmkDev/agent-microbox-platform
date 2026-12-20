@@ -43,6 +43,7 @@ flowchart LR
     lite["lite mode: wrangler dev<br>one container per run"]
     ollama["Ollama on an NVIDIA GPU<br>optional upstream"]
     sandbox -. "lite mode, instead of microVMs" .-> lite
+    lite -- "model calls, as a forwarder" --> pii
     keyproxy -. "optional" .-> ollama
   end
   claude["Claude API<br>only from CI and the live demo"]
@@ -52,7 +53,7 @@ flowchart LR
 ```
 
 - **Full mode** (KVM present): each run is a Kubernetes Job whose pod runs agent-microbox with the forwarder ([microVM backend](docs/microvm-backend.md)). The box reaches only the forwarder on its loopback; the forwarder adds the run's identity and passes model calls to the PII service, which pseudonymizes personal data and re-identifies the answer, and on to the key proxy, which injects the credential. On your machine that credential is a dummy and the upstream is a deterministic mock model, or Ollama on your GPU ([ADR-0002](docs/adr/0002-model-path-forwarder-pii-service-key-proxy.md), [ADR-0006](docs/adr/0006-no-real-credential-on-developer-machine.md)).
-- **Lite mode** (no KVM): the same platform, but runs are containers through the Cloudflare Sandbox SDK under `wrangler dev` ([container backend](docs/container-backend.md)). **Containers share the host kernel and isolate less than microVMs.**
+- **Lite mode** (no KVM): the same platform, but runs are containers through the Cloudflare Sandbox SDK under `wrangler dev` ([container backend](docs/container-backend.md)). Their model calls take the same path: the Worker passes them to the PII service as a forwarder does, with the run's identity and a token of its own ([ADR-0014](docs/adr/0014-lite-mode-worker-calls-the-pii-service.md)). **Containers share the host kernel and isolate less than microVMs.**
 - The diagram is the Mermaid source above; GitHub renders it.
 
 ## What it shows, and the proof

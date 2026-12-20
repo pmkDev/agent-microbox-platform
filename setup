@@ -9,7 +9,8 @@
 # PII round trip and one run of each catalog scenario) and the alert test with their evidence, and the check that no real key is in the cluster.
 #
 # Full and lite mode deploy the same stack and differ in the sandbox backend: lite mode
-# runs the container backend's Worker under `wrangler dev` on this machine (deploy/lite.sh);
+# runs the container backend's Worker under `wrangler dev` on this machine (deploy/lite.sh),
+# whose sandboxes' model calls take the same path as full mode's (PII service, key proxy);
 # full mode runs agent-microbox in one Kubernetes Job per run, with the forwarder and
 # /dev/kvm through the KVM device plugin (deploy/microvm.sh, docs/microvm-backend.md).
 # Nothing here needs or accepts a real API key.
@@ -360,9 +361,6 @@ dummy_secret() {
 }
 dummy_secret amp-model-credential credential "$AMP_DUMMY_CREDENTIAL" "the key proxy's model credential"
 dummy_secret amp-rag-postgres password dummy-postgres-0000 "the RAG agent's Postgres password"
-if [ "$mode" = lite ]; then
-  dummy_secret amp-sandbox-worker-token token "$AMP_LITE_WORKER_TOKEN" "the sandbox service's token for the Worker"
-fi
 if [ "$mode" = full ]; then
   # Not a credential: the forwarder's server certificate for the box's host service.
   amp_microvm_forwarder_tls
@@ -381,11 +379,14 @@ amp_step "The RAG agent's corpus: $([ -n "$corpus" ] && echo "a job-radar snapsh
   echo "the invented one (ADR-0008)")"
 amp_corpus_configure "$corpus" "$image_tag"
 
-# --- 9c. Lite mode: the container backend's Worker ---------------------------------------
-# Before the platform, so the sandbox service finds its Worker; after k3s, whose cni0
-# bridge address the Worker listens on.
+# --- 9c. Lite mode: the container backend's Worker, before the platform ------------------
+# Its tokens, before the platform: the sandbox service and the PII service mount them. The
+# Worker itself starts after the platform (10b), because it sends model calls to the PII
+# service's ClusterIP; after k3s, whose cni0 bridge address it listens on.
 sandbox_backend=fake
 worker_address=""
+worker_token_digest=""
+pii_url=""
 microvm_enabled=false
 kvm_group=0
 if [ "$mode" = full ]; then
@@ -394,21 +395,18 @@ if [ "$mode" = full ]; then
   kvm_group=$(amp_microvm_kvm_group)
 fi
 if [ "$mode" = lite ]; then
-  amp_step "Container backend: the Worker under wrangler dev (lite mode)"
+  amp_step "Container backend: the Worker's packages, tokens and host firewall (lite mode)"
   for _ in $(seq 60); do grep -q inet <<<"$(ip -4 -o addr show dev cni0 2>/dev/null)" && break; sleep 2; done
   worker_address=$(amp_lite_worker_address)
   amp_lite_packages
-  docker image inspect "localhost/amp/mock-model:$image_tag" >/dev/null 2>&1 ||
-    amp_die "docker has no localhost/amp/mock-model:$image_tag for the Worker's model upstream" \
-      "Remove it from k3s so the images step rebuilds it:" \
-      "sudo k3s ctr --namespace k8s.io images rm localhost/amp/mock-model:$image_tag"
-  amp_lite_model "localhost/amp/mock-model:$image_tag"
+  if amp_lite_legacy_model_down; then
+    amp_did "the mock model's container $AMP_LITE_MODEL_CONTAINER of an older lite mode removed (model calls go through the PII service now)"
+  fi
+  amp_lite_tokens
+  amp_lite_env_file
+  worker_token_digest=$(amp_lite_token_digest)
   amp_lite_fw_install
-  amp_lite_worker "$worker_address"
   sandbox_backend=container
-  amp_look "tail -f $AMP_LITE_DIR/wrangler.log" \
-    "sudo iptables -S | grep $AMP_LITE_FW_TAG   (the sandboxes' host firewall)" \
-    "docker ps --filter name=-amp-sandbox-RunSandbox-   (one container and one egress sidecar per run)"
 fi
 
 # --- 10. helmfile apply -----------------------------------------------------------------
@@ -428,7 +426,7 @@ api_values="$AMP_STATE_DIR/helmfile-values.yaml"
 helmfile_args=(--file "$AMP_HELMFILE" --state-values-set "images.tag=$image_tag" --state-values-file "$api_values"
   --state-values-file "$AMP_UPSTREAM_VALUES" --state-values-file "$AMP_CORPUS_VALUES"
   --state-values-set "monitoring.enabled=$([ "$monitoring" = on ] && echo true || echo false)"
-  --state-values-set "sandbox.backend=$sandbox_backend,sandbox.workerAddress=$worker_address"
+  --state-values-set "sandbox.backend=$sandbox_backend,sandbox.workerAddress=$worker_address,sandbox.workerTokenDigest=$worker_token_digest"
   --state-values-set "microvm.enabled=$microvm_enabled,microvm.kvmGroup=$kvm_group")
 [ "$monitoring" = on ] && amp_monitoring_crds_marker
 # A release whose last upgrade failed has no diff, but is not deployed: sync it.
@@ -450,6 +448,18 @@ else
   amp_die "helmfile diff failed" "Look: $AMP_STATE_DIR/helmfile-diff.log"
 fi
 amp_corpus_cleanup "$corpus"
+
+# --- 10b. Lite mode: the Worker under wrangler dev ----------------------------------------
+if [ "$mode" = lite ]; then
+  amp_step "Container backend: the Worker under wrangler dev (lite mode)"
+  pii_url=$(amp_lite_pii_url)
+  amp_lite_worker "$worker_address" "$pii_url"
+  amp_info "A sandbox's model call goes to the PII service ($pii_url), then the key proxy and its" \
+    "upstream, as in full mode; the Worker holds no model credential."
+  amp_look "tail -f $AMP_LITE_DIR/wrangler.log" \
+    "sudo iptables -S | grep $AMP_LITE_FW_TAG   (the sandboxes' host firewall)" \
+    "docker ps --filter name=-amp-sandbox-RunSandbox-   (one container and one egress sidecar per run)"
+fi
 if [ "$mode" = full ]; then
   amp_microvm_wait_for_kvm
   amp_look "KUBECONFIG=$AMP_KUBECONFIG k3s kubectl get jobs,pods --namespace amp-runs   (one Job per run)"
@@ -537,7 +547,7 @@ fi
 if [ "$mode" = lite ] || [ "$mode" = full ]; then
   amp_step "Smoke test: scenarios (a) forbidden host, (b) key hunt, (d) coding task ($mode mode, $sandbox_backend backend)"
   if [ "$mode" = lite ]; then
-    lite_fingerprint="$fingerprint $(amp_lite_fingerprint "$worker_address")"
+    lite_fingerprint="$fingerprint $(amp_lite_fingerprint "$worker_address" "$pii_url")"
   else
     lite_fingerprint="$fingerprint microvm"
   fi
@@ -569,7 +579,7 @@ if [ "$mode" = lite ] || [ "$mode" = full ]; then
       cat >"$AMP_ROOT/docs/evidence/setup/smoke-$scenario.json" <<EVIDENCE
 {
   "evidence": "./setup smoke test ($mode mode): scenario $scenario through the sandbox service and the $sandbox_backend backend",
-  "command": "amp run $scenario (the scripted agent; the mock model is the upstream)",
+  "command": "amp run $scenario (the scripted agent; the mock model is the upstream, behind the PII service and the key proxy)",
   "recorded_at": "$(date -u +%Y-%m-%dT%H:%M:%SZ)",
   "mode": "$mode",
   "images": "$image_tag",

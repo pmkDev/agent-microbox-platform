@@ -1,4 +1,5 @@
-# Spec: the PII service is reachable only from forwarders (run pods) and the RAG agent. It
+# Spec: the PII service is reachable only from forwarders (run pods) and the RAG agent, and
+# in lite mode from the Worker on the node, at the node's cni0 address (ADR-0014). It
 # reaches the key proxy, its Redis and the API server (TokenReview); DNS comes from amp-base.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -13,6 +14,12 @@ spec:
     - from: {{- toYaml .Values.callers | nindent 8 }}
       ports:
         - {port: {{ .Values.port }}, protocol: TCP}
+    {{- if .Values.worker.enabled }}
+    - from:
+        - ipBlock: {cidr: {{ printf "%s/32" (required "worker.address is set by ./setup --mode lite" .Values.worker.address) | quote }}}
+      ports:
+        - {port: {{ .Values.port }}, protocol: TCP}
+    {{- end }}
     {{- with .Values.metricsScrapers }}
     - from: {{- toYaml . | nindent 8 }}
       ports:
