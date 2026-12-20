@@ -155,11 +155,21 @@ amp_lite_down() {
     docker rm --force "$AMP_LITE_MODEL_CONTAINER" >/dev/null
     stopped=1
   fi
-  # Sandbox containers and egress sidecars wrangler dev left behind (it labels them).
+  # Sandbox containers and egress sidecars wrangler dev left behind (it labels them). A
+  # wrangler that was just stopped may be removing them itself: Docker then refuses a second
+  # removal ("already in progress") or no longer knows the container, so the result counts,
+  # not each removal: every one must be gone within a minute.
   left=$(docker ps --all --quiet --filter "name=-amp-sandbox-RunSandbox-" 2>/dev/null || true)
   if [ -n "$left" ]; then
     # shellcheck disable=SC2086 # one id per word
-    docker rm --force $left >/dev/null
+    docker rm --force $left >/dev/null 2>&1 || true
+    for _ in $(seq 60); do
+      [ -z "$(docker ps --all --quiet --filter "name=-amp-sandbox-RunSandbox-" 2>/dev/null)" ] && break
+      sleep 1
+    done
+    [ -z "$(docker ps --all --quiet --filter "name=-amp-sandbox-RunSandbox-" 2>/dev/null)" ] ||
+      amp_die "wrangler dev's sandbox containers are still there" \
+        "Look: docker ps --all --filter name=-amp-sandbox-RunSandbox-"
     stopped=1
   fi
   if [ "$stopped" = 1 ]; then
