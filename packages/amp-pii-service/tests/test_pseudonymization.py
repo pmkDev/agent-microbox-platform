@@ -35,7 +35,7 @@ PLANTED_DE = {
     "Max Mustermann": "PERSON",
     "030 12345678": "PHONE_NUMBER",
     "Anna Becker": "PERSON",
-    "anna.becker@example.de": "EMAIL_ADDRESS",
+    "anna.becker@firma-beispiel.example.org": "EMAIL_ADDRESS",
 }
 
 
@@ -97,7 +97,7 @@ def planted_conversation() -> dict[str, Any]:
                         "type": "text",
                         "text": "Mein Name ist Max Mustermann, meine Telefonnummer ist "
                         "030 12345678. Bitte schick die Rechnung an Anna Becker, "
-                        "anna.becker@example.de.",
+                        "anna.becker@firma-beispiel.example.org.",
                     },
                 ],
             },
