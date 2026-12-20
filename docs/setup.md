@@ -11,6 +11,59 @@ AMP_SLACK_WEBHOOK_URL=https://hooks.slack.com/services/... ./setup   # alerts to
 ./teardown
 ```
 
+## Before you start
+
+You need no API key and no account. Supported: Windows 11 with WSL2, and native Linux on x86_64. macOS is not supported.
+
+**Machine.** `./setup` checks cores, RAM and free disk before it installs anything, and stops below the minimum for lite mode (6 cores, 24 GB RAM, 60 GB free under `/var/lib`); full mode wants 8 cores, 32 GB (24 GB given to WSL2) and 150 GB. These are the spec's proposals, not yet measured on a fresh machine. On a smaller machine `--allow-undersized` continues with a warning, as CI's 4-core, 16 GB runners do.
+
+**Time.** On a GitHub-hosted runner `./setup` takes about 5 minutes in lite mode with monitoring and about 7 in full mode, image builds included. A fresh machine also downloads k3s, the base images and the monitoring stack (about 1.6 GB for monitoring alone) and builds AMP's images on its own CPU.
+
+### Windows 11 with WSL2
+
+In PowerShell:
+
+```powershell
+wsl --install -d Ubuntu-24.04
+```
+
+In `%UserProfile%\.wslconfig` on Windows (memory and processors for full mode; `nestedVirtualization` gives WSL2 `/dev/kvm`):
+
+```ini
+[wsl2]
+memory=24GB
+processors=8
+nestedVirtualization=true
+```
+
+In Ubuntu, `/etc/wsl.conf` (k3s needs systemd):
+
+```ini
+[boot]
+systemd=true
+```
+
+Then `wsl --shutdown` in PowerShell, start Ubuntu again, and continue as on Linux. Without nested virtualization, or on a CPU without it, `./setup` offers lite mode only and says why.
+
+### Linux, and Ubuntu in WSL2
+
+1. **Docker Engine** with a running daemon and your user in the `docker` group ([install](https://docs.docker.com/engine/install/)): `./setup` builds AMP's images with it. CI runs `./setup` with Docker Engine; Docker Desktop's WSL integration is untested.
+2. **KVM, for full mode:** your user in the `kvm` group (`sudo usermod -aG kvm "$USER"`, then log in again; on WSL2 `wsl --shutdown`).
+3. **Node.js 22 with npm, for lite mode:** it runs the container backend's Worker under `wrangler dev`.
+4. `curl`, `tar`, `gzip`, `git` and `sudo`. `./setup` names anything missing before it installs anything.
+5. **[uv](https://docs.astral.sh/uv/)**, for the `amp` CLI that drives the scenarios and evals.
+
+### Reaching the monitoring
+
+Grafana on port 3001 (user `admin`) and Langfuse on 3000 (user `admin@amp.localhost`), with the passwords `./setup` generated:
+
+```sh
+k3s kubectl port-forward --namespace amp-monitoring svc/amp-grafana 3001:80 &
+k3s kubectl port-forward --namespace amp-monitoring svc/amp-langfuse-web 3000:3000 &
+k3s kubectl get secret --namespace amp-monitoring amp-grafana-admin -o jsonpath='{.data.admin-password}' | base64 -d
+k3s kubectl get secret --namespace amp-monitoring amp-langfuse -o jsonpath='{.data.admin-password}' | base64 -d
+```
+
 ## What `./setup` does
 
 Every step checks its target state first. It ends with `[already done]` when the state was there, `[done]` when it changed something, or `[ok]` for a check, and then says what now runs and how to look at it. A second run prints no `[done]`, and a run after a failure repairs.
