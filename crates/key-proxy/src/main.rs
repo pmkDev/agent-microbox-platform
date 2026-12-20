@@ -6,6 +6,7 @@
 //! upstream such as Ollama that needs none), and streams the answer back unchanged. See the crate's README for configuration, log lines and exit codes.
 
 mod config;
+mod kill_switch;
 mod proxy;
 mod usage;
 
@@ -17,6 +18,7 @@ use amp_hop::credential::CredentialFile;
 use amp_hop::serve::{self, EXIT_INVALID, EXIT_START_FAILED, fail};
 
 use crate::config::Config;
+use crate::kill_switch::KillSwitch;
 use crate::proxy::Proxy;
 
 fn main() -> ExitCode {
@@ -34,6 +36,10 @@ fn main() -> ExitCode {
             }
         }
     };
+    let kill_switch = match config.kill_switch.clone().map(KillSwitch::open).transpose() {
+        Ok(kill_switch) => kill_switch,
+        Err(error) => return fail(EXIT_INVALID, "invalid_kill_switch", &error.to_string()),
+    };
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -41,7 +47,7 @@ fn main() -> ExitCode {
         Ok(runtime) => runtime,
         Err(error) => return fail(EXIT_START_FAILED, "start_failed", &error.to_string()),
     };
-    runtime.block_on(run(config, credential))
+    runtime.block_on(run(config, credential, kill_switch))
 }
 
 fn parse_args() -> Result<PathBuf, String> {
@@ -52,13 +58,17 @@ fn parse_args() -> Result<PathBuf, String> {
     }
 }
 
-async fn run(config: Config, credential: Option<CredentialFile>) -> ExitCode {
+async fn run(
+    config: Config,
+    credential: Option<CredentialFile>,
+    kill_switch: Option<KillSwitch>,
+) -> ExitCode {
     let client = match amp_hop::messages::client() {
         Ok(client) => client,
         Err(error) => return fail(EXIT_START_FAILED, "start_failed", &error.to_string()),
     };
     let fields = [("upstream", config.upstream.name.as_str().into())];
-    let proxy = Arc::new(Proxy::new(config.upstream, credential, client));
+    let proxy = Arc::new(Proxy::new(config.upstream, credential, kill_switch, client));
     serve::serve(config.listen, fields, move |stream| {
         serve::http1(stream, Arc::clone(&proxy))
     })

@@ -7,6 +7,7 @@
 //! - [`credential`]: a credential in a mounted file, re-read when the file changes.
 //! - [`config`]: the configuration error, TOML loading and the base-URL rule.
 //! - [`serve`]: exit codes, failing at start, and the accept loop until a signal.
+//! - [`watch`]: what identifies a version of a watched file.
 //! - [`log`]: metadata-only JSON log lines.
 
 pub mod config;
@@ -15,3 +16,4 @@ pub mod log;
 pub mod messages;
 pub mod request;
 pub mod serve;
+pub mod watch;

@@ -1,12 +1,13 @@
-//! The proxy: refuses everything but the Messages API, swaps the caller's authentication
-//! for the proxy's credential, and passes the upstream's answer back as it arrives.
+//! The proxy: refuses everything while the kill switch is active, and everything but the
+//! Messages API always; swaps the caller's authentication for the proxy's credential, and
+//! passes the upstream's answer back as it arrives.
 
 use std::sync::Arc;
 use std::time::Instant;
 
 use amp_hop::credential::CredentialFile;
 use amp_hop::messages::{
-    self, HopBody, HopClient, Route, copy_request_headers, refuse, strip_response_headers,
+    self, HopBody, HopClient, Refusal, Route, copy_request_headers, refuse, strip_response_headers,
 };
 use amp_hop::request::{Observe, Observed, Summary};
 use amp_hop::serve::Hop;
@@ -16,20 +17,29 @@ use hyper::header;
 use hyper::{Method, Request, Response, StatusCode, Uri};
 
 use crate::config::Upstream;
+use crate::kill_switch::KillSwitch;
 use crate::usage::Usage;
 
 pub struct Proxy {
     upstream: Upstream,
     /// None when the upstream needs no credential: the request then carries none at all.
     credential: Option<CredentialFile>,
+    /// None when the proxy has no kill switch configured.
+    kill_switch: Option<KillSwitch>,
     client: HopClient,
 }
 
 impl Proxy {
-    pub fn new(upstream: Upstream, credential: Option<CredentialFile>, client: HopClient) -> Self {
+    pub fn new(
+        upstream: Upstream,
+        credential: Option<CredentialFile>,
+        kill_switch: Option<KillSwitch>,
+        client: HopClient,
+    ) -> Self {
         Self {
             upstream,
             credential,
+            kill_switch,
             client,
         }
     }
@@ -98,6 +108,11 @@ impl Hop for Proxy {
         let started = Instant::now();
         let method = request.method().clone();
         let path = request.uri().path().to_owned();
+        // Before anything else: while the switch is active, no request of any kind is
+        // forwarded.
+        if self.kill_switch.as_ref().is_some_and(KillSwitch::active) {
+            return Refusal::KillSwitch.answer(&method, &path, started, []);
+        }
         match messages::route(&method, &path, self.upstream.count_tokens) {
             Route::Forward => self.forward(request, started).await,
             Route::Refuse(refusal) => refusal.answer(&method, &path, started, []),

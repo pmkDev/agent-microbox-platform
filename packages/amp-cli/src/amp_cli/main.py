@@ -6,7 +6,7 @@
         [--scenario NAME] [--no-wait]
     amp run pii-round-trip [--pii-url URL] [--token-file FILE] [--run-id ID] [--result-file F]
     amp [--url URL] runs
-    amp [--url URL] kill
+    amp [--url URL] kill [--release] [--kubectl CMD]
     amp eval <dataset> [options]
     amp alert test [--alertmanager-url URL] [--timeout S] [--test-id ID] [--result-file F]
 
@@ -17,6 +17,13 @@ port-forward, by default ``http://127.0.0.1:8080``. ``amp run`` waits for the ru
 and exits with its agent-microbox exit code (a killed run exits 1, like
 ``internal_error``); with ``--no-wait`` it exits 0 once the run is accepted. A
 refused request exits 2, an unreachable service 1.
+
+``amp kill`` halts the platform: it pulls the key proxy's kill switch, so the key proxy
+refuses every model call, then has the sandbox service end every run and start none
+until ``amp kill --release``, which releases both. The switch is a ConfigMap the key
+proxy mounts and watches; ``amp kill`` sets it with kubectl (``--kubectl`` or
+``AMP_KUBECTL``, by default ``kubectl``, with the cluster's kubeconfig). It exits 1 if the
+switch could not be set, even when the runs were ended.
 
 ``amp run <scenario>`` runs one scenario of the catalog against a deployed platform
 (:mod:`amp_cli.scenarios`) and prints its result as JSON: exit 0 when every check
@@ -32,6 +39,8 @@ points at Alertmanager, by default a port-forward at ``http://127.0.0.1:9093``.
 import argparse
 import json
 import os
+import shlex
+import subprocess
 import sys
 import time
 import uuid
@@ -56,6 +65,15 @@ _EXIT_ALERT_FAILED = 1
 #: Where a run pod's projected service-account token for the PII service is mounted.
 DEFAULT_TOKEN_FILE = "/var/run/secrets/amp/forwarder/token"  # noqa: S105 - a path
 _RUN_OPTIONS = ("agent", "workspace", "base", "task")
+#: The key proxy's kill switch: the ConfigMap its pods mount (deploy/charts/amp-key-proxy)
+#: and the key whose value, ``active`` or ``released``, the key proxy reads.
+KILL_SWITCH_NAMESPACE = "amp"
+KILL_SWITCH_CONFIGMAP = "amp-key-proxy-kill-switch"
+KEY_PROXY_SELECTOR = "app.kubernetes.io/name=amp-key-proxy"
+#: The annotation that makes the kubelet update the key proxy's ConfigMap volume now.
+_KILL_SWITCH_ANNOTATION = "amp/kill-switch"
+_EXIT_KILL_SWITCH_FAILED = 1
+_KUBECTL_TIMEOUT_S = 60.0
 
 
 class _RefusedError(Exception):
@@ -100,7 +118,18 @@ def _parser() -> argparse.ArgumentParser:
         help="scenario: also write the result here (in a pod: /dev/termination-log)",
     )
     commands.add_parser("runs", help="list runs")
-    commands.add_parser("kill", help="end every run and destroy every sandbox")
+    kill = commands.add_parser(
+        "kill",
+        help="make the key proxy refuse every model call, end every run and start none",
+    )
+    kill.add_argument(
+        "--release", action="store_true", help="release the kill switch: calls and runs resume"
+    )
+    kill.add_argument(
+        "--kubectl",
+        default=os.environ.get("AMP_KUBECTL", "kubectl"),
+        help="the kubectl command that sets the key proxy's kill switch",
+    )
     evaluate = commands.add_parser(
         "eval", help="run an eval against its committed baseline", add_help=False
     )
@@ -154,7 +183,7 @@ def main(
             return _run(http, args, out)
         if args.command == "runs":
             return _runs(http, out)
-        return _kill(http, out)
+        return _kill(http, args, out, err)
     except _RefusedError as refused:
         print(f"amp: {refused}", file=err)
         return _EXIT_REFUSED
@@ -282,11 +311,69 @@ def _runs(http: httpx2.Client, out: TextIO) -> int:
     return 0
 
 
-def _kill(http: httpx2.Client, out: TextIO) -> int:
-    result = cast(dict[str, object], _json(http.post("/kill")))
-    killed = cast(list[str], result["killed_runs"])
-    print(
-        f"killed {len(killed)} run(s), destroyed {result['destroyed_sandboxes']} sandbox(es)",
-        file=out,
+def _kill(http: httpx2.Client, args: argparse.Namespace, out: TextIO, err: TextIO) -> int:
+    # The key proxy first: it stops every model call at once, whatever runs are doing.
+    state = "released" if args.release else "active"
+    switched = _set_kill_switch(shlex.split(args.kubectl), state, err)
+    if switched:
+        print(f"kill switch: {state}", file=out)
+    if args.release:
+        _json(http.post("/kill/release"))
+        print("runs may start again", file=out)
+    else:
+        result = cast(dict[str, object], _json(http.post("/kill")))
+        killed = cast(list[str], result["killed_runs"])
+        print(
+            f"killed {len(killed)} run(s), destroyed {result['destroyed_sandboxes']} sandbox(es)",
+            file=out,
+        )
+    return 0 if switched else _EXIT_KILL_SWITCH_FAILED
+
+
+def _set_kill_switch(kubectl: list[str], state: str, err: TextIO) -> bool:
+    """Write ``state`` into the key proxy's kill-switch ConfigMap; False if it failed."""
+    patch = json.dumps({"data": {"state": state}})
+    namespace = ["--namespace", KILL_SWITCH_NAMESPACE]
+    command = [*kubectl, *namespace, "patch", "configmap", KILL_SWITCH_CONFIGMAP]
+    failure = _kubectl([*command, "--type", "merge", "--patch", patch])
+    if failure is not None:
+        print(f"amp: cannot set the key proxy's kill switch to {state}: {failure}", file=err)
+        return False
+    # The kubelet updates a ConfigMap volume on its sync period (a minute or more), and at
+    # once when the pod changes: a new annotation makes the key proxy see the switch now.
+    refresh = _kubectl(
+        [
+            *kubectl,
+            *namespace,
+            "annotate",
+            "pods",
+            "--selector",
+            KEY_PROXY_SELECTOR,
+            "--overwrite",
+            f"{_KILL_SWITCH_ANNOTATION}={state}-{time.time_ns()}",
+        ]
     )
-    return 0
+    if refresh is not None:
+        print(
+            f"amp: the kill switch is {state}, but the key proxy may take up to a few "
+            f"minutes to see it: {refresh}",
+            file=err,
+        )
+    return True
+
+
+def _kubectl(command: list[str]) -> str | None:
+    """Run a kubectl command; None on success, else why it failed."""
+    try:
+        done = subprocess.run(  # noqa: S603 - a fixed command; the kubectl comes from the user
+            command,
+            capture_output=True,
+            text=True,
+            timeout=_KUBECTL_TIMEOUT_S,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        return str(error)
+    if done.returncode != 0:
+        return done.stderr.strip() or f"{command[0]} exited {done.returncode}"
+    return None

@@ -52,4 +52,7 @@ fn a_refusal_is_answered_as_a_messages_api_error() {
         not_found.headers()[header::CONTENT_TYPE],
         "application/json"
     );
+
+    let killed = Refusal::KillSwitch.answer(&Method::POST, MESSAGES, Instant::now(), []);
+    assert_eq!(killed.status(), StatusCode::SERVICE_UNAVAILABLE);
 }

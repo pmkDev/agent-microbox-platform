@@ -15,6 +15,8 @@ pub struct Config {
     pub upstream: Upstream,
     /// None for an upstream that needs no credential (Ollama): then nothing is injected.
     pub credential: Option<Credential>,
+    /// The kill switch's file (`amp kill`); None: the proxy has no kill switch.
+    pub kill_switch: Option<PathBuf>,
 }
 
 /// Where model calls are forwarded to.
@@ -42,6 +44,7 @@ struct RawConfig {
     listen: SocketAddr,
     upstream: RawUpstream,
     credential: Option<RawCredential>,
+    kill_switch: Option<RawKillSwitch>,
 }
 
 #[derive(Deserialize)]
@@ -57,6 +60,12 @@ struct RawUpstream {
 struct RawCredential {
     file: PathBuf,
     header: CredentialHeader,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawKillSwitch {
+    file: PathBuf,
 }
 
 impl Config {
@@ -77,6 +86,7 @@ impl Config {
                 file: credential.file,
                 header: credential.header,
             }),
+            kill_switch: raw.kill_switch.map(|kill_switch| kill_switch.file),
         })
     }
 }

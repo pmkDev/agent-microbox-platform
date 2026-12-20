@@ -4,8 +4,9 @@
 # reaches a webhook (a local stub in Slack's place), that a provoked behavioral drift
 # (a scenario that suddenly tries a new host) does too, that Langfuse gets the RAG agent's
 # traces and Prometheus the services' metrics, that a further ./setup changes nothing,
-# that the NetworkPolicies hold, that no real key is in the cluster, and that ./teardown
-# leaves nothing behind. No real model: the key proxy holds the dummy credential and the
+# that the NetworkPolicies hold, that amp kill halts the platform and amp kill --release
+# resumes it, that no real key is in the cluster, and that ./teardown leaves nothing
+# behind. No real model: the key proxy holds the dummy credential and the
 # upstream is the mock model. No real Slack: no webhook URL is in the workflow.
 name: t2-setup
 
@@ -132,6 +133,16 @@ jobs:
       # What Langfuse, Prometheus and Grafana hold after one question to the RAG agent.
       - name: Monitoring receives traces and metrics
         run: KUBECONFIG="$AMP_STATE_DIR/kubeconfig" .github/t2/check-monitoring.sh
+
+      # The kill switch: amp kill (the CLI, with kubectl) makes the key proxy refuse every
+      # model call with 503 and ends every run; amp kill --release resumes both.
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          # renovate: datasource=pypi depName=uv
+          version: "0.13.15"
+
+      - name: amp kill halts the platform, amp kill --release resumes it
+        run: KUBECONFIG="$AMP_STATE_DIR/kubeconfig" .github/t2/check-kill-switch.sh
 
       # The check behind "no real key in the cluster" must catch one: a non-dummy value in
       # an AMP Secret, and something shaped like an Anthropic key anywhere. Both values are

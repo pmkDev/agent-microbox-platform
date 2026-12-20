@@ -1,0 +1,12 @@
+{{- if .Values.killSwitch.enabled }}
+# The kill switch (amp kill): key `state`, `active` or `released`, which the key proxy
+# watches through a directory mount. The chart renders no data on purpose: `amp kill` sets
+# the key with kubectl, and an upgrade leaves a key the chart never rendered alone, so
+# ./setup does not release a pulled switch. No key means released. It goes with the
+# release (./teardown).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}-kill-switch
+  labels: {{- include "amp-key-proxy.labels" . | nindent 4 }}
+{{- end }}

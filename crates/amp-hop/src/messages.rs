@@ -78,6 +78,8 @@ pub enum Refusal {
     WrongMethod,
     /// Not a Messages API path: `404 not_found_error`.
     NotFound,
+    /// The kill switch is active (`amp kill`): `503 api_error`, whatever the request.
+    KillSwitch,
 }
 
 /// `POST /v1/messages`, and `POST /v1/messages/count_tokens` if `count_tokens`, are
@@ -117,6 +119,12 @@ impl Refusal {
                 StatusCode::NOT_FOUND,
                 "not_found_error",
                 "not a Messages API path",
+            ),
+            Self::KillSwitch => refuse(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "api_error",
+                "the platform's kill switch is active (amp kill): no model call is forwarded \
+                 until it is released (amp kill --release)",
             ),
         };
         let mut end = path.len().min(MAX_LOGGED_PATH);

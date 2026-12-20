@@ -1,8 +1,6 @@
 //! A credential read from a mounted file, held as a [`Secret`], re-read when the file
 //! changes so whoever rotates it (a token refresher, the kubelet) needs no restart.
 
-use std::fs::Metadata;
-use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
@@ -12,6 +10,7 @@ use serde::Deserialize;
 use zeroize::Zeroizing;
 
 use crate::log;
+use crate::watch::Stamp;
 
 /// How the credential is sent on.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
@@ -44,28 +43,6 @@ impl CredentialError {
             Self::Unreadable => "unreadable",
             Self::Empty => "empty",
             Self::Malformed => "malformed",
-        }
-    }
-}
-
-/// What identifies a version of the file: a rotation changes at least one of these.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Stamp {
-    dev: u64,
-    ino: u64,
-    len: u64,
-    mtime: (i64, i64),
-    ctime: (i64, i64),
-}
-
-impl Stamp {
-    fn of(metadata: &Metadata) -> Self {
-        Self {
-            dev: metadata.dev(),
-            ino: metadata.ino(),
-            len: metadata.len(),
-            mtime: (metadata.mtime(), metadata.mtime_nsec()),
-            ctime: (metadata.ctime(), metadata.ctime_nsec()),
         }
     }
 }
