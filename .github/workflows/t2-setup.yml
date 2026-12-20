@@ -79,53 +79,7 @@ jobs:
 
       # What Langfuse, Prometheus and Grafana hold after one question to the RAG agent.
       - name: Monitoring receives traces and metrics
-        run: |
-          export KUBECONFIG="$AMP_STATE_DIR/kubeconfig"
-          forward() { k3s kubectl port-forward --namespace "$1" "svc/$2" "$3" >/dev/null 2>&1 & }
-          forward amp amp-rag-agent 8081:8080
-          forward amp-monitoring amp-langfuse-web 3000:3000
-          forward amp-monitoring amp-prom-prometheus 9090:9090
-          forward amp-monitoring amp-grafana 3001:80
-          sleep 5
-          curl --fail --silent --show-error localhost:8081/ask -d '{"session": "t2-monitoring", "question": "Wie hoch ist das Gehalt für die Stelle Projektleiter:in Tiefbau (m/w/d) bei Kranichsand Logistik AG in Ostwaldenau?"}'
-          echo
-          secret() { k3s kubectl get secret --namespace "$1" "$2" --output "go-template={{index .data \"$3\" | base64decode}}"; }
-          public=$(secret amp amp-langfuse-keys public-key)
-          private=$(secret amp amp-langfuse-keys secret-key)
-          [ -n "$public" ] && [ -n "$private" ]
-          query() { curl --silent --get localhost:9090/api/v1/query --data-urlencode "query=$1"; }
-          for _ in $(seq 30); do
-            up=$(query 'sum(up{namespace="amp"})' | python3 -c 'import json, sys; r = json.load(sys.stdin)["data"]["result"]; print(int(float(r[0]["value"][1])) if r else 0)')
-            calls=$(query 'sum(amp_rag_model_call_seconds_count{outcome="ok"})' | python3 -c 'import json, sys; r = json.load(sys.stdin)["data"]["result"]; print(int(float(r[0]["value"][1])) if r else 0)')
-            [ "$up" -ge 3 ] && [ "$calls" -ge 1 ] && break
-            sleep 10
-          done
-          echo "Prometheus: $up target(s) up in amp, $calls model call(s) of the RAG agent"
-          [ "$up" -ge 3 ] && [ "$calls" -ge 1 ]
-          query 'up{namespace="amp"}'
-          echo
-          curl --fail --silent --show-error --user "admin:$(secret amp-monitoring amp-grafana-admin admin-password)" \
-            localhost:3001/api/dashboards/uid/amp-platform | python3 -c 'import json, sys; print("Grafana:", json.load(sys.stdin)["dashboard"]["title"])'
-          # The trace, or its root observation (Langfuse 4 stores observations first).
-          traces=0
-          for _ in $(seq 60); do
-            for path in 'traces?name=rag-question' 'observations?name=rag-question'; do
-              curl --silent --user "$public:$private" --output "$RUNNER_TEMP/langfuse.json" \
-                --write-out '%{http_code}\n' "localhost:3000/api/public/$path" >"$RUNNER_TEMP/langfuse.status" || true
-              traces=$(python3 -c 'import json, sys; print(len(json.load(open(sys.argv[1])).get("data", [])))' \
-                "$RUNNER_TEMP/langfuse.json" 2>/dev/null || echo 0)
-              [ "$traces" -gt 0 ] && break 2
-            done
-            sleep 5
-          done
-          echo "Langfuse: $traces trace(s) or observation(s) named rag-question"
-          if [ "$traces" = 0 ]; then
-            echo "last answer: HTTP $(cat "$RUNNER_TEMP/langfuse.status") $(head -c 500 "$RUNNER_TEMP/langfuse.json")"
-            k3s kubectl logs --namespace amp deploy/amp-rag-agent --tail=40 || true
-            k3s kubectl logs --namespace amp-monitoring deploy/amp-langfuse-web --tail=40 || true
-            k3s kubectl logs --namespace amp-monitoring deploy/amp-langfuse-worker --tail=40 || true
-            exit 1
-          fi
+        run: KUBECONFIG="$AMP_STATE_DIR/kubeconfig" .github/t2/check-monitoring.sh
 
       # upload-artifact refuses paths with '..', so setup's logs are copied next to the others.
       - name: Collect setup logs

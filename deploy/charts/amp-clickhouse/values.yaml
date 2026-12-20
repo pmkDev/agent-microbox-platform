@@ -19,7 +19,7 @@ passwordSecret:
 dataSizeLimit: 4Gi
 
 # Sized for a developer machine: caches far below ClickHouse's defaults (5 GiB of marks
-# alone), a memory cap below the container limit, and no system log tables.
+# alone), a memory cap below the container limit, and no system log table but query_log.
 maxServerMemoryBytes: 1288490188  # 1.2 GiB
 resources:
   requests: {cpu: 100m, memory: 512Mi}
