@@ -4,9 +4,11 @@
 # reaches a webhook (a local stub in Slack's place), that a provoked behavioral drift
 # (a scenario that suddenly tries a new host) does too, that Langfuse gets the RAG agent's
 # traces and Prometheus the services' metrics, that a further ./setup changes nothing,
-# that the NetworkPolicies hold, that no real key is in the cluster, and that ./teardown
-# leaves nothing behind. No real model: the key proxy holds the dummy credential and the
-# upstream is the mock model. No real Slack: no webhook URL is in the workflow.
+# that the NetworkPolicies hold, that amp kill halts the platform and amp kill --release
+# resumes it, that no real key is in the cluster, that the built images have no fixable
+# HIGH or CRITICAL vulnerability, and that ./teardown leaves nothing behind. No real
+# model: the key proxy holds the dummy credential and the upstream is the mock model. No
+# real Slack: no webhook URL is in the workflow.
 name: t2-setup
 
 on:
@@ -32,6 +34,11 @@ jobs:
     env:
       # Setup's state (pinned tools, kubeconfig, markers) where the job can check for it.
       AMP_STATE_DIR: ${{ github.workspace }}/../amp-state
+      # The image scanner (.github/t2/scan-images.sh).
+      # renovate: datasource=github-releases depName=anchore/grype
+      GRYPE_VERSION: "v0.124.0"
+      # SHA-256 of grype_<version>_linux_amd64.tar.gz; a bump updates it by hand.
+      GRYPE_SHA256: "eac3d7bfde660dcf286c32da3e470e1dd957fe5fe31bf4b32967587b35fb28fe"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -43,6 +50,11 @@ jobs:
         run: |
           sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
           df -h /
+
+      # ./setup builds the key proxy and the forwarder in their Dockerfiles' Rust image,
+      # which must be the toolchain rust-toolchain.toml pins.
+      - name: Rust toolchain pin
+        run: .github/check-rust-toolchain.sh
 
       # Lite mode: the hosted runner's /dev/kvm is not open to the runner user, and full
       # mode deploys the same stack until the microVM backend lands. The runner is smaller
@@ -128,6 +140,16 @@ jobs:
       - name: Monitoring receives traces and metrics
         run: KUBECONFIG="$AMP_STATE_DIR/kubeconfig" .github/t2/check-monitoring.sh
 
+      # The kill switch: amp kill (the CLI, with kubectl) makes the key proxy refuse every
+      # model call with 503 and ends every run; amp kill --release resumes both.
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          # renovate: datasource=pypi depName=uv
+          version: "0.13.15"
+
+      - name: amp kill halts the platform, amp kill --release resumes it
+        run: KUBECONFIG="$AMP_STATE_DIR/kubeconfig" .github/t2/check-kill-switch.sh
+
       # The check behind "no real key in the cluster" must catch one: a non-dummy value in
       # an AMP Secret, and something shaped like an Anthropic key anywhere. Both values are
       # obvious fakes, planted for this step and removed again.
@@ -143,6 +165,24 @@ jobs:
           if deploy/check-no-real-key.sh; then echo "::error::a real-looking key passed"; exit 1; fi
           k3s kubectl delete secret amp-canary --namespace default
           deploy/check-no-real-key.sh
+
+      # Every image ./setup built (spec, Supply chain), while docker still has them: fails
+      # on a HIGH or CRITICAL vulnerability with a fix available, unless
+      # .github/image-scan-ignore.json ignores it with a reason. After the platform checks,
+      # so a finding does not hide their results. The pinned Grype release, checked
+      # against its SHA-256.
+      - name: Install Grype
+        run: |
+          archive="$RUNNER_TEMP/grype.tar.gz"
+          curl --fail --silent --show-error --location --output "$archive" \
+            "https://github.com/anchore/grype/releases/download/$GRYPE_VERSION/grype_${GRYPE_VERSION#v}_linux_amd64.tar.gz"
+          echo "$GRYPE_SHA256  $archive" | sha256sum --check --strict
+          mkdir -p "$RUNNER_TEMP/grype"
+          tar --extract --gzip --file "$archive" --directory "$RUNNER_TEMP/grype" grype
+          echo "$RUNNER_TEMP/grype" >> "$GITHUB_PATH"
+
+      - name: Image scan
+        run: .github/t2/scan-images.sh "$AMP_STATE_DIR/built-images"
 
       - name: ./teardown
         run: ./teardown --non-interactive

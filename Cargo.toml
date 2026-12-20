@@ -9,6 +9,11 @@ license = "Apache-2.0"
 rust-version = "1.89"
 publish = false
 
+# Crates more than one member uses at one version: the secret wiping on the credential
+# path (amp-secret, amp-hop) must not drift apart.
+[workspace.dependencies]
+zeroize = "1.9.2"
+
 [workspace.lints.rust]
 unsafe_code = "forbid"
 

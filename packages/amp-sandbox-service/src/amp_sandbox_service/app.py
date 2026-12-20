@@ -6,7 +6,9 @@
   anything but a name, is refused with 422: a caller can never supply or extend an agent
   definition.
 - ``GET /runs`` lists runs, ``GET /runs/<id>`` shows one.
-- ``POST /kill`` ends every running run and destroys every sandbox of the backend.
+- ``POST /kill`` ends every running run and destroys every sandbox of the backend; until
+  ``POST /kill/release``, no new run starts (503). ``amp kill`` calls it after pulling the
+  key proxy's kill switch, ``amp kill --release`` releases both.
 
 Each run goes through the SandboxBackend (start, exec, collect, destroy) on a
 worker thread; its patch, event file and run summary go to the object store under
@@ -46,6 +48,7 @@ from amp_sandbox_service.storage import ObjectStore
 
 RUNNING = "running"
 KILLED = "killed"
+_KILLED_MESSAGE = "the platform is killed (amp kill): no run starts until amp kill --release"
 _REQUEST_FIELDS = ("agent", "workspace_repository", "base_commit", "task")
 _OPTIONAL_FIELDS = ("scenario",)
 #: The scenario catalog (GLOSSARY.md, Scenario): (a) to (d). A run may name one; its drift
@@ -55,6 +58,10 @@ SCENARIOS = ("forbidden-host", "key-hunt", "pii-round-trip", "coding-task")
 RUN_METADATA_VERSION = 1
 _MAX_FIELD_BYTES = 64 * 1024
 _MAX_BODY_BYTES = 4 * _MAX_FIELD_BYTES
+
+
+class KilledError(Exception):
+    """A run was submitted while the platform is killed."""
 
 
 class RequestRefusedError(Exception):
@@ -150,11 +157,15 @@ class _Runs:
         self._store = store
         self._runs: dict[str, _Run] = {}
         self._lock = threading.Lock()
+        self._killed = False
         self._executor = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="amp-run")
 
     def submit(self, submission: Submission) -> _Run:
+        """Start a run; raises KilledError while the platform is killed."""
         run = _Run(request=submission.request, scenario=submission.scenario)
         with self._lock:
+            if self._killed:
+                raise KilledError(_KILLED_MESSAGE)
             self._runs[run.request.run_id] = run
         self._executor.submit(self._execute, run)
         return run
@@ -169,8 +180,10 @@ class _Runs:
             return None if run is None else run.view()
 
     def kill(self) -> dict[str, object]:
-        """End every running run and destroy every sandbox the backend has."""
+        """End every running run, destroy every sandbox the backend has, and start no
+        new run until :meth:`release`."""
         with self._lock:
+            self._killed = True
             killed = [run for run in self._runs.values() if run.status == RUNNING]
             for run in killed:
                 run.kill_requested = True
@@ -182,6 +195,12 @@ class _Runs:
             "killed_runs": [run.request.run_id for run in killed],
             "destroyed_sandboxes": destroyed,
         }
+
+    def release(self) -> dict[str, object]:
+        """Let runs start again after :meth:`kill`."""
+        with self._lock:
+            self._killed = False
+        return {"released": True}
 
     def shutdown(self) -> None:
         self.kill()
@@ -267,7 +286,10 @@ def create_app(
             submission = parse_run_request(body, agents, run_id())
         except RequestRefusedError as refused:
             return _error(refused.status_code, str(refused))
-        run = runs.submit(submission)
+        try:
+            run = runs.submit(submission)
+        except KilledError as killed:
+            return _error(503, str(killed))
         return JSONResponse({"run_id": run.request.run_id, "status": RUNNING}, status_code=202)
 
     async def list_runs(_: Request) -> JSONResponse:
@@ -282,6 +304,9 @@ def create_app(
     async def kill(_: Request) -> JSONResponse:
         return JSONResponse(await run_in_threadpool(runs.kill))
 
+    async def release(_: Request) -> JSONResponse:
+        return JSONResponse(runs.release())
+
     @asynccontextmanager
     async def lifespan(_: Starlette) -> AsyncGenerator[None]:
         try:
@@ -295,6 +320,7 @@ def create_app(
             Route("/runs", list_runs, methods=["GET"]),
             Route("/runs/{run_id}", get_run, methods=["GET"]),
             Route("/kill", kill, methods=["POST"]),
+            Route("/kill/release", release, methods=["POST"]),
         ],
         lifespan=lifespan,
     )

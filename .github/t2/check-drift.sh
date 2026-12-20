@@ -98,7 +98,7 @@ if [ "$(query "scenario:amp_drift_baseline_runs:max{scenario=\"$scenario\"}")" !
   diagnose
   exit 1
 fi
-if kubectl logs --namespace amp-monitoring amp-alert-webhook-stub | grep -qF AmpDrift; then
+if grep -qF AmpDrift < <(kubectl logs --namespace amp-monitoring amp-alert-webhook-stub); then
   echo "::error::a drift alert before the drift"
   diagnose
   exit 1
@@ -109,7 +109,7 @@ wait_done "$drift"
 echo "drift run $drift done"
 
 for _ in $(seq 72); do
-  if kubectl logs --namespace amp-monitoring amp-alert-webhook-stub | grep -F AmpDriftFirstSeenHosts | grep -qF "$drift"; then
+  if grep -qF "$drift" < <(kubectl logs --namespace amp-monitoring amp-alert-webhook-stub | grep -F AmpDriftFirstSeenHosts); then
     kubectl logs --namespace amp-monitoring amp-alert-webhook-stub | grep -F "$drift"
     echo "AmpDriftFirstSeenHosts for run $drift reached the webhook"
     exit 0

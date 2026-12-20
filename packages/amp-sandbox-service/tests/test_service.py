@@ -330,6 +330,38 @@ def test_kill_destroys_every_sandbox_and_ends_running_runs(
     assert backend.live() == frozenset()
 
 
+def test_after_kill_no_run_starts_until_the_kill_is_released(
+    client: TestClient, backend: FakeBackend, workspace: tuple[str, str]
+) -> None:
+    assert client.post("/kill").status_code == 200
+
+    refused = client.post("/runs", json=run_body(workspace))
+
+    assert refused.status_code == 503
+    assert "amp kill --release" in refused.json()["error"]
+    assert client.get("/runs").json() == []
+    assert backend.live() == frozenset()
+
+    released = client.post("/kill/release")
+
+    assert released.status_code == 200
+    assert released.json() == {"released": True}
+    accepted = client.post("/runs", json=run_body(workspace))
+    assert accepted.status_code == 202
+    assert wait_for(client, accepted.json()["run_id"])["status"] == "succeeded"
+
+
+def test_a_kill_is_idempotent_and_a_release_without_a_kill_is_harmless(
+    client: TestClient, workspace: tuple[str, str]
+) -> None:
+    assert client.post("/kill/release").json() == {"released": True}
+    assert client.post("/runs", json=run_body(workspace)).status_code == 202
+
+    for _ in range(2):
+        assert client.post("/kill").status_code == 200
+    assert client.post("/runs", json=run_body(workspace)).status_code == 503
+
+
 def exported_runs_by_status(store_dir: Path) -> dict[str, float]:
     """``amp_microbox_runs_total`` as the exporter reads ``store_dir`` in the cluster."""
     collector = RunHistoryCollector(SandboxServiceRunStore(store_dir))

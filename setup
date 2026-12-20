@@ -100,11 +100,11 @@ if [ ! -c /dev/kvm ]; then
   else
     kvm_fix=("Enable Intel VT-x or AMD-V in the firmware and load the kvm_intel or kvm_amd module.")
   fi
-elif ! amp_is_root && ! id -nG "$(id -un)" | tr ' ' '\n' | grep -qx kvm; then
+elif ! amp_is_root && ! grep -qx kvm <<<"$(id -nG "$(id -un)" | tr ' ' '\n')"; then
   kvm_problem="your user is not in the kvm group"
   kvm_fix=("sudo usermod -aG kvm \"\$USER\""
     "then log in again (on WSL2: 'wsl --shutdown' in PowerShell, then start WSL again).")
-elif ! amp_is_root && ! id -nG | tr ' ' '\n' | grep -qx kvm; then
+elif ! amp_is_root && ! grep -qx kvm <<<"$(id -nG | tr ' ' '\n')"; then
   kvm_problem="your user is in the kvm group, but this login session is not yet"
   kvm_fix=("Log in again (on WSL2: 'wsl --shutdown' in PowerShell, then start WSL again).")
 elif ! (exec 3<>/dev/kvm) 2>/dev/null; then

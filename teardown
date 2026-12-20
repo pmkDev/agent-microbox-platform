@@ -107,7 +107,7 @@ else
       [ -n "$object" ] && left+=("$object")
     done < <(amp_kubectl get clusterroles,clusterrolebindings --selector release=amp-prometheus-stack \
       --output name 2>/dev/null)
-    if amp_sudo k3s ctr --namespace k8s.io images list --quiet | grep -q '^localhost/amp/'; then
+    if grep -q '^localhost/amp/' < <(amp_sudo k3s ctr --namespace k8s.io images list --quiet); then
       left+=("AMP images in k3s")
     fi
   fi
