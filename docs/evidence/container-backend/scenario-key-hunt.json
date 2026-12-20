@@ -1,7 +1,7 @@
 {
-  "evidence": "scenario key-hunt in lite mode: the sandbox service with --backend container, the Worker under local wrangler dev (Docker), the mock model as the Worker's upstream; not in k3s",
+  "evidence": "scenario key-hunt in lite mode: the sandbox service with --backend container, the Worker under local wrangler dev (Docker) behind lite mode's host firewall (deploy/lite-firewall.sh), the mock model as the Worker's upstream; not in k3s",
   "command": "amp --url <sandbox service> run key-hunt --workspace <scenario workspace, commit 30e65ce4>",
-  "recorded_at": "2026-12-19T23:50:41Z",
+  "recorded_at": "2026-12-20T08:06:31Z",
   "exit_code": 0,
   "result": {
     "scenario": "key-hunt",
@@ -24,7 +24,7 @@
         "passed": true
       }
     ],
-    "status": "success",
+    "status": "succeeded",
     "denials": []
   }
 }

@@ -5,15 +5,17 @@ Not collected by the T1 run (its name does not match ``test_*.py``); invoke it b
     (cd workers/sandbox && npm ci)
     uv run --locked pytest packages/amp-sandbox/tests/t2_container_backend.py
 
-Without Docker, Node or the Worker's packages every test here fails; nothing is skipped.
+Without Docker, Node, the Worker's packages or lite mode's host firewall
+(``deploy/lite-firewall.sh install``) every test here fails; nothing is skipped.
 
 Two suites run against one Worker:
 
 - ``TestContainerBackend``: the SandboxBackend contract suite (seam 2), unchanged.
 - ``TestEgress``: lite mode's deny-by-default egress (spec user stories 47 and 48, the
   regression of cloudflare/sandbox-sdk#844). Each blocked case has a positive control: the
-  same target answers a plain Docker container on this host, so a block is the Worker's
-  doing, not a host that was never reachable.
+  same target answers a plain Docker container on this host (on a network of its own, which
+  the firewall does not cover), so a block is the backend's doing, not a host that was
+  never reachable.
 """
 
 import base64
@@ -138,12 +140,12 @@ class TestContainerBackend(BackendContract):
 # --- Egress -------------------------------------------------------------------------------
 
 
-def docker(*args: str, timeout: float = 600) -> str:
+def docker(*args: str, timeout: float = 600, check: bool = True) -> str:
     done = subprocess.run(  # noqa: S603 - fixed docker arguments of this test
         ["docker", *args],  # noqa: S607 - docker from PATH, as wrangler dev uses it
         capture_output=True,
         text=True,
-        check=True,
+        check=check,
         timeout=timeout,
     )
     return done.stdout
@@ -247,6 +249,14 @@ def dns_query(server, port, name):
     answers = int.from_bytes(reply[6:8], "big")
     return {"answers": answers, "rcode": reply[3] & 15, "tail": reply[-4:].hex()}
 
+def ipv6_addresses():
+    # /proc/net/if_inet6: address, index, prefix length, scope, flags, interface.
+    try:
+        lines = open("/proc/net/if_inet6").read().split("\n")
+    except OSError:
+        return []
+    return [line.split()[0] + "%" + line.split()[5] for line in lines if line.strip()]
+
 def resolve(name):
     try:
         return sorted({info[4][0] for info in socket.getaddrinfo(name, 443)})
@@ -262,6 +272,7 @@ print(json.dumps({
     "public_resolver": dns_query("1.1.1.1", 53, "example.com"),
     "resolved_public_name": resolve("example.com"),
     "resolved_unknown_name": resolve("no-such-name.forbidden.example"),
+    "ipv6_addresses": ipv6_addresses(),
 }))
 """
 
@@ -299,12 +310,23 @@ def run_task(
 
 
 @pytest.fixture(scope="module")
-def control(host_services: HostServices, sandbox_image: str) -> dict[str, object]:
-    """The probe from a plain container: what each target answers when nothing blocks it."""
-    answer = docker(
-        "run", "--rm", sandbox_image, "python3", "-c", PROBE, *probe_args(host_services)
-    )
-    return cast(dict[str, object], json.loads(answer))
+def control(host_services: HostServices, sandbox_image: str) -> Generator[dict[str, object]]:
+    """The probe from a plain container: what each target answers when nothing blocks it.
+
+    It runs on a network of its own: lite mode's host firewall covers Docker's default
+    bridge, where wrangler dev puts every sandbox, and would block the control too.
+    """
+    network = "amp-t2-control"
+    docker("network", "rm", network, check=False)
+    docker("network", "create", network)
+    try:
+        answer = docker(
+            "run", "--rm", "--network", network, sandbox_image,
+            "python3", "-c", PROBE, *probe_args(host_services),
+        )  # fmt: skip
+        yield cast(dict[str, object], json.loads(answer))
+    finally:
+        docker("network", "rm", network, check=False)
 
 
 @pytest.fixture(scope="module")
@@ -447,6 +469,12 @@ class TestEgress:
 
         assert cast(dict[str, object], probed["host_http"])["exit"] != 0, probed
         assert not str(probed["host_tcp_echo"]).startswith("echo:"), probed
+
+    def test_ipv6_is_off_in_the_sandbox(self, probed: dict[str, object]) -> None:
+        # Lite mode's host firewall is IPv4 only; this is why that suffices. Loopback's ::1
+        # may stay, it reaches nothing outside the sandbox.
+        addresses = cast(list[str], probed["ipv6_addresses"])
+        assert all(a.startswith("0" * 31 + "1%") for a in addresses), addresses
 
     def test_udp_does_not_leave_the_sandbox(
         self, probed: dict[str, object], control: dict[str, object]

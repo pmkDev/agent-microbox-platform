@@ -2,7 +2,7 @@
 
 Status: runs under local `wrangler dev` with Docker (T2) and in `./setup --mode lite`. The deployed Worker for the live demo comes with [#22](https://github.com/pmkDev/agent-microbox-platform/issues/22). Spec: [Components](spec/amp.md#components), [seam 2](spec/amp.md#seams), user stories 47 and 48; [ADR-0003](adr/0003-two-sandbox-backends.md), [ADR-0009](adr/0009-typescript-for-the-container-backend-worker.md).
 
-**Containers isolate less than microVMs.** Lite mode shares the host kernel with every sandbox, and locally its network isolation has gaps that full mode does not have: see [limits](limits.md#lite-mode-limits).
+**Containers isolate less than microVMs.** Lite mode shares the host kernel with every sandbox, and locally its network isolation rests on a host firewall that `./setup` installs for `wrangler dev`'s gaps: see [limits](limits.md#lite-mode-limits).
 
 ## Pieces
 
@@ -10,6 +10,7 @@ Status: runs under local `wrangler dev` with Docker (T2) and in `./setup --mode 
 |---|---|---|
 | `ContainerBackend` | `packages/amp-sandbox` (`amp_sandbox.container`) | The `SandboxBackend` the sandbox service uses with `--backend container`. Speaks the Worker's HTTP API with Python's standard library; holds only the Worker's API token, never the model credential. |
 | The Worker | `workers/sandbox` (TypeScript) | One `RunSandbox` Durable Object per run, which starts the run's container with Sandbox SDK 1.0's Container API and `enableInternet: false`, installs the outbound handlers, runs the task and collects the outputs. A `Registry` object lists the sandboxes. |
+| Host firewall | `deploy/lite-firewall.sh` | `iptables` rules (comment `amp-lite`) for Docker's default bridge, where `wrangler dev` puts every sandbox: no new connection to this machine except workerd's egress listeners on the gateway address, none to private, link-local or CGNAT addresses, no UDP but DNS. `./setup --mode lite` installs them before the Worker starts; T2 requires them. |
 | Sandbox image | `workers/sandbox/container/Dockerfile` | `buildpack-deps:trixie-scm` pinned by digest (sh, git, curl, python3, ca-certificates; nothing installed at build), the agent user (UID 10001), and two root-only helpers: `amp-sandbox-prepare` and `amp-sandbox-diff`. |
 
 ## A run
@@ -28,7 +29,7 @@ Status: runs under local `wrangler dev` with Docker (T2) and in `./setup --mode 
 | `ModelOutbound` | HTTPS to `MODEL_HOST` (`api.anthropic.com`): the one allowed host | The key proxy's role: refuses plain HTTP, every method but POST and every path but `/v1/messages` and `/v1/messages/count_tokens`; drops `authorization`, `x-api-key`, `proxy-authorization` and cookies; sets `x-api-key` to the Worker's `MODEL_CREDENTIAL`; forwards to `MODEL_UPSTREAM`. Records `egress_allowed`. |
 | `DeniedOutbound` | HTTPS to every other name (`*`), HTTP on port 80 to every destination | Records a `denial` (`kind` `dns` for a name, `tcp` for an address; `destination`, `port`, `protocol`) and fails the request: a handler can only answer with an HTTP response, and a client takes a 403 for a completed request, so the answer is cut short after its reason and the transfer fails (curl exits 18). |
 
-Every name resolves to the interceptor's address, never to its real one, also when a public resolver is asked directly. HTTPS to an address literal carries no server name and is closed without reaching a handler: blocked, but without a denial event. Other ports and protocols have no handler.
+Every name resolves to the interceptor's address, never to its real one, also when a public resolver is asked directly. HTTPS to an address literal carries no server name and is closed without reaching a handler: blocked, but without a denial event. Other ports and protocols have no handler. Locally, the sidecar lets traffic to Docker's bridge subnet and UDP other than DNS pass; the host firewall drops both ([limits](limits.md#lite-mode-limits)).
 
 ## The Worker's HTTP API
 
@@ -48,15 +49,17 @@ Configuration (`wrangler.jsonc` vars): `MODEL_HOST`, `MODEL_UPSTREAM`, `AGENT_IM
 
 ```sh
 (cd workers/sandbox && npm ci && npm run check && npm test)   # type check, the Worker's own tests
+sudo deploy/lite-firewall.sh install                          # the host firewall (./setup does it too)
 uv run --locked pytest packages/amp-sandbox/tests/t2_container_backend.py   # T2: needs Docker
+sudo deploy/lite-firewall.sh remove
 ./setup --non-interactive --mode lite                         # the platform with this backend
 ```
 
-The T2 module starts `wrangler dev` itself (`amp_sandbox.testing.worker.local_worker`) with a dummy token, the contract suite's planted credential and a stub upstream that records what reaches it. Without Docker, Node or `npm ci` every test fails; none is skipped. It is not collected by the T1 run (its name is not `test_*.py`); `.github/workflows/t2-container-backend.yml` runs it on a GitHub-hosted runner.
+The T2 module starts `wrangler dev` itself (`amp_sandbox.testing.worker.local_worker`) with a dummy token, the contract suite's planted credential and a stub upstream that records what reaches it. Without Docker, Node, `npm ci` or the host firewall every test fails; none is skipped. It is not collected by the T1 run (its name is not `test_*.py`); `.github/workflows/t2-container-backend.yml` runs it on a GitHub-hosted runner.
 
 ### What the tests prove
 
-| Test | Proves | Result under local `wrangler dev` (2026-12-19) |
+| Test | Proves | Result under local `wrangler dev` behind the host firewall (2026-12-20) |
 |---|---|---|
 | `TestContainerBackend` (the contract suite, unchanged) | a forbidden host is blocked and is a denial event; the agent sees only the dummy key and the planted credential appears nowhere; the patch applies to the base commit; the event file comes back; the sandbox is gone after success, failure, the limit, an exception, a failed start and a destroy during exec | 11 of 11 pass |
 | `test_a_forbidden_host_is_blocked_over_http_and_https` | HTTP and HTTPS to names and HTTP to an address fail and are denial events; HTTPS to an address fails; nothing reaches the upstream | pass |
@@ -64,10 +67,11 @@ The T2 module starts `wrangler dev` itself (`amp_sandbox.testing.worker.local_wo
 | `test_the_exporter_reads_the_event_file_and_summary` | the exporter's parser accepts the event file and summary | pass |
 | `test_a_non_http_port_on_a_public_address_is_blocked` | TCP to 1.1.1.1:22 and to a name on port 8443 gets nothing back | pass |
 | `test_dns_answers_no_real_address` | a public name resolves like one that does not exist, also from a public resolver asked directly | pass |
-| `test_services_on_the_docker_host_are_not_reachable` | HTTP and TCP to a service on the Docker host fail, while a plain container reaches them (positive control) | **fails**: reachable |
-| `test_udp_does_not_leave_the_sandbox` | a UDP query to a resolver on the Docker host gets no answer, while a plain container gets one | **fails**: answered |
+| `test_services_on_the_docker_host_are_not_reachable` | HTTP and TCP to a service on the Docker host fail, while a plain container reaches them (positive control, on a network the firewall does not cover) | pass (failed before the firewall) |
+| `test_ipv6_is_off_in_the_sandbox` | a sandbox has no IPv6 address but loopback, so an IPv4 firewall suffices | pass |
+| `test_udp_does_not_leave_the_sandbox` | a UDP query to a resolver on the Docker host gets no answer, while a plain container gets one | pass (failed before the firewall) |
 
-The two failures are real gaps of local `wrangler dev`, not of the test: its egress sidecar (`cloudflare/proxy-everything`) exempts the Docker bridge network from interception and intercepts UDP only on port 53 ([limits](limits.md#lite-mode-limits)). The same tests must run against the deployed Worker (#22).
+Without the firewall the two host cases fail: `wrangler dev`'s sidecar exempts the Docker bridge network from interception and intercepts UDP only on port 53 ([limits](limits.md#lite-mode-limits)). The same tests must run against the deployed Worker (#22).
 
 ## Scenarios
 

@@ -216,6 +216,9 @@ jobs:
           if systemctl list-unit-files k3s.service | grep -q k3s; then
             echo "::error::left behind: the k3s unit"; left=1
           fi
+          if sudo iptables -S | grep -F amp-lite; then
+            echo "::error::left behind: lite mode's firewall rules"; left=1
+          fi
           if pgrep -f 'workers/sandbox/node_modules/.bin/wrangler dev'; then
             echo "::error::left behind: wrangler dev"; left=1
           fi

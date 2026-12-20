@@ -48,6 +48,8 @@ if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
 else
   amp_already "docker is not running, so nothing of lite mode is"
 fi
+# After the Worker: no sandbox runs without them.
+amp_lite_fw_remove
 
 # --- 1. The cluster ---------------------------------------------------------------------
 if [ "$ours" = 1 ]; then
@@ -172,6 +174,9 @@ done < <(amp_ollama_left)
 if pgrep -f "$AMP_LITE_WORKER_DIR/node_modules/.bin/wrangler dev" >/dev/null 2>&1; then
   left+=("wrangler dev of workers/sandbox")
 fi
+while IFS= read -r rule; do
+  [ -n "$rule" ] && left+=("firewall rule: $rule")
+done < <(amp_lite_fw_left)
 if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
   docker inspect "$AMP_LITE_MODEL_CONTAINER" >/dev/null 2>&1 && left+=("docker container $AMP_LITE_MODEL_CONTAINER")
   [ -n "$(docker ps --all --quiet --filter name=-amp-sandbox-RunSandbox-)" ] &&

@@ -1,9 +1,10 @@
 """Run the container backend's Worker (``workers/sandbox``) under local ``wrangler dev``.
 
 For the T2 tests and the lite-mode scenario runs: it needs Docker (``wrangler dev`` runs
-each sandbox as a Docker container, with its egress sidecar) and the Worker's pinned
-packages (``npm ci`` in ``workers/sandbox``). Without them :func:`require_t2` fails: a
-T2 test that cannot run is never skipped.
+each sandbox as a Docker container, with its egress sidecar), the Worker's pinned
+packages (``npm ci`` in ``workers/sandbox``) and lite mode's host firewall
+(``deploy/lite-firewall.sh install``). Without them :func:`require_t2` fails: a T2 test
+that cannot run is never skipped.
 """
 
 import contextlib
@@ -19,6 +20,7 @@ from collections.abc import Generator
 from pathlib import Path
 
 WORKER_DIR = Path(__file__).resolve().parents[5] / "workers" / "sandbox"
+FIREWALL = Path(__file__).resolve().parents[5] / "deploy" / "lite-firewall.sh"
 #: The first start builds the sandbox image and pulls the egress sidecar.
 _READY_TIMEOUT_S = 900.0
 
@@ -41,6 +43,20 @@ def require_t2() -> None:
         raise WorkerUnavailableError("T2 needs Node.js 22 with npx for wrangler dev")
     if not (WORKER_DIR / "node_modules" / ".bin" / "wrangler").exists():
         raise WorkerUnavailableError(f"run `npm ci` in {WORKER_DIR} first (the pinned wrangler)")
+    # Lite mode runs sandboxes only behind its host firewall (deploy/lite-firewall.sh); so
+    # does T2, which proves it.
+    firewall = subprocess.run(  # noqa: S603 - the repository's own script, fixed arguments
+        [str(FIREWALL), "check"],
+        capture_output=True,
+        text=True,
+        check=False,
+        env={**os.environ, "AMP_NON_INTERACTIVE": "1"},
+    )
+    if firewall.returncode != 0:
+        raise WorkerUnavailableError(
+            "T2 needs lite mode's host firewall: run `deploy/lite-firewall.sh install`"
+            f" (as root or with sudo):\n{firewall.stdout}{firewall.stderr}"
+        )
 
 
 def free_port(host: str = "127.0.0.1") -> int:

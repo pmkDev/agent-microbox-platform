@@ -384,9 +384,11 @@ if [ "$mode" = lite ]; then
       "Remove it from k3s so the images step rebuilds it:" \
       "sudo k3s ctr --namespace k8s.io images rm localhost/amp/mock-model:$image_tag"
   amp_lite_model "localhost/amp/mock-model:$image_tag"
+  amp_lite_fw_install
   amp_lite_worker "$worker_address"
   sandbox_backend=container
   amp_look "tail -f $AMP_LITE_DIR/wrangler.log" \
+    "sudo iptables -S | grep $AMP_LITE_FW_TAG   (the sandboxes' host firewall)" \
     "docker ps --filter name=-amp-sandbox-RunSandbox-   (one container and one egress sidecar per run)"
 fi
 

@@ -56,9 +56,23 @@ jobs:
       - name: Install
         run: uv sync --locked --all-packages
 
-      # Fails, never skips, without Docker or the Worker's packages.
+      # The rules ./setup --mode lite installs for the sandboxes' network; the egress test
+      # proves them and fails without them.
+      - name: Lite mode's host firewall
+        run: sudo env PATH="$PATH" deploy/lite-firewall.sh install
+
+      # Fails, never skips, without Docker, the Worker's packages or the firewall.
       - name: Contract suite and egress test under wrangler dev
         run: uv run --locked pytest -v packages/amp-sandbox/tests/t2_container_backend.py
+
+      - name: The firewall is removed, and exactly its rules
+        if: always()
+        run: |
+          sudo env PATH="$PATH" deploy/lite-firewall.sh remove
+          if sudo iptables -S | grep -F amp-lite; then
+            echo "::error::lite-mode firewall rules left behind"
+            exit 1
+          fi
 
       - name: wrangler dev's containers are gone
         if: always()

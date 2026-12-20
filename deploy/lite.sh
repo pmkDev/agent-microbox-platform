@@ -10,6 +10,9 @@
 # Secret amp/amp-sandbox-worker-token, the credential exists only on wrangler's command
 # line and never in the cluster.
 
+# shellcheck source=deploy/lite-firewall.sh
+. "$AMP_ROOT/deploy/lite-firewall.sh"
+
 AMP_LITE_DIR="$AMP_STATE_DIR/lite"
 AMP_LITE_WORKER_DIR="$AMP_ROOT/workers/sandbox"
 AMP_LITE_WORKER_PORT=8787
@@ -96,6 +99,9 @@ amp_lite_worker_pid() {
 # wrangler dev in the background, in its own process group, logging to the state directory.
 amp_lite_worker() {
   local address=$1 fingerprint pid
+  # Fail closed: no sandbox runs without the host firewall.
+  amp_lite_fw_present || amp_die "lite mode's host firewall is not in place; the Worker does not start" \
+    "Run ./setup again, or look: sudo iptables -S | grep $AMP_LITE_FW_TAG"
   fingerprint=$(amp_lite_fingerprint "$address")
   if amp_lite_worker_pid >/dev/null && [ "$(cat "$AMP_LITE_DIR/wrangler.fingerprint" 2>/dev/null)" = "$fingerprint" ] &&
     amp_lite_worker_healthy "$address"; then
