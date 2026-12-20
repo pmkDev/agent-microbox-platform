@@ -77,10 +77,6 @@ jobs:
           done
           k3s kubectl logs --namespace amp-monitoring amp-alert-webhook-stub | grep -F "$test_id"
 
-      # What Langfuse, Prometheus and Grafana hold after one question to the RAG agent.
-      - name: Monitoring receives traces and metrics
-        run: KUBECONFIG="$AMP_STATE_DIR/kubeconfig" .github/t2/check-monitoring.sh
-
       # upload-artifact refuses paths with '..', so setup's logs are copied next to the others.
       - name: Collect setup logs
         if: always()
@@ -120,6 +116,10 @@ jobs:
       # The spec's NetworkPolicies, proven with probe pods that wear each component's labels.
       - name: NetworkPolicies hold
         run: KUBECONFIG="$AMP_STATE_DIR/kubeconfig" KUBECTL="k3s kubectl" deploy/check-network-policies.sh
+
+      # What Langfuse, Prometheus and Grafana hold after one question to the RAG agent.
+      - name: Monitoring receives traces and metrics
+        run: KUBECONFIG="$AMP_STATE_DIR/kubeconfig" .github/t2/check-monitoring.sh
 
       # The check behind "no real key in the cluster" must catch one: a non-dummy value in
       # an AMP Secret, and something shaped like an Anthropic key anywhere. Both values are

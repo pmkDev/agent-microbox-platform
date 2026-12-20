@@ -44,11 +44,9 @@ if [ "$up" -lt 3 ] || [ "$calls" -lt 1 ]; then
   curl --silent localhost:9090/api/v1/status/config | json 'd["data"]["yaml"]' | grep -E 'job_name|namespaces:|names:|- amp' | head -20
   curl --silent localhost:9090/api/v1/targets?state=any |
     json 'str(len(d["data"]["droppedTargets"])) + " dropped target(s); first: " + str(d["data"]["droppedTargets"][:1])'
-  for metric in prometheus_sd_discovered_targets prometheus_sd_kubernetes_failures_total \
-    prometheus_sd_kubernetes_events_total; do
-    query "sum by (config, role, event) ($metric)" | head -c 800
-    echo
-  done
+  curl --silent localhost:9090/metrics |
+    grep -E '^prometheus_sd_(discovered_targets|kubernetes_failures_total|kubernetes_events_total|kubernetes_http_request_total|kubernetes_workqueue_depth)' |
+    grep -v ' 0$' | head -40
   curl --silent localhost:9090/api/v1/status/config | json 'd["data"]["yaml"]' |
     sed -n '/job_name: serviceMonitor\/amp-monitoring\/amp-pii-service/,/job_name/p' | head -60
   kubectl get endpointslices,endpoints,services --namespace amp --show-labels
