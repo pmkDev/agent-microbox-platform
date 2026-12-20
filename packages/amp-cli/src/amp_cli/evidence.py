@@ -47,7 +47,9 @@ PLAYWRIGHT_IMAGE = (
     "@sha256:eff16c30e6f3f4af0a03fa4b706120d5e9b0891c344a27d64559aff5900a4a27"
 )
 
-Need = Literal["nothing", "docker", "playwright", "eval", "platform", "workflow", "owner"]
+Need = Literal[
+    "nothing", "docker", "playwright", "eval", "platform", "monitoring", "workflow", "owner"
+]
 
 _EXIT_FAILED = 1
 _EXIT_CANNOT = 2
@@ -125,7 +127,7 @@ BLOCKS: tuple[Block, ...] = (
                 f"{_E}/monitoring/grafana-dashboard.png",
                 "Grafana's dashboard AMP platform after the T2 job's runs and drift",
                 "Playwright `monitoring.cjs`",
-                "platform",
+                "monitoring",
                 sources=(f"{_PW}/monitoring.cjs",),
             ),
             Item(
@@ -153,7 +155,7 @@ BLOCKS: tuple[Block, ...] = (
                 f"{_E}/rag-agent/langfuse-trace.png",
                 "Langfuse's trace of one question to the RAG agent",
                 "Playwright `monitoring.cjs`",
-                "platform",
+                "monitoring",
                 sources=(f"{_PW}/monitoring.cjs",),
             ),
         ),
@@ -214,14 +216,14 @@ BLOCKS: tuple[Block, ...] = (
                 "a question with invented personal data: the answer in clear, "
                 "the trace checked to hold pseudonyms only",
                 "Playwright `monitoring.cjs` (Langfuse's API)",
-                "platform",
+                "monitoring",
                 sources=(f"{_PW}/monitoring.cjs",),
             ),
             Item(
                 f"{_E}/rag-agent/langfuse-trace.webm",
                 "the clip: that question's trace in Langfuse, with pseudonyms",
                 "Playwright `monitoring.cjs`",
-                "platform",
+                "monitoring",
                 sources=(f"{_PW}/monitoring.cjs",),
             ),
             Item(
@@ -292,14 +294,14 @@ BLOCKS: tuple[Block, ...] = (
                 f"{_E}/drift/alertmanager-drift-alert.png",
                 "Alertmanager with AmpDriftFirstSeenHosts firing after the provoked drift",
                 "Playwright `monitoring.cjs`",
-                "platform",
+                "monitoring",
                 sources=(f"{_PW}/monitoring.cjs",),
             ),
             Item(
                 f"{_E}/drift/drift-alert.json",
                 "the alert's labels and annotations, from Alertmanager's API",
                 "Playwright `monitoring.cjs`",
-                "platform",
+                "monitoring",
                 sources=(f"{_PW}/monitoring.cjs",),
             ),
         ),
@@ -514,7 +516,7 @@ _REPLAY = """#!/usr/bin/env bash
 first=1
 while IFS= read -r line; do
   if [[ $line == "==> "* ]]; then
-    [ "$first" = 1 ] || sleep 0.7
+    [ "$first" = 1 ] || sleep 0.5
     first=0
   fi
   printf '%s\\n' "$line"
@@ -766,17 +768,22 @@ _NEEDS = {
     "docker": "Docker (VHS's pinned image)",
     "playwright": "Playwright (local, or its pinned image)",
     "eval": "the evals' spaCy models",
-    "platform": "a running platform with monitoring",
+    "platform": "a running platform (./setup)",
+    "monitoring": "a running platform with monitoring",
     "workflow": "a CI workflow run",
     "owner": "the owner",
 }
 
 
-def _link(path: str) -> str:
-    if not path.startswith(f"{_E}/") or "<" in path or "," in path:
-        return f"`{path}`" if "/" in path or "." in path else path
-    relative = path.removeprefix(f"{_E}/")
-    return f"[`{relative}`]({relative})"
+def _link(item: Item) -> str:
+    """A link for a committed file of docs/evidence; a code span for anything else."""
+    path = item.path
+    if item.committed and path.startswith(f"{_E}/"):
+        relative = path.removeprefix(f"{_E}/")
+        return f"[`{relative}`]({relative})"
+    if item.committed:
+        return f"[`{path}`](../../{path})"
+    return f"`{path.removeprefix(f'{_E}/')}`" if "/" in path or "." in path else path
 
 
 def index_markdown() -> str:
@@ -824,7 +831,7 @@ def index_markdown() -> str:
             "|---|---|---|---|---|",
         ]
         lines += [
-            f"| {_link(item.path)} | {item.what} | {item.made_by} | {_NEEDS[item.needs]} | "
+            f"| {_link(item)} | {item.what} | {item.made_by} | {_NEEDS[item.needs]} | "
             f"{'yes' if item.committed else 'no'} |"
             for item in block.items
         ]

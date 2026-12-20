@@ -14,7 +14,6 @@ Set Height 800
 Set Padding 20
 Set TypingSpeed 35ms
 Set Theme "Dracula"
-Set WaitTimeout 180s
 
 Hide
 Type "cd docs/evidence/setup/view && export PS1='$ ' && clear"
@@ -24,5 +23,5 @@ Show
 Type "./replay setup.log   # ./setup --non-interactive --mode lite, as it ran"
 Sleep 400ms
 Enter
-Wait+Screen /\d+ already done/
-Sleep 5s
+# About 20 steps at 0.5 s each, then the summary stays on screen.
+Sleep 25s

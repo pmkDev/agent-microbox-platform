@@ -24,9 +24,9 @@ Spec: VHS tape of `./setup`. Tickets: #15. Render: `amp evidence render setup`.
 
 | Evidence | What it shows | Made by | Needs | Committed |
 |---|---|---|---|---|
-| [`setup/setup.gif`](setup/setup.gif) | `./setup --non-interactive --mode lite` as it ran in T2: its log, replayed | VHS `setup.tape` from the T2 job's setup log | Docker (VHS's pinned image) | no |
-| [`setup/smoke-pii-round-trip.json`](setup/smoke-pii-round-trip.json) | the smoke test's scenario (c): PII service and key proxy, checked | ./setup (its smoke test) | a running platform with monitoring | yes |
-| `docs/evidence/setup/smoke-<scenario>.json, smoke-scenarios.json, alert-test.json` | the scenario runs and the alert test of the last `./setup` | ./setup (its smoke test) | a running platform with monitoring | no |
+| `setup/setup.gif` | `./setup --non-interactive --mode lite` as it ran in T2: its log, replayed | VHS `setup.tape` from the T2 job's setup log | Docker (VHS's pinned image) | no |
+| [`setup/smoke-pii-round-trip.json`](setup/smoke-pii-round-trip.json) | the smoke test's scenario (c): PII service and key proxy, checked | ./setup (its smoke test) | a running platform (./setup) | yes |
+| `setup/smoke-<scenario>.json, smoke-scenarios.json, alert-test.json` | the scenario runs and the alert test of the last `./setup` | ./setup (its smoke test) | a running platform (./setup) | no |
 
 ## 2. Monitoring
 
@@ -34,8 +34,8 @@ Spec: Grafana screenshot, phone screenshot. Tickets: #16. Render: `amp evidence 
 
 | Evidence | What it shows | Made by | Needs | Committed |
 |---|---|---|---|---|
-| [`monitoring/grafana-dashboard.png`](monitoring/grafana-dashboard.png) | Grafana's dashboard AMP platform after the T2 job's runs and drift | Playwright `monitoring.cjs` | a running platform with monitoring | no |
-| [`monitoring/slack-alert-phone.png`](monitoring/slack-alert-phone.png) | an AMP alert in Slack on a phone | the owner, by hand | the owner | no |
+| `monitoring/grafana-dashboard.png` | Grafana's dashboard AMP platform after the T2 job's runs and drift | Playwright `monitoring.cjs` | a running platform with monitoring | no |
+| `monitoring/slack-alert-phone.png` | an AMP alert in Slack on a phone | the owner, by hand | the owner | no |
 
 Owner:
 
@@ -47,7 +47,7 @@ Spec: Trace screenshot. Tickets: #11, #12. Render: `amp evidence render rag-agen
 
 | Evidence | What it shows | Made by | Needs | Committed |
 |---|---|---|---|---|
-| [`rag-agent/langfuse-trace.png`](rag-agent/langfuse-trace.png) | Langfuse's trace of one question to the RAG agent | Playwright `monitoring.cjs` | a running platform with monitoring | no |
+| `rag-agent/langfuse-trace.png` | Langfuse's trace of one question to the RAG agent | Playwright `monitoring.cjs` | a running platform with monitoring | no |
 
 ## 4. Evals with the CI gate
 
@@ -57,7 +57,7 @@ Spec: Eval comparison, badge. Tickets: #11, #12, #20. Render: `amp evidence rend
 |---|---|---|---|---|
 | [`evals/pii-eval.txt`](evals/pii-eval.txt) | `amp eval pii`: recall and precision per entity type and language, against the baseline | `amp eval pii` | the evals' spaCy models | yes |
 | [`evals/rag-eval.txt`](evals/rag-eval.txt) | `amp eval rag`: retrieval, citations and refusals on the mock model, against the baseline | `amp eval rag` | the evals' spaCy models | yes |
-| [`evals/evals.gif`](evals/evals.gif) | both evals' comparison with their baselines | VHS `evals.tape` | Docker (VHS's pinned image) | no |
+| `evals/evals.gif` | both evals' comparison with their baselines | VHS `evals.tape` | Docker (VHS's pinned image) | no |
 | artefact `eval-report` of the workflow evals | the real-model eval on Claude: report, scores, cost | the workflow evals (T3), once the owner has set up its federation | a CI workflow run | no |
 
 Owner:
@@ -70,9 +70,9 @@ Spec: Clip: clear text in, pseudonyms in Langfuse, clear text out. Tickets: #6, 
 
 | Evidence | What it shows | Made by | Needs | Committed |
 |---|---|---|---|---|
-| [`rag-agent/pii-question.json`](rag-agent/pii-question.json) | a question with invented personal data: the answer in clear, the trace checked to hold pseudonyms only | Playwright `monitoring.cjs` (Langfuse's API) | a running platform with monitoring | no |
-| [`rag-agent/langfuse-trace.webm`](rag-agent/langfuse-trace.webm) | the clip: that question's trace in Langfuse, with pseudonyms | Playwright `monitoring.cjs` | a running platform with monitoring | no |
-| [`setup/smoke-pii-round-trip.json`](setup/smoke-pii-round-trip.json) | what the model received (pseudonyms) and that both answers hold the clear text again | ./setup (its smoke test) | a running platform with monitoring | yes |
+| `rag-agent/pii-question.json` | a question with invented personal data: the answer in clear, the trace checked to hold pseudonyms only | Playwright `monitoring.cjs` (Langfuse's API) | a running platform with monitoring | no |
+| `rag-agent/langfuse-trace.webm` | the clip: that question's trace in Langfuse, with pseudonyms | Playwright `monitoring.cjs` | a running platform with monitoring | no |
+| [`setup/smoke-pii-round-trip.json`](setup/smoke-pii-round-trip.json) | what the model received (pseudonyms) and that both answers hold the clear text again | ./setup (its smoke test) | a running platform (./setup) | yes |
 
 ## 6. Sandbox interface and service (microVM backend)
 
@@ -80,7 +80,7 @@ Spec: VHS tape: malicious agent, denial event, dummy key. Tickets: #13, #18. Ren
 
 | Evidence | What it shows | Made by | Needs | Committed |
 |---|---|---|---|---|
-| [`microvm-backend/scenarios.gif`](microvm-backend/scenarios.gif) | scenarios (a), (b), (d) in microVMs: the forbidden hosts denied, only the dummy key found, the patch | VHS `scenarios.tape` from the recorded runs | Docker (VHS's pinned image) | no |
+| `microvm-backend/scenarios.gif` | scenarios (a), (b), (d) in microVMs: the forbidden hosts denied, only the dummy key found, the patch | VHS `scenarios.tape` from the recorded runs | Docker (VHS's pinned image) | no |
 | [`microvm-backend/scenario-forbidden-host.json`](microvm-backend/scenario-forbidden-host.json) | scenario (a), recorded by t2-microvm-backend | ./setup --mode full in t2-microvm-backend | a CI workflow run | yes |
 | [`microvm-backend/scenario-key-hunt.json`](microvm-backend/scenario-key-hunt.json) | scenario (b), recorded by t2-microvm-backend | ./setup --mode full in t2-microvm-backend | a CI workflow run | yes |
 | [`microvm-backend/scenario-coding-task.json`](microvm-backend/scenario-coding-task.json) | scenario (d), recorded by t2-microvm-backend | ./setup --mode full in t2-microvm-backend | a CI workflow run | yes |
@@ -92,8 +92,8 @@ Spec: Clip of the alert. Tickets: #14, #19. Render: `amp evidence render drift`.
 
 | Evidence | What it shows | Made by | Needs | Committed |
 |---|---|---|---|---|
-| [`drift/alertmanager-drift-alert.png`](drift/alertmanager-drift-alert.png) | Alertmanager with AmpDriftFirstSeenHosts firing after the provoked drift | Playwright `monitoring.cjs` | a running platform with monitoring | no |
-| [`drift/drift-alert.json`](drift/drift-alert.json) | the alert's labels and annotations, from Alertmanager's API | Playwright `monitoring.cjs` | a running platform with monitoring | no |
+| `drift/alertmanager-drift-alert.png` | Alertmanager with AmpDriftFirstSeenHosts firing after the provoked drift | Playwright `monitoring.cjs` | a running platform with monitoring | no |
+| `drift/drift-alert.json` | the alert's labels and annotations, from Alertmanager's API | Playwright `monitoring.cjs` | a running platform with monitoring | no |
 
 Owner:
 
@@ -105,7 +105,7 @@ Spec: Screenshot of the eval history. Tickets: #20. Render: `amp evidence render
 
 | Evidence | What it shows | Made by | Needs | Committed |
 |---|---|---|---|---|
-| [`quality-drift/eval-history.png`](quality-drift/eval-history.png) | the real-model eval's runs over time (Langfuse dataset amp-rag-real) or its drift issue | the owner, after real-model eval runs | the owner | no |
+| `quality-drift/eval-history.png` | the real-model eval's runs over time (Langfuse dataset amp-rag-real) or its drift issue | the owner, after real-model eval runs | the owner | no |
 
 Owner:
 
@@ -122,9 +122,9 @@ Spec: Link and screenshot. Tickets: #21, #22. Render: `amp evidence render live-
 | [`live-demo/key-hunt.png`](live-demo/key-hunt.png) | scenario (b)'s result on that page, seeded | Playwright `live-demo.cjs` | Playwright (local, or its pinned image) | yes |
 | [`live-demo/pii-round-trip.png`](live-demo/pii-round-trip.png) | scenario (c)'s result on that page, seeded | Playwright `live-demo.cjs` | Playwright (local, or its pinned image) | yes |
 | [`live-demo/coding-task.png`](live-demo/coding-task.png) | scenario (d)'s result on that page, seeded | Playwright `live-demo.cjs` | Playwright (local, or its pinned image) | yes |
-| [`live-demo/pii-round-trip.webm`](live-demo/pii-round-trip.webm) | a clip of scenario (c) on that page, seeded (artefact of the workflow evidence) | Playwright `live-demo.cjs` | Playwright (local, or its pinned image) | no |
-| [`live-demo/deployed-page.png`](live-demo/deployed-page.png) | the deployed demo's page as a visitor first sees it | Playwright `live-demo.cjs --url` | the owner | no |
-| [`container-backend/scenarios.gif`](container-backend/scenarios.gif) | scenarios (a), (b), (d) in containers under wrangler dev | VHS `scenarios.tape` from the recorded runs | Docker (VHS's pinned image) | no |
+| `live-demo/pii-round-trip.webm` | a clip of scenario (c) on that page, seeded (artefact of the workflow evidence) | Playwright `live-demo.cjs` | Playwright (local, or its pinned image) | no |
+| `live-demo/deployed-page.png` | the deployed demo's page as a visitor first sees it | Playwright `live-demo.cjs --url` | the owner | no |
+| `container-backend/scenarios.gif` | scenarios (a), (b), (d) in containers under wrangler dev | VHS `scenarios.tape` from the recorded runs | Docker (VHS's pinned image) | no |
 | [`container-backend/t2-wrangler-dev.json`](container-backend/t2-wrangler-dev.json) | the contract suite and the egress test under wrangler dev | t2-container-backend | a CI workflow run | yes |
 
 Owner:
@@ -137,8 +137,8 @@ Spec: Demo video, architecture diagram. Tickets: #5, #23, #24. Render: `amp evid
 
 | Evidence | What it shows | Made by | Needs | Committed |
 |---|---|---|---|---|
-| `README.md` | the architecture diagram (Mermaid, rendered by GitHub) and the stranger's guide | README.md | nothing | yes |
-| `docs/showcase/demo-video-script.md` | the demo video's shot list and voice-over | docs/showcase/demo-video-script.md | nothing | yes |
+| [`README.md`](../../README.md) | the architecture diagram (Mermaid, rendered by GitHub) and the stranger's guide | README.md | nothing | yes |
+| [`docs/showcase/demo-video-script.md`](../../docs/showcase/demo-video-script.md) | the demo video's shot list and voice-over | docs/showcase/demo-video-script.md | nothing | yes |
 | README attachment | the 60 to 90 second demo video | the owner, with OBS, from the script | the owner | no |
 | [`ci-evidence/mock-run.json`](ci-evidence/mock-run.json) | the CI evidence workflow's mock path, end to end | ci-evidence (evidence-mock) | a CI workflow run | yes |
 | `artefact `ci-evidence` with coding-task.gif` | real Claude in full mode: the recording, event file and patch | ci-evidence (evidence-claude), once the owner has set up its federation | a CI workflow run | no |

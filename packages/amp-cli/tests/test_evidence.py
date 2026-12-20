@@ -327,3 +327,10 @@ def test_bad_usage_exits_2(argv: list[str]) -> None:
     with pytest.raises(SystemExit) as raised:
         _run(argv)
     assert raised.value.code == 2
+
+
+def test_every_link_of_the_index_resolves() -> None:
+    index = ROOT / "docs" / "evidence" / "README.md"
+    for target in re.findall(r"\]\(([^)#\s]+)", index.read_text(encoding="utf-8")):
+        if "://" not in target:
+            assert (index.parent / target).exists(), target
