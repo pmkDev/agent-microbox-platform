@@ -6,7 +6,8 @@
         [--scenario NAME] [--no-wait]
     amp run pii-round-trip [--pii-url URL] [--token-file FILE] [--run-id ID] [--result-file F]
     amp [--url URL] run forbidden-host|key-hunt|coding-task [--workspace REPO --base COMMIT]
-        [--result-file F]
+        [--result-file F] [--outputs-dir DIR]
+    amp [--url URL] run coding-task --agent claude-code [...]
     amp [--url URL] runs
     amp [--url URL] kill [--release] [--kubectl CMD]
     amp eval <dataset> [options]
@@ -30,7 +31,9 @@ switch could not be set, even when the runs were ended.
 ``amp run <scenario>`` runs one scenario of the catalog against a deployed platform
 (:mod:`amp_cli.scenarios`) and prints its result as JSON: exit 0 when every check
 passed, 1 when one failed or the platform could not be asked. ``./setup`` runs it in the
-cluster as its smoke test.
+cluster as its smoke test. The sandbox scenarios run as the scripted agent; scenario (d)
+also runs as Claude Code (``--agent claude-code``, the CI evidence workflow's run), and
+``--outputs-dir`` writes the run's event file, patch and result there.
 
 ``amp alert test`` fires a synthetic alert through Alertmanager and checks that it
 reached the Slack receiver (:mod:`amp_cli.alerts`), printing the result as JSON: exit 0
@@ -54,7 +57,12 @@ import httpx2
 from amp_sandbox.scenario_workspace import SCENARIO_BASE_COMMIT, SCENARIO_WORKSPACE
 
 from amp_cli.alerts import AlertmanagerError, alert_test, new_test_id
-from amp_cli.sandbox_scenarios import SANDBOX_SCENARIOS, run_sandbox_scenario
+from amp_cli.sandbox_scenarios import (
+    SANDBOX_SCENARIOS,
+    SCRIPTED_AGENT,
+    run_sandbox_scenario,
+    scenario_for,
+)
 from amp_cli.scenarios import SCENARIOS, ScenarioError
 
 DEFAULT_URL = "http://127.0.0.1:8080"
@@ -124,6 +132,11 @@ def _parser() -> argparse.ArgumentParser:
         "--result-file",
         help="scenario: also write the result here (in a pod: /dev/termination-log)",
     )
+    run.add_argument(
+        "--outputs-dir",
+        type=Path,
+        help="sandbox scenario: write the run, its event file, patch and result here",
+    )
     commands.add_parser("runs", help="list runs")
     kill = commands.add_parser(
         "kill",
@@ -174,8 +187,10 @@ def main(
     if unknown:
         parser.error(f"unrecognized arguments: {' '.join(unknown)}")
     if args.command == "run" and args.scenario in SANDBOX_SCENARIOS:
-        if args.agent is not None or args.task is not None:
-            parser.error("a sandbox scenario takes no --agent or --task")
+        if args.task is not None:
+            parser.error("a sandbox scenario takes no --task")
+        if scenario_for(args.scenario, args.agent or SCRIPTED_AGENT) is None:
+            parser.error(f"scenario {args.scenario} does not run with --agent {args.agent}")
         return _sandbox_scenario(args, client, out, err)
     if args.command == "run" and args.scenario is not None:
         if any(getattr(args, option) is not None for option in (*_RUN_OPTIONS, "run_scenario")):
@@ -248,6 +263,8 @@ def _sandbox_scenario(
             workspace=args.workspace or SCENARIO_WORKSPACE,
             base=args.base or SCENARIO_BASE_COMMIT,
             timeout=args.timeout,
+            agent=args.agent or SCRIPTED_AGENT,
+            outputs_dir=args.outputs_dir,
         )
     except ScenarioError as error:
         print(f"amp: scenario {args.scenario}: {error}", file=err)
