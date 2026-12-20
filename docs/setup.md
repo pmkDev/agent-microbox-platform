@@ -26,7 +26,7 @@ Every step checks its target state first. It ends with `[already done]` when the
 | 5 | Pinned tools | helm, helmfile and the helm-diff plugin at the versions and SHA-256 in [`deploy/pins.env`](../deploy/pins.env), into the state directory. |
 | 6 | k3s | k3s at the pinned version, with its install script checked against its pinned SHA-256; no Traefik and no ServiceLB, because AMP exposes nothing. A k3s that was already there is used and left in place by teardown. Then a private copy of the kubeconfig, and the node Ready. |
 | 6b | Ollama | Only with `--upstream ollama`: Ollama installed (only if missing) and at least 0.14.0, configured to listen only on k3s's pod-network bridge, answering there and not at the node address, with the pinned model pulled. With `mock`, setup's Ollama configuration is removed if an earlier run made it. See [The Ollama option](#the-ollama-option). |
-| 7 | Images | Each AMP image, tagged `src-<digest of the sources it is built from>`, built with docker if needed and imported into k3s. No registry, nothing pushed. Full mode adds the forwarder and the microVM run image (microbox v0.1.0, its signature checked with cosign while it is built; `msb` 0.8.4 checked against its SHA-256; cosign built from source with a pinned Go toolchain). |
+| 7 | Images | Each AMP image, tagged `src-<digest of the sources it is built from>`, built with docker if needed and imported into k3s. No registry, nothing pushed: setup builds from this checkout and does not pull the [published images](#published-images). Full mode adds the forwarder and the microVM run image (microbox v0.1.0, its signature checked with cosign while it is built; `msb` 0.8.4 checked against its SHA-256; cosign built from source with a pinned Go toolchain). |
 | 8 | Namespaces | `amp`, `amp-runs` and `amp-monitoring` from [`deploy/namespaces.yaml`](../deploy/namespaces.yaml), enforcing the restricted Pod Security Standard. |
 | 9 | Dummy secrets | `amp/amp-model-credential` (the key proxy's credential) with `dummy-secret-0000` and `amp/amp-rag-postgres` (the RAG agent's Postgres password) with `dummy-postgres-0000`, never overwritten. In lite mode also `amp/amp-sandbox-worker-token` (the sandbox service's token for the Worker) with `dummy-worker-token-0000`. In full mode the forwarder's TLS certificate for `host.microsandbox.internal` (Secret `amp-runs/amp-forwarder-tls`, type `kubernetes.io/tls`) and its CA (ConfigMap `amp-runs/amp-forwarder-ca`), made with openssl; the CA's key is deleted right after signing ([`deploy/microvm.sh`](../deploy/microvm.sh)). |
 | 9a | Monitoring secrets | With monitoring: `amp-monitoring/amp-langfuse` (Langfuse's salt, encryption key, NextAuth secret, project keys, admin password, and its stores' passwords), `amp/amp-langfuse-keys` (the RAG agent's copy of the project keys), `amp-monitoring/amp-grafana-admin`, all generated on this machine and never overwritten; and `amp-monitoring/amp-slack-webhook` (see [Alerts to Slack](#alerts-to-slack)). |
@@ -86,7 +86,7 @@ With monitoring, in namespace `amp-monitoring` (helmfile `condition: monitoring.
 | `amp-langfuse` | `langfuse/langfuse` 2.4.1 (Langfuse 4.98.0) | Langfuse web and worker, its bundled stores off, initialized headless with the project `amp-local` and its keys. |
 | `amp-monitoring` | `amp-monitoring` | ServiceMonitors for the PII service, the exporter and the RAG agent, AMP's alert rules, and `amp alert test` as a Helm test. |
 
-AMP's own images are referenced as `localhost/amp/<name>:<tag>` with `imagePullPolicy: Never`, so the cluster runs exactly what setup imported and never pulls a look-alike. When images are published to GHCR (signed, pinned by digest), `image.digest` takes over. Third-party charts are pinned by version and their images by digest in the chart. Every pod runs as UID 65532 with a read-only root filesystem, no capabilities, no privilege escalation and the runtime's default seccomp profile.
+AMP's own images are referenced as `localhost/amp/<name>:<tag>` with `imagePullPolicy: Never`, so the cluster runs exactly what setup imported and never pulls a look-alike. A chart's `image.digest`, when set, references the image by digest instead of tag; the same images built from `main` are published signed to GHCR ([Published images](#published-images)), but setup does not use them. Third-party charts are pinned by version and their images by digest in the chart. Every pod runs as UID 65532 with a read-only root filesystem, no capabilities, no privilege escalation and the runtime's default seccomp profile.
 
 ### Network
 
@@ -216,6 +216,47 @@ uv run --locked pytest -m reference_machine crates/forwarder/tests/conformance/t
 
 A plain `pytest` run leaves it out (marker `reference_machine`). Invoked as above, it fails, never skips, when the platform or Ollama is not there. `KUBECTL` and `KUBECONFIG` override `k3s kubectl` and setup's kubeconfig. Without a GPU, `test_ollama_chain.py` runs the same suite in T1 against a fake Ollama with Ollama's quirks.
 
+## Published images
+
+Spec: [Supply chain](spec/amp.md#supply-chain), user story 83. [`.github/workflows/images.yml`](../.github/workflows/images.yml) builds every image AMP builds, on every push and pull request, and scans each with Grype exactly as `t2-setup` does ([`scan-images.sh`](../.github/t2/scan-images.sh): a HIGH or CRITICAL vulnerability with a fix fails it, unless [`image-scan-ignore.json`](../.github/image-scan-ignore.json) ignores it with a reason). On a push to `main` of this repository, and only then, once every image has passed the scan:
+
+1. `publish` pushes each scanned image (checked by its image ID) to `ghcr.io/pmkdev/amp-<name>`, tagged `sha-<commit>` and `main`, and from then on references it by the digest the registry reports;
+2. attaches SLSA build provenance and an SPDX SBOM (Syft, from the scanned image) as attestations ([`actions/attest`](https://github.com/actions/attest)), pushed to the registry next to the image;
+3. signs it keyless with cosign through GitHub Actions OIDC;
+4. `verify`, a job with read access only, checks every image's signature against exactly this workflow on `main` and both attestations against the same workflow and ref, and records the digests in the run's summary and its artefact `image-digests`.
+
+Pull requests (from forks too), other branches and tags build and scan only: no push, no signature, no OIDC token. The images are built in a job with read access only; `publish` is the only job that can write packages or mint an OIDC token, and it builds nothing. T1 ([`test_images_workflow.py`](../packages/amp-charts/tests/test_images_workflow.py)) proves these conditions and permissions on the workflow file, that the scan comes before the push, that every Dockerfile in the repository is published under one name, and runs the push and verify steps with stand-in tools.
+
+| Image | Built from | Used by |
+|---|---|---|
+| `ghcr.io/pmkdev/amp-key-proxy` | `crates/key-proxy/Dockerfile` | the key proxy |
+| `ghcr.io/pmkdev/amp-forwarder` | `crates/forwarder/Dockerfile` | full mode's run pods |
+| `ghcr.io/pmkdev/amp-mock-model` | `packages/amp-mock-model/Dockerfile` | the mock model |
+| `ghcr.io/pmkdev/amp-pii-service` | `packages/amp-pii-service/Dockerfile` | the PII service (and the live demo's) |
+| `ghcr.io/pmkdev/amp-sandbox-service` | `packages/amp-sandbox-service/Dockerfile` | the sandbox service |
+| `ghcr.io/pmkdev/amp-exporter` | `packages/amp-exporter/Dockerfile` | the exporter |
+| `ghcr.io/pmkdev/amp-rag-agent` | `packages/amp-rag-agent/Dockerfile` | the RAG agent |
+| `ghcr.io/pmkdev/amp-cli` | `packages/amp-cli/Dockerfile` | the scenario and alert test pods, `amp` from setup |
+| `ghcr.io/pmkdev/amp-microvm-runner` | `packages/amp-sandbox/Dockerfile.microvm-runner` | full mode's run pods |
+| `ghcr.io/pmkdev/amp-sandbox-image` | `workers/sandbox/container/Dockerfile` | lite mode's and the live demo's sandboxes (built by wrangler) |
+
+`./setup` keeps building these from the checkout (step 7): what runs is exactly the checkout, local changes included, and nothing is pulled from a registry for it. The published images make what `main` built traceable to this repository: verify one with [cosign](https://docs.sigstore.dev/cosign/system_config/installation/) and, for the attestations, the GitHub CLI:
+
+```sh
+image=ghcr.io/pmkdev/amp-key-proxy
+digest=$(docker buildx imagetools inspect "$image:main" --format '{{.Manifest.Digest}}')   # or a digest from image-digests
+cosign verify "$image@$digest" \
+  --certificate-identity https://github.com/pmkDev/agent-microbox-platform/.github/workflows/images.yml@refs/heads/main \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+gh attestation verify "oci://$image@$digest" --repo pmkDev/agent-microbox-platform \
+  --signer-workflow pmkDev/agent-microbox-platform/.github/workflows/images.yml --source-ref refs/heads/main
+gh attestation verify "oci://$image@$digest" --repo pmkDev/agent-microbox-platform \
+  --signer-workflow pmkDev/agent-microbox-platform/.github/workflows/images.yml --source-ref refs/heads/main \
+  --predicate-type https://spdx.dev/Document/v2.3
+```
+
+`sha-<commit>` names the image of one commit of `main`; `main` moves with every publish. Verify by digest, never by a tag alone.
+
 ## T2 in CI
 
 [`.github/workflows/t2-setup.yml`](../.github/workflows/t2-setup.yml) runs on a GitHub-hosted runner (4 vCPUs, 16 GB): `./setup --non-interactive --mode lite --allow-undersized` (k3s, image builds and imports, the container backend's Worker behind its host firewall, the platform with the full monitoring stack, the smoke test, the alert test against the placeholder), uploads the evidence, starts a webhook stub in Slack's place ([`alert-webhook-stub.yaml`](../.github/t2/alert-webhook-stub.yaml)) and runs `./setup` with `AMP_SLACK_WEBHOOK_URL` pointing at it, which must deliver the test alert to the stub; provokes a behavioral drift ([`check-drift.sh`](../.github/t2/check-drift.sh): 20 runs of scenario `forbidden-host` through the sandbox service, each denied the same host, then one that also tries a new host), whose `AmpDriftFirstSeenHosts` for that run must reach the stub; asks the RAG agent one question and checks ([`check-monitoring.sh`](../.github/t2/check-monitoring.sh)) that Langfuse holds its trace, that Prometheus scrapes the three services and saw the model call, and that Grafana serves the dashboard; runs `./setup` again and fails on any `[done]`, proves the NetworkPolicies (monitoring's too), proves that the no-real-key check catches a planted non-dummy value and a planted key-shaped value, runs `./teardown` twice and checks that nothing is left on the runner. Right after the provoked drift, while its alert fires, it renders the platform's evidence ([evidence](evidence/README.md)): `amp evidence render setup monitoring` records this job's first `./setup` log with VHS and takes Playwright shots of Alertmanager with the drift alert, Grafana's dashboard, and one question with invented personal data to the RAG agent with its trace in Langfuse (checked through Langfuse's API to hold pseudonyms only); the artefact is `platform-evidence`.
@@ -226,7 +267,7 @@ A plain `pytest` run leaves it out (marker `reference_machine`). Invoked as abov
 
 ## Limits
 
-- Images are built on the machine, so docker is needed in both modes until AMP's images are published.
+- `./setup` builds AMP's images on the machine, so docker is needed in both modes. The [published images](#published-images) are not used by setup or the helmfile.
 - Lite mode's sandboxes run in this machine's Docker; under `wrangler dev` they reach the Docker bridge network and send UDP: see [lite mode limits](limits.md#lite-mode-limits).
 - The sandbox service image installs `git` from Debian's archive at build time (the backends check out workspaces with it).
 - Pins with a SHA-256 (`deploy/pins.env`, the k3s install script) need the new SHA-256 by hand when Renovate raises the version.

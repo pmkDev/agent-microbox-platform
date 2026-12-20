@@ -1,0 +1,311 @@
+# AMP's images (spec, Supply chain, user story 83; ticket #26): build every image AMP
+# builds and scan it with Grype, as t2-setup does (.github/t2/scan-images.sh,
+# .github/image-scan-ignore.json). On a push to main of this repository only, publish
+# each scanned image to GHCR as ghcr.io/pmkdev/amp-<name>, attach SLSA provenance and
+# an SPDX SBOM as attestations, sign it keyless with cosign (GitHub OIDC), and verify
+# every signature and attestation against this workflow on main. Pull requests, other
+# branches and forks build and scan only: no push, no signature, no OIDC token.
+#
+# Consumers verify the signature identity of this workflow on main:
+#   https://github.com/pmkDev/agent-microbox-platform/.github/workflows/images.yml@refs/heads/main
+# issued by https://token.actions.githubusercontent.com (docs/setup.md, Published images).
+#
+# The images are built in `build`, which has read access only: Dockerfile steps and
+# third-party build scripts never run in a job that can mint an OIDC token or write
+# packages. `publish` pushes the exact image `build` scanned (its image ID checked) and
+# is the only job with packages, id-token and attestations write access; it builds
+# nothing. `verify` checks the result with read access only.
+name: images
+
+on:
+  push:
+  pull_request:
+
+permissions: {}
+
+concurrency:
+  group: images-${{ github.ref }}
+  # A publish on main always runs to the end.
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+env:
+  REGISTRY: ghcr.io/pmkdev
+  # The image scanner (.github/t2/scan-images.sh), as in t2-setup.yml.
+  # renovate: datasource=github-releases depName=anchore/grype
+  GRYPE_VERSION: "v0.124.0"
+  # SHA-256 of grype_<version>_linux_amd64.tar.gz; a bump updates it by hand.
+  GRYPE_SHA256: "eac3d7bfde660dcf286c32da3e470e1dd957fe5fe31bf4b32967587b35fb28fe"
+
+jobs:
+  # Every run: build, scan, SBOM. Only on a push to main of this repository is the
+  # scanned image kept for publish.
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        # Every image AMP builds: ./setup's (deploy: step 7, same names) and the container
+        # backend's sandbox image, which wrangler builds from its Dockerfile.
+        include:
+          - {name: key-proxy, dockerfile: crates/key-proxy/Dockerfile, context: .}
+          - {name: forwarder, dockerfile: crates/forwarder/Dockerfile, context: .}
+          - {name: mock-model, dockerfile: packages/amp-mock-model/Dockerfile, context: .}
+          - {name: pii-service, dockerfile: packages/amp-pii-service/Dockerfile, context: .}
+          - {name: sandbox-service, dockerfile: packages/amp-sandbox-service/Dockerfile, context: .}
+          - {name: exporter, dockerfile: packages/amp-exporter/Dockerfile, context: .}
+          - {name: rag-agent, dockerfile: packages/amp-rag-agent/Dockerfile, context: .}
+          - {name: cli, dockerfile: packages/amp-cli/Dockerfile, context: .}
+          - {name: microvm-runner, dockerfile: packages/amp-sandbox/Dockerfile.microvm-runner, context: .}
+          - {name: sandbox-image, dockerfile: workers/sandbox/container/Dockerfile, context: workers/sandbox/container}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The key proxy and the forwarder build in their Dockerfiles' Rust image, which must
+      # be the toolchain rust-toolchain.toml pins.
+      - name: Rust toolchain pin
+        run: .github/check-rust-toolchain.sh
+
+      - name: Build
+        id: build
+        env:
+          NAME: ${{ matrix.name }}
+          DOCKERFILE: ${{ matrix.dockerfile }}
+          CONTEXT: ${{ matrix.context }}
+          SOURCE: ${{ github.server_url }}/${{ github.repository }}
+        run: |
+          set -euo pipefail
+          ref="$REGISTRY/amp-$NAME:sha-$GITHUB_SHA"
+          docker build --provenance=false --sbom=false \
+            --label "org.opencontainers.image.source=$SOURCE" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --file "$DOCKERFILE" --tag "$ref" "$CONTEXT"
+          mkdir -p "$RUNNER_TEMP/image"
+          printf '%s\n' "$ref" > "$RUNNER_TEMP/image/ref"
+          docker image inspect --format '{{.Id}}' "$ref" > "$RUNNER_TEMP/image/image-id"
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+
+      - name: Install Grype
+        run: |
+          archive="$RUNNER_TEMP/grype.tar.gz"
+          curl --fail --silent --show-error --location --output "$archive" \
+            "https://github.com/anchore/grype/releases/download/$GRYPE_VERSION/grype_${GRYPE_VERSION#v}_linux_amd64.tar.gz"
+          echo "$GRYPE_SHA256  $archive" | sha256sum --check --strict
+          mkdir -p "$RUNNER_TEMP/grype"
+          tar --extract --gzip --file "$archive" --directory "$RUNNER_TEMP/grype" grype
+          echo "$RUNNER_TEMP/grype" >> "$GITHUB_PATH"
+
+      # The gate: a HIGH or CRITICAL vulnerability with a fix fails the job, unless
+      # .github/image-scan-ignore.json ignores it with a reason, and publish needs every
+      # image of this job to pass.
+      - name: Image scan
+        run: .github/t2/scan-images.sh "$RUNNER_TEMP/image/ref"
+
+      - name: SBOM
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          image: ${{ steps.build.outputs.ref }}
+          format: spdx-json
+          output-file: ${{ runner.temp }}/image/sbom.spdx.json
+          upload-artifact: false
+          upload-release-assets: false
+
+      - name: Keep the scanned image for publish
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'pmkDev/agent-microbox-platform'
+        env:
+          REF: ${{ steps.build.outputs.ref }}
+        run: docker save --output "$RUNNER_TEMP/image/image.tar" "$REF"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'pmkDev/agent-microbox-platform'
+        with:
+          name: image-${{ matrix.name }}
+          path: ${{ runner.temp }}/image/
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 1
+
+  # A push to main of this repository only: push, attest, sign. The only job with
+  # packages, id-token and attestations write access. It builds and checks out nothing.
+  publish:
+    needs: build
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'pmkDev/agent-microbox-platform'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    strategy:
+      fail-fast: false
+      matrix:
+        name: [key-proxy, forwarder, mock-model, pii-service, sandbox-service, exporter, rag-agent, cli, microvm-runner, sandbox-image]
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: image-${{ matrix.name }}
+          path: ${{ runner.temp }}/image
+
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      - name: Log in to GHCR
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ACTOR: ${{ github.actor }}
+        run: printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$ACTOR" --password-stdin
+
+      # The image build scanned, by its image ID; tagged sha-<commit> and main, and from
+      # here on referenced by the digest the registry reports.
+      - name: Push the scanned image
+        id: push
+        env:
+          NAME: ${{ matrix.name }}
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/image"
+          repository="$REGISTRY/amp-$NAME"
+          ref="$repository:sha-$GITHUB_SHA"
+          test "$(cat "$dir/ref")" = "$ref"
+          docker load --input "$dir/image.tar"
+          id="$(docker image inspect --format '{{.Id}}' "$ref")"
+          if [ "$id" != "$(cat "$dir/image-id")" ]; then
+            echo "::error::$ref is $id, not the image build scanned ($(cat "$dir/image-id"))"
+            exit 1
+          fi
+          docker tag "$ref" "$repository:main"
+          docker push "$ref"
+          docker push "$repository:main"
+          digest="$(docker buildx imagetools inspect "$ref" --format '{{.Manifest.Digest}}')"
+          case "$digest" in
+            sha256:????????????????????????????????????????????????????????????????) ;;
+            *) echo "::error::no digest for $ref: $digest"; exit 1 ;;
+          esac
+          echo "repository=$repository" >> "$GITHUB_OUTPUT"
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+
+      - name: Attest provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ steps.push.outputs.repository }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true
+          # Storage records need artifact-metadata write access, which this job lacks.
+          create-storage-record: false
+
+      - name: Attest SBOM
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ steps.push.outputs.repository }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          sbom-path: ${{ runner.temp }}/image/sbom.spdx.json
+          push-to-registry: true
+          create-storage-record: false
+
+      - name: Sign with cosign (keyless)
+        env:
+          REF: ${{ steps.push.outputs.repository }}@${{ steps.push.outputs.digest }}
+          NAME: ${{ matrix.name }}
+        run: |
+          set -euo pipefail
+          cosign sign --yes "$REF"
+          mkdir -p "$RUNNER_TEMP/digest"
+          printf '%s\n' "$REF" > "$RUNNER_TEMP/digest/$NAME"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: digest-${{ matrix.name }}
+          path: ${{ runner.temp }}/digest/
+          if-no-files-found: error
+          retention-days: 1
+
+  # The check a consumer makes, with read access only: every image published, its
+  # signature from exactly this workflow on main, its provenance and SBOM attestations
+  # signed by the same workflow. Records the digests (artefact image-digests).
+  verify:
+    needs: publish
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'pmkDev/agent-microbox-platform'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: read
+      attestations: read
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: digest-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/digests
+
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      - name: Log in to GHCR
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ACTOR: ${{ github.actor }}
+        run: printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$ACTOR" --password-stdin
+
+      - name: Verify every signature and attestation against this workflow on main
+        id: verify
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IMAGES: key-proxy forwarder mock-model pii-service sandbox-service exporter rag-agent cli microvm-runner sandbox-image
+          IDENTITY: https://github.com/pmkDev/agent-microbox-platform/.github/workflows/images.yml@refs/heads/main
+          ISSUER: https://token.actions.githubusercontent.com
+          SIGNER_REPOSITORY: pmkDev/agent-microbox-platform
+          SIGNER_WORKFLOW: pmkDev/agent-microbox-platform/.github/workflows/images.yml
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/digests"
+          out="$RUNNER_TEMP/image-digests"
+          mkdir -p "$out"
+          entries=()
+          for name in $IMAGES; do
+            if [ ! -s "$dir/$name" ]; then
+              echo "::error::amp-$name was not published"
+              exit 1
+            fi
+            ref="$(cat "$dir/$name")"
+            case "$ref" in
+              "ghcr.io/pmkdev/amp-$name@sha256:"*) ;;
+              *) echo "::error::amp-$name: not a digest reference: $ref"; exit 1 ;;
+            esac
+            cosign verify "$ref" \
+              --certificate-identity "$IDENTITY" \
+              --certificate-oidc-issuer "$ISSUER" > /dev/null
+            for predicate in https://slsa.dev/provenance/v1 https://spdx.dev/Document/v2.3; do
+              gh attestation verify "oci://$ref" --repo "$SIGNER_REPOSITORY" \
+                --signer-workflow "$SIGNER_WORKFLOW" --source-ref refs/heads/main \
+                --predicate-type "$predicate" > /dev/null
+            done
+            echo "verified $ref"
+            entries+=("\"amp-$name\": \"$ref\"")
+          done
+          {
+            printf '{\n  "commit": "%s",\n  "images": {\n' "$GITHUB_SHA"
+            last=$((${#entries[@]} - 1))
+            for i in "${!entries[@]}"; do
+              if [ "$i" = "$last" ]; then printf '    %s\n' "${entries[$i]}"; else printf '    %s,\n' "${entries[$i]}"; fi
+            done
+            printf '  }\n}\n'
+          } > "$out/image-digests.json"
+          {
+            echo "## Published images"
+            echo
+            echo "Signed by \`$IDENTITY\`, issuer \`$ISSUER\`."
+            echo
+            echo '```json'
+            cat "$out/image-digests.json"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: image-digests
+          path: ${{ runner.temp }}/image-digests/image-digests.json
+          if-no-files-found: error

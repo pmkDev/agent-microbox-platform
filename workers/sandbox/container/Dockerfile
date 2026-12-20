@@ -8,7 +8,11 @@
 # which the runtime mounts at /etc/cloudflare/certs/cloudflare-containers-ca.crt when the
 # container starts. The link below puts it into the system trust store as soon as
 # amp-sandbox-prepare runs update-ca-certificates, before the agent's first command.
-FROM docker.io/library/buildpack-deps:trixie-scm@sha256:23479f0336f9f8dca3bc45bb0d5ad61c47993892cc31248455e08f43117fb682
+#
+# The base: the 2026-12-19 build, pinned 2026-12-20, younger than 3 days because it fixes
+# the image scan's HIGH findings (AGENTS.md, Pins; images.yml): openssl 3.5.10-1~deb13u1,
+# libc6 2.41-12+deb13u6, passwd 1:4.17.5-0+deb13u1. The commit that pinned it names the CVEs.
+FROM docker.io/library/buildpack-deps:trixie-scm@sha256:89616a31658cb4824ce7265ae639c9240d91662ac28a88538e644b5ae277e02f
 
 # The agent: UID 10001, its own group, no sudo. The Worker runs every agent command as it.
 RUN useradd --uid 10001 --user-group --create-home --shell /bin/sh agent \
