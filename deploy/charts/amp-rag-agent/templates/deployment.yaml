@@ -21,6 +21,7 @@ spec:
           args:
             - --host=0.0.0.0
             - --port={{ .Values.port }}
+            - --metrics-port={{ .Values.metricsPort }}
             - --pii-service={{ .Values.piiService.url }}
             - --token-file=/var/run/secrets/amp/rag-agent/token
             - --model={{ .Values.model }}
@@ -34,8 +35,19 @@ spec:
             # Kubernetes expands $(AMP_RAG_POSTGRES_PASSWORD) when it starts the container.
             - name: AMP_RAG_PGVECTOR_DSN
               value: "postgresql://{{ .Values.postgres.user }}:$(AMP_RAG_POSTGRES_PASSWORD)@{{ .Values.postgres.host }}:{{ .Values.postgres.port }}/{{ .Values.postgres.database }}"
+            {{- if .Values.langfuse.enabled }}
+            - name: LANGFUSE_BASE_URL
+              value: {{ .Values.langfuse.baseUrl | quote }}
+            - name: LANGFUSE_PUBLIC_KEY
+              valueFrom:
+                secretKeyRef: {name: {{ .Values.langfuse.keysSecret }}, key: public-key}
+            - name: LANGFUSE_SECRET_KEY
+              valueFrom:
+                secretKeyRef: {name: {{ .Values.langfuse.keysSecret }}, key: secret-key}
+            {{- end }}
           ports:
             - {name: http, containerPort: {{ .Values.port }}}
+            - {name: metrics, containerPort: {{ .Values.metricsPort }}}
           # It ingests the corpus into pgvector before the port opens.
           startupProbe:
             tcpSocket: {port: http}

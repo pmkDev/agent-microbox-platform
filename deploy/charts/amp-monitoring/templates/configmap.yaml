@@ -1,0 +1,11 @@
+# The alert test this release runs, and with which image. The test pod is a Helm test
+# hook, which a diff does not see; this ConfigMap makes a new image a change of the
+# release, so `helmfile apply` upgrades the hook with it.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}-alert-test
+  labels: {{- include "amp-monitoring.labels" . | nindent 4 }}
+data:
+  image: {{ include "amp-monitoring.image" . | quote }}
+  alertmanager: {{ .Values.alertmanager.url | quote }}

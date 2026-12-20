@@ -1,0 +1,236 @@
+{{- $ns := .Values.namespace -}}
+{{- $platform := dict "namespaceSelector" (dict "matchLabels" (dict "kubernetes.io/metadata.name" .Values.platform.namespace)) -}}
+# Every pod in the monitoring namespace starts with no ingress and no egress.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny
+  namespace: {{ $ns }}
+  labels: {{- include "amp-monitoring-base.labels" . | nindent 4 }}
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-dns
+  namespace: {{ $ns }}
+  labels: {{- include "amp-monitoring-base.labels" . | nindent 4 }}
+spec:
+  podSelector: {}
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Values.dns.namespace }}
+          podSelector: {{- toYaml .Values.dns.podSelector | nindent 12 }}
+      ports:
+        - {port: 53, protocol: UDP}
+        - {port: 53, protocol: TCP}
+---
+# The Prometheus operator watches its resources and writes Prometheus's and Alertmanager's
+# configuration through the API server; nothing calls it (no admission webhook).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: prometheus-operator
+  namespace: {{ $ns }}
+  labels: {{- include "amp-monitoring-base.labels" . | nindent 4 }}
+spec:
+  podSelector: {{- toYaml .Values.operator.podSelector | nindent 4 }}
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress:
+    {{- range .Values.kubeApiServer.endpoints }}
+    - to:
+        - ipBlock: {cidr: {{ printf "%s/32" .address }}}
+      ports:
+        - {port: {{ .port }}, protocol: TCP}
+    {{- end }}
+---
+# Prometheus discovers its targets through the API server, scrapes the metrics ports of
+# AMP's services, and sends alerts to Alertmanager. Grafana queries it.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: prometheus
+  namespace: {{ $ns }}
+  labels: {{- include "amp-monitoring-base.labels" . | nindent 4 }}
+spec:
+  podSelector: {{- toYaml .Values.prometheus.podSelector | nindent 4 }}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from: {{- include "amp-monitoring-base.peer" .Values.grafana.podSelector | nindent 8 }}
+      ports:
+        - {port: {{ .Values.prometheus.port }}, protocol: TCP}
+  egress:
+    - to:
+        - {{- toYaml $platform | nindent 10 }}
+      ports:
+        {{- range .Values.platform.metricsPorts }}
+        - {port: {{ . }}, protocol: TCP}
+        {{- end }}
+    - to: {{- include "amp-monitoring-base.peer" .Values.alertmanager.podSelector | nindent 8 }}
+      ports:
+        - {port: {{ .Values.alertmanager.port }}, protocol: TCP}
+    {{- range .Values.kubeApiServer.endpoints }}
+    - to:
+        - ipBlock: {cidr: {{ printf "%s/32" .address }}}
+      ports:
+        - {port: {{ .port }}, protocol: TCP}
+    {{- end }}
+---
+# Alertmanager takes alerts from Prometheus and from `amp alert test`, and posts to the
+# Slack webhook (HTTPS outside the cluster) or to a local receiver that opts in.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: alertmanager
+  namespace: {{ $ns }}
+  labels: {{- include "amp-monitoring-base.labels" . | nindent 4 }}
+spec:
+  podSelector: {{- toYaml .Values.alertmanager.podSelector | nindent 4 }}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        {{- include "amp-monitoring-base.peer" .Values.prometheus.podSelector | nindent 8 }}
+        {{- include "amp-monitoring-base.peer" .Values.grafana.podSelector | nindent 8 }}
+        {{- include "amp-monitoring-base.peer" .Values.alertTest.podSelector | nindent 8 }}
+      ports:
+        - {port: {{ .Values.alertmanager.port }}, protocol: TCP}
+  egress:
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except: {{- toYaml .Values.alertmanager.notPublic | nindent 14 }}
+      ports:
+        - {port: {{ .Values.alertmanager.internetPort }}, protocol: TCP}
+    - to: {{- include "amp-monitoring-base.peer" .Values.alertmanager.localReceivers.podSelector | nindent 8 }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: alert-receivers
+  namespace: {{ $ns }}
+  labels: {{- include "amp-monitoring-base.labels" . | nindent 4 }}
+spec:
+  podSelector: {{- toYaml .Values.alertmanager.localReceivers.podSelector | nindent 4 }}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from: {{- include "amp-monitoring-base.peer" .Values.alertmanager.podSelector | nindent 8 }}
+  egress: []
+---
+# Grafana reads Prometheus and Alertmanager; its dashboards and data sources are files
+# (no sidecar, no API server).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: grafana
+  namespace: {{ $ns }}
+  labels: {{- include "amp-monitoring-base.labels" . | nindent 4 }}
+spec:
+  podSelector: {{- toYaml .Values.grafana.podSelector | nindent 4 }}
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress:
+    - to: {{- include "amp-monitoring-base.peer" .Values.prometheus.podSelector | nindent 8 }}
+      ports:
+        - {port: {{ .Values.prometheus.port }}, protocol: TCP}
+    - to: {{- include "amp-monitoring-base.peer" .Values.alertmanager.podSelector | nindent 8 }}
+      ports:
+        - {port: {{ .Values.alertmanager.port }}, protocol: TCP}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: alert-test
+  namespace: {{ $ns }}
+  labels: {{- include "amp-monitoring-base.labels" . | nindent 4 }}
+spec:
+  podSelector: {{- toYaml .Values.alertTest.podSelector | nindent 4 }}
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress:
+    - to: {{- include "amp-monitoring-base.peer" .Values.alertmanager.podSelector | nindent 8 }}
+      ports:
+        - {port: {{ .Values.alertmanager.port }}, protocol: TCP}
+---
+# Langfuse's web server takes traces from the RAG agent (and the UI through a
+# port-forward); web and worker reach their four stores and nothing else.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: langfuse-web
+  namespace: {{ $ns }}
+  labels: {{- include "amp-monitoring-base.labels" . | nindent 4 }}
+spec:
+  podSelector: {{- toYaml .Values.langfuse.web.podSelector | nindent 4 }}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - {{- toYaml $platform | nindent 10 }}
+          podSelector: {{- toYaml .Values.platform.ragAgent.podSelector | nindent 12 }}
+      ports:
+        - {port: {{ .Values.langfuse.webPort }}, protocol: TCP}
+{{- range $component := list "web" "worker" }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: langfuse-{{ $component }}-to-stores
+  namespace: {{ $ns }}
+  labels: {{- include "amp-monitoring-base.labels" $ | nindent 4 }}
+spec:
+  podSelector: {{- toYaml (index $.Values.langfuse $component).podSelector | nindent 4 }}
+  policyTypes: [Egress]
+  egress:
+    {{- range $name, $store := $.Values.langfuse.stores }}
+    - to: {{- include "amp-monitoring-base.peer" $store.podSelector | nindent 8 }}
+      ports:
+        {{- range $store.ports }}
+        - {port: {{ . }}, protocol: TCP}
+        {{- end }}
+    {{- end }}
+{{- end }}
+{{- range $name, $store := .Values.langfuse.stores }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: langfuse-{{ $name }}
+  namespace: {{ $ns }}
+  labels: {{- include "amp-monitoring-base.labels" $ | nindent 4 }}
+spec:
+  podSelector: {{- toYaml $store.podSelector | nindent 4 }}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        {{- include "amp-monitoring-base.peer" $.Values.langfuse.web.podSelector | nindent 8 }}
+        {{- include "amp-monitoring-base.peer" $.Values.langfuse.worker.podSelector | nindent 8 }}
+        {{- if eq $name "minio" }}
+        {{- include "amp-monitoring-base.peer" $.Values.langfuse.bucketInit.podSelector | nindent 8 }}
+        {{- end }}
+      ports:
+        {{- range $store.ports }}
+        - {port: {{ . }}, protocol: TCP}
+        {{- end }}
+  egress: []
+{{- end }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: langfuse-minio-bucket-init
+  namespace: {{ $ns }}
+  labels: {{- include "amp-monitoring-base.labels" . | nindent 4 }}
+spec:
+  podSelector: {{- toYaml .Values.langfuse.bucketInit.podSelector | nindent 4 }}
+  policyTypes: [Egress]
+  egress:
+    - to: {{- include "amp-monitoring-base.peer" .Values.langfuse.stores.minio.podSelector | nindent 8 }}
+      ports:
+        {{- range .Values.langfuse.stores.minio.ports }}
+        - {port: {{ . }}, protocol: TCP}
+        {{- end }}

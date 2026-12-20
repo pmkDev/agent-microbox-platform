@@ -1,0 +1,6 @@
+apiVersion: v2
+name: amp-monitoring
+description: "What Prometheus scrapes and alerts on for AMP, and `amp alert test` as a Helm test."
+type: application
+version: 0.1.0
+appVersion: "0.1.0"

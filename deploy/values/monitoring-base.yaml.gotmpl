@@ -1,0 +1,4 @@
+# The API server's addresses as a NetworkPolicy sees them, read from the cluster by ./setup:
+# the Prometheus operator and Prometheus's service discovery reach it.
+kubeApiServer:
+  endpoints: {{ .Values.kubeApiServer.endpoints | toJson }}

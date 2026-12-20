@@ -1,0 +1,52 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}
+  labels: {{- include "amp-clickhouse.labels" . | nindent 4 }}
+data:
+  # Added to the image's config.xml (which, with the image's docker_related_config.xml,
+  # listens on every address): logs to the console only, small caches, and of the system
+  # log tables only query_log, which Langfuse's worker reads.
+  amp.xml: |
+    <clickhouse>
+      <logger>
+        <level>warning</level>
+        <console>1</console>
+        <log remove="remove"/>
+        <errorlog remove="remove"/>
+      </logger>
+      <max_server_memory_usage>{{ int64 .Values.maxServerMemoryBytes }}</max_server_memory_usage>
+      <mark_cache_size>268435456</mark_cache_size>
+      <index_mark_cache_size>67108864</index_mark_cache_size>
+      <uncompressed_cache_size>67108864</uncompressed_cache_size>
+      <query_thread_log remove="remove"/>
+      <query_views_log remove="remove"/>
+      <query_metric_log remove="remove"/>
+      <part_log remove="remove"/>
+      <trace_log remove="remove"/>
+      <text_log remove="remove"/>
+      <metric_log remove="remove"/>
+      <latency_log remove="remove"/>
+      <error_log remove="remove"/>
+      <asynchronous_metric_log remove="remove"/>
+      <asynchronous_insert_log remove="remove"/>
+      <processors_profile_log remove="remove"/>
+      <opentelemetry_span_log remove="remove"/>
+      <session_log remove="remove"/>
+      <backup_log remove="remove"/>
+      <blob_storage_log remove="remove"/>
+      <s3queue_log remove="remove"/>
+    </clickhouse>
+  # The default user, with the password from the environment (the Secret).
+  users.xml: |
+    <clickhouse>
+      <users>
+        <default replace="replace">
+          <password from_env="CLICKHOUSE_PASSWORD"/>
+          <networks><ip>::/0</ip></networks>
+          <profile>default</profile>
+          <quota>default</quota>
+          <access_management>1</access_management>
+        </default>
+      </users>
+    </clickhouse>

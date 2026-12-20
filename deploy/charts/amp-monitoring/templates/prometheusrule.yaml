@@ -1,0 +1,32 @@
+# AMP's alert rules so far. Behavioral drift (per-scenario baselines over the last 50
+# runs, ADR-0007) joins with the exporter's run history in block 7.
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: amp
+  labels: {{- include "amp-monitoring.labels" . | nindent 4 }}
+spec:
+  groups:
+    - name: amp.platform
+      rules:
+        - alert: AmpTargetDown
+          expr: up{namespace="{{ .Values.platformNamespace }}"} == 0
+          for: 5m
+          labels: {severity: warning}
+          annotations:
+            summary: "{{`{{ $labels.job }}`}} is not scraped"
+            description: "Prometheus has not reached {{`{{ $labels.job }}`}} in namespace {{`{{ $labels.namespace }}`}} for 5 minutes."
+        - alert: AmpModelPathErrors
+          expr: sum(increase(amp_rag_model_call_errors_total[10m])) > 0
+          for: 0m
+          labels: {severity: warning}
+          annotations:
+            summary: "The RAG agent's model path failed {{`{{ $value | humanize }}`}} time(s) in 10 minutes"
+            description: "Calls through the PII service and the key proxy were refused or failed; see the AMP platform dashboard (errors by status)."
+        - alert: AmpSecretViolation
+          expr: sum(increase(amp_microbox_secret_violations_total[1h])) > 0
+          for: 0m
+          labels: {severity: critical}
+          annotations:
+            summary: "A run sent a secret placeholder to a host it is not bound to"
+            description: "The runtime blocked it; the exporter counted it in the stored run history."

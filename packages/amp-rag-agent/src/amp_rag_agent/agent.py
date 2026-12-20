@@ -13,6 +13,7 @@ For each question:
 """
 
 import asyncio
+import time
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Literal
@@ -20,7 +21,8 @@ from typing import Literal
 from amp_corpus import Posting
 
 from amp_rag_agent.answer import ANSWER_TOOL, citation_holds, parse_answer, system_blocks
-from amp_rag_agent.model import ModelClient, ModelReply, TokenSource
+from amp_rag_agent.metrics import RagMetrics
+from amp_rag_agent.model import ModelClient, ModelPathError, ModelReply, TokenSource
 from amp_rag_agent.pii import PiiTraceClient
 from amp_rag_agent.retrieval import Hit, Retriever
 from amp_rag_agent.tracing import Json, Observation, Tracer, session_digest
@@ -79,12 +81,14 @@ class RagAgent:
         pii: PiiTraceClient,
         tracer: Tracer,
         k: int = DEFAULT_K,
+        metrics: RagMetrics | None = None,
     ) -> None:
         self._retriever = retriever
         self._model = model
         self._pii = pii
         self._tracer = tracer
         self._k = k
+        self._metrics = metrics
 
     @classmethod
     def through_pii_service(
@@ -96,6 +100,7 @@ class RagAgent:
         tracer: Tracer,
         model: str = DEFAULT_MODEL,
         k: int = DEFAULT_K,
+        metrics: RagMetrics | None = None,
     ) -> "RagAgent":
         """The agent with its model calls and trace texts going to the PII service only."""
         return cls(
@@ -104,6 +109,7 @@ class RagAgent:
             pii=PiiTraceClient(pii_service_url, token=token),
             tracer=tracer,
             k=k,
+            metrics=metrics,
         )
 
     async def ask(self, question: str, *, session: str, visitor: str | None = None) -> Answer:
@@ -122,6 +128,7 @@ class RagAgent:
             metadata={"k": self._k},
         )
         call = trace.child("model", "generation", model=self._model.model)
+        started = time.perf_counter()
         try:
             reply = await self._model.complete(
                 system=system_blocks(list(given.values())),
@@ -131,11 +138,17 @@ class RagAgent:
                 visitor=visitor,
             )
         except Exception as problem:
+            if self._metrics is not None:
+                status = problem.status if isinstance(problem, ModelPathError) else None
+                self._metrics.model_call("error", time.perf_counter() - started, status)
             failure: dict[str, Json] = {"error": type(problem).__name__}
             call.end(metadata=failure)
             trace.end(metadata=failure)
             raise
         answer = self._checked(reply, given, tuple(hits))
+        if self._metrics is not None:
+            self._metrics.model_call("ok", time.perf_counter() - started)
+            self._metrics.answer("refused" if answer.refused else "answered")
         await self._trace(trace, call, reply, question, answer, session, visitor)
         return answer
 

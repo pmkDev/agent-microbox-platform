@@ -5,8 +5,8 @@
 # so a second run changes nothing and a run after a failure repairs. Order (spec, Setup
 # and teardown): KVM, machine size, tools, mode, model upstream; then the pinned tools,
 # k3s, Ollama on the host (only with --upstream ollama), AMP's images, namespaces,
-# placeholder secrets, one `helmfile apply`, the smoke test with its evidence, and the
-# check that no real key is in the cluster.
+# placeholder secrets, the monitoring secrets, one `helmfile apply`, the smoke test and
+# the alert test with their evidence, and the check that no real key is in the cluster.
 #
 # Full and lite mode deploy the same stack for now; the sandbox backend is still the fake
 # one. Nothing here needs or accepts a real API key.
@@ -17,11 +17,13 @@ AMP_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 . "$AMP_ROOT/deploy/lib.sh"
 # shellcheck source=deploy/ollama.sh
 . "$AMP_ROOT/deploy/ollama.sh"
+# shellcheck source=deploy/monitoring.sh
+. "$AMP_ROOT/deploy/monitoring.sh"
 
 usage() {
   cat <<'EOF'
 Usage: ./setup [--mode full|lite] [--upstream mock|ollama] [--non-interactive]
-               [--allow-undersized] [--rerun-smoke]
+               [--allow-undersized] [--rerun-smoke] [--no-monitoring | --monitoring]
 
   --mode full|lite     Full mode needs KVM (microVMs); lite mode runs without it.
                        Default: the mode of the last run, else asked (full when KVM works).
@@ -32,13 +34,20 @@ Usage: ./setup [--mode full|lite] [--upstream mock|ollama] [--non-interactive]
   --non-interactive    Ask nothing; take the default mode, never prompt for sudo.
   --allow-undersized   Continue on a machine below the minimum size, with a warning
                        (CI runners; this ticket's stack fits in 4 cores and 16 GB).
-  --rerun-smoke        Run the smoke test even if it passed for this deployment.
+  --rerun-smoke        Run the smoke test and the alert test even if they passed for this
+                       deployment.
+  --no-monitoring      Skip Langfuse, Prometheus, Grafana and Alertmanager (small machines).
+  --monitoring         Deploy them again. Default: the choice of the last run, else deploy.
+
+  AMP_SLACK_WEBHOOK_URL=<incoming webhook URL> routes alerts to Slack; without it (and
+  without an answer to the prompt) alerts stay in Alertmanager.
 EOF
 }
 
 mode=""
 allow_undersized=0
 rerun_smoke=0
+monitoring_request=""
 upstream=""
 while [ $# -gt 0 ]; do
   case $1 in
@@ -49,6 +58,8 @@ while [ $# -gt 0 ]; do
     --non-interactive) AMP_NON_INTERACTIVE=1; shift ;;
     --allow-undersized) allow_undersized=1; shift ;;
     --rerun-smoke) rerun_smoke=1; shift ;;
+    --no-monitoring) monitoring_request=off; shift ;;
+    --monitoring) monitoring_request=on; shift ;;
     -h | --help) usage; exit 0 ;;
     *) usage >&2; exit 2 ;;
   esac
@@ -188,6 +199,17 @@ amp_info "Both modes deploy the same platform for now; the sandbox backend is st
 amp_step "Model upstream: the mock model, or Ollama on an NVIDIA GPU"
 amp_upstream_choose "$upstream"
 
+# --- 4c. Monitoring ---------------------------------------------------------------------
+amp_step "Monitoring (Langfuse, Prometheus, Grafana, Alertmanager)"
+saved_monitoring=$(cat "$AMP_STATE_DIR/monitoring" 2>/dev/null || true)
+monitoring=$(amp_monitoring_mode "$monitoring_request")
+if [ "$saved_monitoring" = "$monitoring" ]; then
+  amp_already "monitoring $monitoring"
+else
+  amp_did "monitoring $monitoring"
+fi
+[ "$monitoring" = on ] || amp_monitoring_off
+
 # --- 5. Pinned tools --------------------------------------------------------------------
 amp_step "Pinned tools: helm, helmfile, helm-diff"
 amp_install_tools
@@ -283,12 +305,12 @@ done
 amp_look "sudo k3s ctr --namespace k8s.io images list --quiet | grep localhost/amp/"
 
 # --- 8. Namespaces ----------------------------------------------------------------------
-amp_step "Namespaces amp and amp-runs (restricted Pod Security)"
+amp_step "Namespaces amp, amp-runs and amp-monitoring (restricted Pod Security)"
 if amp_kubectl diff --filename "$AMP_ROOT/deploy/namespaces.yaml" >/dev/null 2>&1; then
-  amp_already "namespaces amp and amp-runs"
+  amp_already "namespaces amp, amp-runs and amp-monitoring"
 else
   amp_kubectl apply --filename "$AMP_ROOT/deploy/namespaces.yaml" >/dev/null
-  amp_did "namespaces amp and amp-runs"
+  amp_did "namespaces amp, amp-runs and amp-monitoring"
 fi
 
 # --- 9. Placeholder secrets -------------------------------------------------------------
@@ -311,6 +333,12 @@ placeholder amp-rag-postgres password dummy-postgres-0000 "the RAG agent's Postg
 amp_info "The key proxy is the only pod that mounts the model credential. Locally it never" \
   "holds a real key."
 
+# --- 9a. Monitoring secrets -------------------------------------------------------------
+if [ "$monitoring" = on ]; then
+  amp_step "Monitoring secrets (generated here, kept in the cluster only)"
+  amp_monitoring_secrets
+fi
+
 # --- 10. helmfile apply -----------------------------------------------------------------
 amp_step "Platform: one helmfile apply (deploy/helmfile.yaml)"
 # The API server as the PII service's NetworkPolicy sees it (for TokenReview): the
@@ -326,7 +354,9 @@ api_values="$AMP_STATE_DIR/helmfile-values.yaml"
     --output go-template='    - {address: "{{.spec.clusterIP}}", port: {{(index .spec.ports 0).port}}}{{"\n"}}'
 } >"$api_values"
 helmfile_args=(--file "$AMP_HELMFILE" --state-values-set "images.tag=$image_tag" --state-values-file "$api_values"
-  --state-values-file "$AMP_UPSTREAM_VALUES")
+  --state-values-file "$AMP_UPSTREAM_VALUES"
+  --state-values-set "monitoring.enabled=$([ "$monitoring" = on ] && echo true || echo false)")
+[ "$monitoring" = on ] && amp_monitoring_crds_marker
 # A release whose last upgrade failed has no diff, but is not deployed: sync it.
 not_deployed=$(helm list --all-namespaces --filter '^amp-' --failed --pending --short 2>/dev/null || true)
 set +e
@@ -357,6 +387,7 @@ if [ "$AMP_UPSTREAM" = ollama ]; then
   amp_info "The key proxy's upstream is Ollama on this machine ($OLLAMA_MODEL); the mock model" \
     "runs but nothing reaches it."
 fi
+[ "$monitoring" = on ] && amp_monitoring_look
 
 # --- 11. Smoke test ---------------------------------------------------------------------
 # Scenario (c), the PII round trip, run by `amp run pii-round-trip` in a run pod with the
@@ -405,13 +436,20 @@ if [ "$AMP_UPSTREAM" = mock ]; then
   amp_look "KUBECONFIG=$AMP_KUBECONFIG $AMP_TOOLS_DIR/bin/helm test amp-smoke --namespace amp-runs --logs"
 fi
 
+# --- 11a. Alert test --------------------------------------------------------------------
+if [ "$monitoring" = on ]; then
+  amp_step "Alert test: a synthetic alert through Alertmanager to the Slack receiver"
+  amp_monitoring_alert_test "$mode" "$image_tag" "$rerun_smoke"
+  amp_look "KUBECONFIG=$AMP_KUBECONFIG $AMP_TOOLS_DIR/bin/helm test amp-monitoring --namespace amp-monitoring --logs"
+fi
+
 # --- 12. No real key --------------------------------------------------------------------
 amp_step "No real key in the cluster"
 KUBECTL="k3s kubectl" "$AMP_ROOT/deploy/check-no-real-key.sh" | sed 's/^/    /'
 amp_ok "every credential in the cluster is a dummy"
 
-printf '\nsetup: %d step(s) done, %d already done (%s mode).\n' \
-  "$AMP_COUNT_DONE" "$AMP_COUNT_ALREADY" "$mode"
+printf '\nsetup: %d step(s) done, %d already done (%s mode, monitoring %s).\n' \
+  "$AMP_COUNT_DONE" "$AMP_COUNT_ALREADY" "$mode" "$monitoring"
 # shellcheck disable=SC2016 # $PATH is printed for the user's shell to expand
 printf 'Use the platform:  export KUBECONFIG=%s PATH="%s:$PATH"\n' "$AMP_KUBECONFIG" "$AMP_TOOLS_DIR/bin"
 printf '  k3s kubectl port-forward --namespace amp svc/amp-sandbox-service 8080 &  then  amp runs\n'

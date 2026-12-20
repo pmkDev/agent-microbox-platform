@@ -1,9 +1,11 @@
 # T2: ./setup and ./teardown on a GitHub-hosted runner (spec, Test layers): install k3s,
 # build AMP's images and import them into k3s (no registry, nothing pushed), apply the
-# platform, run the smoke test, prove that a second ./setup changes nothing, that the
-# NetworkPolicies hold, that no real key is in the cluster, and that ./teardown leaves
-# nothing behind. No real model: the
-# key proxy holds the dummy credential and the upstream is the mock model.
+# platform with monitoring, run the smoke test and the alert test, prove that an alert
+# reaches a webhook (a local stub in Slack's place), that Langfuse gets the RAG agent's
+# traces and Prometheus the services' metrics, that a further ./setup changes nothing,
+# that the NetworkPolicies hold, that no real key is in the cluster, and that ./teardown
+# leaves nothing behind. No real model: the key proxy holds the dummy credential and the
+# upstream is the mock model. No real Slack: no webhook URL is in the workflow.
 name: t2-setup
 
 on:
@@ -47,8 +49,33 @@ jobs:
       - name: ./setup
         run: ./setup --non-interactive --mode lite --allow-undersized 2>&1 | tee "$RUNNER_TEMP/setup-1.log"
 
-      - name: Smoke test evidence
-        run: cat docs/evidence/setup/smoke-pii-round-trip.json
+      - name: Smoke test and alert test evidence
+        run: |
+          cat docs/evidence/setup/smoke-pii-round-trip.json
+          # No webhook yet: the alert is routed to the Slack receiver and not delivered.
+          cat docs/evidence/setup/alert-test.json
+          grep -q '"webhook": "placeholder"' docs/evidence/setup/alert-test.json
+
+      # The full route: a webhook stub in Slack's place (a pod in amp-monitoring), set as
+      # the webhook by ./setup from AMP_SLACK_WEBHOOK_URL, which then reruns the alert test;
+      # the alert must arrive at the stub with the test's id.
+      - name: An alert reaches the webhook
+        run: |
+          export KUBECONFIG="$AMP_STATE_DIR/kubeconfig"
+          image=$(k3s kubectl get configmap amp-smoke --namespace amp-runs --output jsonpath='{.data.image}')
+          sed "s|IMAGE|$image|" .github/t2/alert-webhook-stub.yaml | k3s kubectl apply --filename -
+          k3s kubectl wait --namespace amp-monitoring --for=condition=Ready pod/amp-alert-webhook-stub --timeout=120s
+          AMP_SLACK_WEBHOOK_URL=http://amp-alert-webhook-stub.amp-monitoring.svc:8080/hook \
+            ./setup --non-interactive --allow-undersized 2>&1 | tee "$RUNNER_TEMP/setup-webhook.log"
+          grep -F '[done]' "$RUNNER_TEMP/setup-webhook.log" | grep -qF 'Secret amp-monitoring/amp-slack-webhook (configured)'
+          grep -F '[done]' "$RUNNER_TEMP/setup-webhook.log" | grep -qF 'delivered to the Slack webhook'
+          cat docs/evidence/setup/alert-test.json
+          test_id=$(python3 -c 'import json; print(json.load(open("docs/evidence/setup/alert-test.json"))["result"]["alert"]["labels"]["amp_test_id"])')
+          for _ in $(seq 30); do
+            k3s kubectl logs --namespace amp-monitoring amp-alert-webhook-stub | grep -qF "$test_id" && break
+            sleep 2
+          done
+          k3s kubectl logs --namespace amp-monitoring amp-alert-webhook-stub | grep -F "$test_id"
 
       # upload-artifact refuses paths with '..', so setup's logs are copied next to the others.
       - name: Collect setup logs
@@ -65,6 +92,7 @@ jobs:
           path: |
             docs/evidence/setup/
             ${{ runner.temp }}/setup-1.log
+            ${{ runner.temp }}/setup-webhook.log
             ${{ runner.temp }}/amp-state-logs/
 
       - name: A second ./setup changes nothing
@@ -75,9 +103,12 @@ jobs:
             exit 1
           fi
           grep -q '^setup: 0 step(s) done' "$RUNNER_TEMP/setup-2.log"
-          for step in 'lite mode' 'helm v' 'k3s v' 'kubeconfig' 'localhost/amp/cli:' \
-            'namespaces amp and amp-runs' 'Secret amp/amp-model-credential' \
-            'every release as declared and deployed' 'passed for this deployment'; do
+          for step in 'lite mode' 'monitoring on' 'helm v' 'k3s v' 'kubeconfig' 'localhost/amp/cli:' \
+            'namespaces amp, amp-runs and amp-monitoring' 'Secret amp/amp-model-credential' \
+            'Secret amp-monitoring/amp-langfuse' 'Secret amp/amp-langfuse-keys' \
+            'Secret amp-monitoring/amp-slack-webhook (configured)' \
+            'every release as declared and deployed' 'passed for this deployment' \
+            'passed for this deployment and webhook'; do
             grep -F '[already done]' "$RUNNER_TEMP/setup-2.log" | grep -qF "$step" ||
               { echo "::error::no [already done] for: $step"; exit 1; }
           done
@@ -85,6 +116,10 @@ jobs:
       # The spec's NetworkPolicies, proven with probe pods that wear each component's labels.
       - name: NetworkPolicies hold
         run: KUBECONFIG="$AMP_STATE_DIR/kubeconfig" KUBECTL="k3s kubectl" deploy/check-network-policies.sh
+
+      # What Langfuse, Prometheus and Grafana hold after one question to the RAG agent.
+      - name: Monitoring receives traces and metrics
+        run: KUBECONFIG="$AMP_STATE_DIR/kubeconfig" .github/t2/check-monitoring.sh
 
       # The check behind "no real key in the cluster" must catch one: a non-dummy value in
       # an AMP Secret, and something shaped like an Anthropic key anywhere. Both values are
@@ -137,4 +172,7 @@ jobs:
           k3s kubectl get pods,events --all-namespaces || true
           k3s kubectl describe pods --namespace amp || true
           k3s kubectl describe pods --namespace amp-runs || true
+          k3s kubectl describe pods --namespace amp-monitoring || true
+          k3s kubectl logs --namespace amp-monitoring --all-containers --prefix --tail=50 \
+            --selector 'app.kubernetes.io/name in (langfuse,clickhouse,alertmanager)' || true
           tail -n 100 "$AMP_STATE_DIR"/*.log || true

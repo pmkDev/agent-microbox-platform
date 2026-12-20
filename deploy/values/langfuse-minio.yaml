@@ -1,0 +1,33 @@
+# MinIO for Langfuse's event and media uploads (cloudpirates/minio, its hardened image).
+# One bucket, created by the chart's bucket-init Job; no persistence; no console. The root
+# login comes from the Secret amp-langfuse and is Langfuse's S3 key; the only way in is
+# the NetworkPolicy in amp-monitoring-base, which admits Langfuse alone.
+image:
+  imagePullPolicy: IfNotPresent
+auth:
+  existingSecret: amp-langfuse
+  existingSecretUserKey: s3-user
+  existingSecretPasswordKey: s3-password
+config:
+  browserEnabled: false
+  region: us-east-1
+defaultBuckets: langfuse
+persistence:
+  enabled: false
+containerSecurityContext:
+  allowPrivilegeEscalation: false
+  runAsNonRoot: true
+  runAsUser: 1001
+  runAsGroup: 1001
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop: ["ALL"]
+  seccompProfile:
+    type: RuntimeDefault
+resources:
+  requests: {cpu: 50m, memory: 128Mi}
+  limits: {memory: 512Mi}
+bucketInitJob:
+  resources:
+    requests: {cpu: 10m, memory: 32Mi}
+    limits: {memory: 128Mi}

@@ -1,7 +1,7 @@
 # The namespaces AMP runs in. ./setup applies this file before `helmfile apply`, because
 # the placeholder secrets must exist before the key proxy starts and Helm releases live in
-# these namespaces; ./teardown deletes them last. Both enforce the restricted Pod Security
-# Standard: no root, no privilege escalation, no host access.
+# these namespaces; ./teardown deletes them last. All three enforce the restricted Pod
+# Security Standard: no root, no privilege escalation, no host access.
 apiVersion: v1
 kind: Namespace
 metadata:
@@ -16,6 +16,17 @@ apiVersion: v1
 kind: Namespace
 metadata:
   name: amp-runs
+  labels:
+    app.kubernetes.io/part-of: amp
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/warn: restricted
+---
+# Monitoring: Langfuse with its stores, Prometheus, Alertmanager, Grafana (./setup
+# --no-monitoring leaves it empty).
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: amp-monitoring
   labels:
     app.kubernetes.io/part-of: amp
     pod-security.kubernetes.io/enforce: restricted

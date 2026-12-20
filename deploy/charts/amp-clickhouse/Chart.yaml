@@ -1,0 +1,6 @@
+apiVersion: v2
+name: amp-clickhouse
+description: "A single-node ClickHouse for Langfuse: no cluster, no Keeper, no operator."
+type: application
+version: 0.1.0
+appVersion: "26.8.36.3"

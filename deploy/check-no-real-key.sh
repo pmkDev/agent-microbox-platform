@@ -3,7 +3,10 @@
 # 10 and 24: locally, every credential is a dummy). Two checks:
 #
 #   1. Every value of every Opaque Secret in AMP's namespaces is an obvious dummy
-#      (dummy-<letters, digits, dashes>). The key proxy's credential is one of them.
+#      (dummy-<letters, digits, dashes>). The key proxy's credential is one of them. One
+#      exception, by name and shape: amp/amp-langfuse-keys holds the local Langfuse
+#      project's keys, which ./setup generates (pk-lf-<uuid>, sk-lf-<uuid>); they open
+#      nothing outside the cluster.
 #   2. No Secret, ConfigMap, Helm release record or pod spec anywhere in the cluster holds
 #      something shaped like an Anthropic API key (sk-ant-...).
 #
@@ -16,6 +19,12 @@ set -euo pipefail
 read -r -a kubectl <<<"${KUBECTL:-kubectl}"
 namespaces=(amp amp-runs)
 dummy='^dummy-[A-Za-z0-9-]+$'
+uuid='[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
+# <namespace>/<secret>/<key> whose value may have a generated shape instead of a dummy.
+declare -A generated=(
+  [amp/amp-langfuse-keys/public-key]="^pk-lf-$uuid\$"
+  [amp/amp-langfuse-keys/secret-key]="^sk-lf-$uuid\$"
+)
 real_key='sk-ant-[A-Za-z0-9_-]{16,}'
 problems=0
 
@@ -27,13 +36,14 @@ for namespace in "${namespaces[@]}"; do
     [ -n "$line" ] || continue
     values=$((values + 1))
     name=${line%%=*}
-    if ! [[ ${line#*=} =~ $dummy ]]; then
+    shape=${generated[$namespace/$name]:-$dummy}
+    if ! [[ ${line#*=} =~ $shape ]]; then
       echo "not a dummy: Secret $namespace/$name" >&2
       problems=$((problems + 1))
     fi
   done < <("${kubectl[@]}" get secrets --namespace "$namespace" --output go-template='{{range .items}}{{if eq .type "Opaque"}}{{$name := .metadata.name}}{{range $key, $value := .data}}{{$name}}/{{$key}}={{$value | base64decode}}{{"\n"}}{{end}}{{end}}{{end}}')
 done
-echo "AMP Secrets: $values value(s) in ${namespaces[*]}, every one a dummy unless listed above"
+echo "AMP Secrets: $values value(s) in ${namespaces[*]}, every one a dummy (or a generated Langfuse key) unless listed above"
 
 # 2. Nothing shaped like a real key, cluster-wide.
 matches() { grep -Ec -e "$real_key" || true; }

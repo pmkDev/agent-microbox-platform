@@ -1,0 +1,253 @@
+# shellcheck shell=bash
+# Monitoring's steps for ./setup and ./teardown (Langfuse, Prometheus, Grafana,
+# Alertmanager in namespace amp-monitoring). Sourced after deploy/lib.sh.
+#
+# Secrets are created here, never by Helm, so no value passes through Helm values or
+# release records. Generated ones (Langfuse's keys and its stores' passwords, the
+# Grafana login) are random, made on this machine, and live only in the cluster; an
+# existing one is never overwritten. The Slack webhook comes from AMP_SLACK_WEBHOOK_URL or
+# a prompt, else a placeholder that keeps delivery disabled.
+
+AMP_MONITORING_NAMESPACE=amp-monitoring
+# Where Alertmanager posts while no webhook is configured: nothing listens there, so every
+# notification fails at once and nothing leaves the machine.
+AMP_SLACK_PLACEHOLDER="http://127.0.0.1:9/amp-slack-webhook-disabled"
+# Marker: this setup installed the Prometheus operator's CRDs, so teardown removes them.
+AMP_PROMETHEUS_CRDS_MARKER="$AMP_STATE_DIR/prometheus-crds-installed-by-setup"
+AMP_ALERT_EVIDENCE="$AMP_ROOT/docs/evidence/setup/alert-test.json"
+# Set when this run replaced an existing webhook URL: Alertmanager reads the URL from its
+# mounted Secret, which the kubelet refreshes only after a sync period (a minute or more),
+# so the alert test restarts Alertmanager first.
+AMP_SLACK_WEBHOOK_CHANGED=0
+
+# amp_monitoring_mode <requested: on|off|""> — prints on or off: the request, else the
+# last run's choice, else on. Saves it for the next run.
+amp_monitoring_mode() {
+  local requested=$1 saved choice
+  saved=$(cat "$AMP_STATE_DIR/monitoring" 2>/dev/null || true)
+  choice=${requested:-${saved:-on}}
+  mkdir -p "$AMP_STATE_DIR"
+  [ "$saved" = "$choice" ] || printf '%s\n' "$choice" >"$AMP_STATE_DIR/monitoring"
+  printf '%s\n' "$choice"
+}
+
+amp_random_hex() { od -An -N"$1" -tx1 /dev/urandom | tr -d ' \n'; }
+
+# amp_secret_value <namespace> <secret> <key>: the decoded value, empty when absent.
+amp_secret_value() {
+  amp_kubectl get secret --namespace "$1" "$2" \
+    --output go-template="{{with index .data \"$3\"}}{{. | base64decode}}{{end}}" 2>/dev/null || true
+}
+
+# amp_secret_apply <namespace> <secret> <key> <value> [<key> <value>...]: create or
+# replace an Opaque Secret, its values passed on stdin, never on a command line (and not
+# with `kubectl apply`, which would keep a second copy in an annotation).
+amp_secret_apply() {
+  local namespace=$1 name=$2 verb=create
+  shift 2
+  amp_kubectl get secret --namespace "$namespace" "$name" >/dev/null 2>&1 && verb=replace
+  {
+    printf 'apiVersion: v1\nkind: Secret\ntype: Opaque\nmetadata:\n'
+    printf '  name: %s\n  namespace: %s\n' "$name" "$namespace"
+    printf '  labels:\n    app.kubernetes.io/part-of: amp\ndata:\n'
+    while [ $# -gt 1 ]; do
+      printf '  %s: %s\n' "$1" "$(printf '%s' "$2" | base64 -w0)"
+      shift 2
+    done
+  } | amp_kubectl "$verb" --filename - >/dev/null
+}
+
+# Before helmfile apply: the Secrets the monitoring releases and the RAG agent mount.
+amp_monitoring_secrets() {
+  local ns=$AMP_MONITORING_NAMESPACE public secret url current kind
+  if amp_kubectl get secret --namespace "$ns" amp-langfuse >/dev/null 2>&1; then
+    amp_already "Secret $ns/amp-langfuse (Langfuse's keys, app secrets and store passwords)"
+  else
+    amp_secret_apply "$ns" amp-langfuse \
+      salt "$(amp_random_hex 32)" \
+      encryption-key "$(amp_random_hex 32)" \
+      nextauth-secret "$(amp_random_hex 32)" \
+      public-key "pk-lf-$(cat /proc/sys/kernel/random/uuid)" \
+      secret-key "sk-lf-$(cat /proc/sys/kernel/random/uuid)" \
+      admin-password "$(amp_random_hex 16)" \
+      postgres-password "$(amp_random_hex 16)" \
+      clickhouse-password "$(amp_random_hex 16)" \
+      s3-user amp-langfuse \
+      s3-password "$(amp_random_hex 16)"
+    amp_did "Secret $ns/amp-langfuse, generated (Langfuse's keys, app secrets and store passwords)"
+  fi
+  # The RAG agent's copy of the project keys, in its own namespace.
+  public=$(amp_secret_value "$ns" amp-langfuse public-key)
+  secret=$(amp_secret_value "$ns" amp-langfuse secret-key)
+  if [ "$(amp_secret_value amp amp-langfuse-keys public-key)" = "$public" ] &&
+    [ "$(amp_secret_value amp amp-langfuse-keys secret-key)" = "$secret" ]; then
+    amp_already "Secret amp/amp-langfuse-keys (the RAG agent's Langfuse project keys)"
+  else
+    amp_secret_apply amp amp-langfuse-keys public-key "$public" secret-key "$secret"
+    amp_did "Secret amp/amp-langfuse-keys (the RAG agent's Langfuse project keys)"
+  fi
+  if amp_kubectl get secret --namespace "$ns" amp-grafana-admin >/dev/null 2>&1; then
+    amp_already "Secret $ns/amp-grafana-admin (Grafana's login)"
+  else
+    amp_secret_apply "$ns" amp-grafana-admin admin-user admin admin-password "$(amp_random_hex 16)"
+    amp_did "Secret $ns/amp-grafana-admin, generated (Grafana's login)"
+  fi
+
+  # The Slack webhook: AMP_SLACK_WEBHOOK_URL, else a prompt when there is none yet, else
+  # the placeholder. Never printed.
+  current=$(amp_secret_value "$ns" amp-slack-webhook url)
+  url=${AMP_SLACK_WEBHOOK_URL:-}
+  if [ -z "$url" ] && [ -z "$current" ] && [ "$AMP_NON_INTERACTIVE" != 1 ] && [ -t 0 ]; then
+    read -r -s -p "    Slack incoming webhook URL for alerts (Enter: none, alerts stay disabled): " url
+    echo
+  fi
+  if [ -n "$url" ] && ! [[ $url =~ ^https?://[^[:space:]]+$ ]]; then
+    amp_die "the Slack webhook URL is not an http(s) URL" "Set AMP_SLACK_WEBHOOK_URL to the incoming webhook's URL."
+  fi
+  url=${url:-${current:-$AMP_SLACK_PLACEHOLDER}}
+  kind=configured
+  [ "$url" = "$AMP_SLACK_PLACEHOLDER" ] && kind="a disabled placeholder"
+  if [ "$current" = "$url" ]; then
+    amp_already "Secret $ns/amp-slack-webhook ($kind)"
+  else
+    amp_secret_apply "$ns" amp-slack-webhook url "$url"
+    [ -n "$current" ] && AMP_SLACK_WEBHOOK_CHANGED=1
+    amp_did "Secret $ns/amp-slack-webhook ($kind)"
+  fi
+  if [ "$kind" != configured ]; then
+    amp_info "Alerts reach Alertmanager but not Slack. To deliver them: AMP_SLACK_WEBHOOK_URL=<incoming" \
+      "webhook URL> ./setup (the URL stays in the cluster, never in the repository)."
+  fi
+}
+
+# Before helmfile apply: remember whether the Prometheus operator's CRDs are ours.
+amp_monitoring_crds_marker() {
+  if [ -e "$AMP_PROMETHEUS_CRDS_MARKER" ]; then
+    return
+  fi
+  if ! amp_kubectl get crd prometheuses.monitoring.coreos.com >/dev/null 2>&1; then
+    touch "$AMP_PROMETHEUS_CRDS_MARKER"
+  fi
+}
+
+# When monitoring is off: say so, and whether an earlier run's monitoring is still there.
+amp_monitoring_off() {
+  amp_info "Monitoring is off (--no-monitoring): no Langfuse, Prometheus, Grafana or Alertmanager;" \
+    "the RAG agent traces nothing. ./setup --monitoring turns it on again."
+  if helm list --namespace "$AMP_MONITORING_NAMESPACE" --short 2>/dev/null | grep -q .; then
+    amp_warn "monitoring releases of an earlier run are still installed in $AMP_MONITORING_NAMESPACE;" \
+      "./teardown removes everything"
+  fi
+}
+
+# amp_wait_ready <label selector> <what>: wait for the pods (created by an operator, which
+# helm does not wait for) to exist and be Ready.
+amp_wait_ready() {
+  local selector=$1 what=$2 ready
+  for _ in $(seq 150); do
+    ready=$(amp_kubectl get pods --namespace "$AMP_MONITORING_NAMESPACE" --selector "$selector" \
+      --output jsonpath='{range .items[*]}{.status.conditions[?(@.type=="Ready")].status}{"\n"}{end}' 2>/dev/null)
+    if [ -n "$ready" ] && ! grep -qv '^True$' <<<"$ready"; then
+      return 0
+    fi
+    sleep 2
+  done
+  amp_die "$what did not become ready" \
+    "Look: KUBECONFIG=$AMP_KUBECONFIG k3s kubectl get pods --namespace $AMP_MONITORING_NAMESPACE"
+}
+
+# After the smoke test: `amp alert test` next to Alertmanager. With a configured webhook
+# the alert must be delivered; with the placeholder it must be routed to the Slack
+# receiver and attempted. The result goes to docs/evidence/setup/alert-test.json.
+# amp_monitoring_alert_test <mode> <image tag> <rerun: 0|1>
+amp_monitoring_alert_test() {
+  local mode=$1 image_tag=$2 rerun=$3 ns=$AMP_MONITORING_NAMESPACE pod=amp-monitoring-alert-test
+  local url webhook fingerprint result status checks
+  url=$(amp_secret_value "$ns" amp-slack-webhook url)
+  webhook=configured
+  [ "$url" = "$AMP_SLACK_PLACEHOLDER" ] && webhook=placeholder
+  # A new webhook URL is a new route to prove: its digest is part of the fingerprint.
+  fingerprint="$mode $(amp_k3s_version) $image_tag $(printf '%s' "$url" | sha256sum | cut -c1-16) $(
+    git -C "$AMP_ROOT" ls-files -z --cached --others --exclude-standard -- deploy | sort -z | xargs -0 sha256sum | sha256sum | cut -c1-16
+  )"
+  if [ "$rerun" = 0 ] && [ "$(cat "$AMP_STATE_DIR/alert-test-passed" 2>/dev/null)" = "$fingerprint" ] &&
+    [ -s "$AMP_ALERT_EVIDENCE" ]; then
+    amp_already "passed for this deployment and webhook; evidence in ${AMP_ALERT_EVIDENCE#"$AMP_ROOT"/}"
+    return
+  fi
+  rm -f "$AMP_STATE_DIR/alert-test-passed"
+  if [ "$AMP_SLACK_WEBHOOK_CHANGED" = 1 ]; then
+    # Its StatefulSet recreates it with the new URL mounted.
+    amp_kubectl delete pods --namespace "$ns" --selector app.kubernetes.io/name=alertmanager \
+      --wait=true --timeout=2m >/dev/null
+    amp_info "Alertmanager restarted to read the new webhook URL"
+  fi
+  amp_wait_ready app.kubernetes.io/name=alertmanager Alertmanager
+  set +e
+  helm test amp-monitoring --namespace "$ns" --timeout 5m >"$AMP_STATE_DIR/alert-test.log" 2>&1
+  status=$?
+  set -e
+  result=$(amp_kubectl get pod --namespace "$ns" "$pod" \
+    --output jsonpath='{.status.containerStatuses[0].state.terminated.message}' 2>/dev/null || true)
+  [ -n "$result" ] || amp_die "the alert test reported nothing" "Look: $AMP_STATE_DIR/alert-test.log" \
+    "and: KUBECONFIG=$AMP_KUBECONFIG k3s kubectl logs --namespace $ns $pod"
+  checks=$(printf '%s' "$result" | tr -d ' ')
+  if [ "$webhook" = configured ]; then
+    { [ "$status" = 0 ] && [[ $checks == *'"passed":true'* ]]; } ||
+      amp_die "the test alert was not delivered to the Slack webhook" "result: $result" \
+        "Check the webhook URL (AMP_SLACK_WEBHOOK_URL=<url> ./setup replaces it), and look:" \
+        "KUBECONFIG=$AMP_KUBECONFIG k3s kubectl logs --namespace $ns statefulset/alertmanager-amp-prom"
+  else
+    [[ $checks == *'"routed_to_slack":true'* && $checks == *'"notification_sent":true'* ]] ||
+      amp_die "the test alert did not reach the Slack receiver" "result: $result" \
+        "Look: $AMP_STATE_DIR/alert-test.log"
+  fi
+  mkdir -p "$(dirname "$AMP_ALERT_EVIDENCE")"
+  cat >"$AMP_ALERT_EVIDENCE" <<EOF
+{
+  "evidence": "./setup alert test: a synthetic alert through Alertmanager to its Slack receiver",
+  "command": "amp alert test (in a pod next to Alertmanager)",
+  "recorded_at": "$(date -u +%Y-%m-%dT%H:%M:%SZ)",
+  "mode": "$mode",
+  "k3s": "$(amp_k3s_version)",
+  "images": "$image_tag",
+  "webhook": "$webhook",
+  "result": $result
+}
+EOF
+  printf '%s\n' "$fingerprint" >"$AMP_STATE_DIR/alert-test-passed"
+  if [ "$webhook" = configured ]; then
+    amp_did "delivered to the Slack webhook; evidence in ${AMP_ALERT_EVIDENCE#"$AMP_ROOT"/}"
+  else
+    amp_did "routed to the Slack receiver, not delivered (placeholder webhook); evidence in ${AMP_ALERT_EVIDENCE#"$AMP_ROOT"/}"
+  fi
+}
+
+# What runs in amp-monitoring and how to look at it.
+amp_monitoring_look() {
+  local ns=$AMP_MONITORING_NAMESPACE k="KUBECONFIG=$AMP_KUBECONFIG k3s kubectl"
+  amp_info "Now running in namespace $ns: Langfuse (web, worker, Postgres, Redis, MinIO," \
+    "ClickHouse), Prometheus, Alertmanager (Slack receiver), Grafana, the Prometheus operator."
+  amp_look "$k port-forward --namespace $ns svc/amp-grafana 3001:80, then http://localhost:3001" \
+    "  (user admin; password: $k get secret --namespace $ns amp-grafana-admin -o jsonpath='{.data.admin-password}' | base64 -d)" \
+    "$k port-forward --namespace $ns svc/amp-langfuse-web 3000:3000, then http://localhost:3000" \
+    "  (admin@amp.localhost; password: $k get secret --namespace $ns amp-langfuse -o jsonpath='{.data.admin-password}' | base64 -d)" \
+    "$k port-forward --namespace $ns svc/amp-prom-alertmanager 9093:9093, then amp alert test"
+}
+
+# ./teardown, k3s that was there before setup: the CRDs Helm leaves behind, if ours.
+amp_monitoring_teardown_crds() {
+  local crds
+  if [ ! -e "$AMP_PROMETHEUS_CRDS_MARKER" ]; then
+    return
+  fi
+  crds=$(amp_kubectl get crds --output name 2>/dev/null | grep '\.monitoring\.coreos\.com$' || true)
+  if [ -n "$crds" ]; then
+    # shellcheck disable=SC2086 # one name per word
+    amp_kubectl delete $crds --wait --timeout=2m >/dev/null
+    amp_did "the Prometheus operator's CRDs deleted (setup installed them)"
+  else
+    amp_already "no Prometheus operator CRD"
+  fi
+  rm -f "$AMP_PROMETHEUS_CRDS_MARKER"
+}
