@@ -125,7 +125,11 @@ impl CredentialFile {
         match self.header {
             CredentialHeader::ApiKey => (HeaderName::from_static("x-api-key"), sensitive(secret)),
             CredentialHeader::Bearer => {
-                let bearer = Zeroizing::new(format!("Bearer {secret}"));
+                // Pre-sized, so building it never reallocates and leaves no unwiped copy.
+                const PREFIX: &str = "Bearer ";
+                let mut bearer = Zeroizing::new(String::with_capacity(PREFIX.len() + secret.len()));
+                bearer.push_str(PREFIX);
+                bearer.push_str(secret);
                 (AUTHORIZATION, sensitive(&bearer))
             }
         }
@@ -134,11 +138,14 @@ impl CredentialFile {
 
 fn read(path: &PathBuf) -> Result<Loaded, CredentialError> {
     let file = std::fs::File::open(path).map_err(|_| CredentialError::Unreadable)?;
-    let stamp = file
-        .metadata()
-        .map(|m| Stamp::of(&m))
+    let metadata = file.metadata().map_err(|_| CredentialError::Unreadable)?;
+    let stamp = Stamp::of(&metadata);
+    // Pre-sized to the file, plus one byte so that reading to the end needs no probe:
+    // the buffer is not reallocated (which would leave an unwiped copy behind) unless the
+    // file grows while it is read.
+    let capacity = usize::try_from(metadata.len().saturating_add(1))
         .map_err(|_| CredentialError::Unreadable)?;
-    let mut bytes = Zeroizing::new(Vec::new());
+    let mut bytes = Zeroizing::new(Vec::with_capacity(capacity));
     std::io::Read::read_to_end(&mut &file, &mut bytes).map_err(|_| CredentialError::Unreadable)?;
     let token = bytes.trim_ascii();
     if token.is_empty() {
@@ -147,10 +154,9 @@ fn read(path: &PathBuf) -> Result<Loaded, CredentialError> {
     if !token.iter().all(|byte| byte.is_ascii_graphic()) {
         return Err(CredentialError::Malformed);
     }
-    let value = token
-        .iter()
-        .map(|&byte| char::from(byte))
-        .collect::<String>();
+    // Pre-sized: visible ASCII is one byte per char, so pushing never reallocates.
+    let mut value = String::with_capacity(token.len());
+    value.extend(token.iter().map(|&byte| char::from(byte)));
     Ok(Loaded {
         stamp,
         value: Secret::new(value),

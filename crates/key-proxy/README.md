@@ -12,7 +12,7 @@ key-proxy --config /etc/key-proxy/config.toml
 - Passes upstream only `content-type`, `accept`, `user-agent`, `anthropic-version` and `anthropic-beta`. Every other request header is dropped, credential headers among them (`authorization`, `x-api-key`, `proxy-authorization`, `cookie`, any vendor's own). Then it adds its credential, if it has one: without a `[credential]` table (an upstream that needs none, such as Ollama) the request reaches the upstream with no credential header at all.
 - Reads the credential from `credential.file` at start, and again whenever the file changes (another inode, size, mtime or ctime). A Kubernetes Secret volume's `..data` swap counts as a change. If the file is missing, empty or malformed at start, the proxy does not start. If a later version is unusable, it keeps the last good credential and logs `credential_reload_failed`. The file holds one token of visible ASCII; surrounding whitespace is ignored.
 - Passes the response through frame by frame as it arrives: status, body and headers. It drops hop-by-hop headers and `set-cookie`. Upstream errors pass through unchanged. If the upstream cannot be reached, the caller gets `502 api_error`.
-- Holds the credential in `amp_secret::Secret`, which never prints and is wiped on drop. Copies that hyper makes for the outgoing header are marked sensitive but are not wiped.
+- Holds the credential in `amp_secret::Secret`, which never prints and is wiped on drop, and reads it into pre-sized buffers that are wiped too. Each request's copy (the outgoing header, and what hyper and rustls write) is marked sensitive but not wiped ([limits](../../docs/limits.md#secret-limits)).
 
 ## Configuration
 
