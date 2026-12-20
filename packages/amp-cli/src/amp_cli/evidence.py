@@ -508,11 +508,16 @@ _SETUP_OWN_LINES = (
 
 
 _REPLAY = """#!/usr/bin/env bash
-# Prints a recorded log line by line, a little slower than a terminal would, so that the
-# recording can be followed. The pacing is not the run's.
+# Prints a recorded log one step at a time (a line starting with "==> " starts a step),
+# with a short pause before each, so that the recording can be followed. The pacing is
+# not the run's. One pause per step, not per line: under load each sleep costs a fork.
+first=1
 while IFS= read -r line; do
+  if [[ $line == "==> "* ]]; then
+    [ "$first" = 1 ] || sleep 0.7
+    first=0
+  fi
   printf '%s\\n' "$line"
-  sleep 0.05
 done < "$1"
 """
 

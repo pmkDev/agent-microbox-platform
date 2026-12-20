@@ -14,7 +14,7 @@ Set Height 800
 Set Padding 20
 Set TypingSpeed 35ms
 Set Theme "Dracula"
-Set WaitTimeout 120s
+Set WaitTimeout 180s
 
 Hide
 Type "cd docs/evidence/setup/view && export PS1='$ ' && clear"
