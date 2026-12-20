@@ -24,16 +24,21 @@ pub enum CredentialHeader {
     Bearer,
 }
 
-/// Why a credential file cannot be used. Never carries the file's content.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Why a credential file cannot be used. Never carries the file's content; its message is
+/// the reason a log line names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum CredentialError {
+    #[error("unreadable")]
     Unreadable,
+    #[error("empty")]
     Empty,
     /// Not a single token of visible ASCII characters.
+    #[error("malformed")]
     Malformed,
 }
 
 impl CredentialError {
+    /// The reason in a log line: `unreadable`, `empty` or `malformed`.
     pub fn reason(self) -> &'static str {
         match self {
             Self::Unreadable => "unreadable",
