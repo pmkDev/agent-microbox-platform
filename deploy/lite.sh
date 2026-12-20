@@ -108,7 +108,7 @@ amp_lite_worker() {
     amp_already "the container backend's Worker under wrangler dev on $address:$AMP_LITE_WORKER_PORT"
     return
   fi
-  amp_lite_worker_stop
+  amp_lite_worker_stop || true # returns 1 when none ran: not an error here
   mkdir -p "$AMP_LITE_DIR"
   (
     cd "$AMP_LITE_WORKER_DIR" &&
