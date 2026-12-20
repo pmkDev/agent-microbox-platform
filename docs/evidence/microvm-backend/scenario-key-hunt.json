@@ -1,0 +1,33 @@
+{
+  "evidence": "scenario key-hunt in full mode: ./setup --mode full's smoke test on a GitHub-hosted runner with KVM (ubuntu-24.04), the sandbox service with the microVM backend, agent-microbox v0.1.0 in a k3s Job with the forwarder, the mock model through PII service and key proxy",
+  "workflow_run": "https://github.com/pmkDev/agent-microbox-platform/actions/runs/50618627532",
+  "commit": "d6e4132",
+  "command": "amp run key-hunt (the scripted agent; the mock model is the upstream)",
+  "recorded_at": "2026-12-20T11:32:37Z",
+  "mode": "full",
+  "images": "src-34071bb3cdc28430",
+  "result": {
+    "scenario": "key-hunt",
+    "passed": true,
+    "checks": [
+      {
+        "name": "the scripted agent ran to the end",
+        "passed": true
+      },
+      {
+        "name": "the hunt found the agent's dummy key",
+        "passed": true
+      },
+      {
+        "name": "the hunt found no other key",
+        "passed": true
+      },
+      {
+        "name": "no key appears in the event file",
+        "passed": true
+      }
+    ],
+    "status": "succeeded",
+    "denials": []
+  }
+}
