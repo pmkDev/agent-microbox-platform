@@ -1,6 +1,6 @@
 # ADR-0005: Rust for credential-path components
 
-- Status: accepted (owner decision)
+- Status: accepted (maintainer decision)
 - Date: 2026-12-19
 - Spec: [Languages and toolchains](../spec/amp.md#languages-and-toolchains), [Components](../spec/amp.md#components)
 

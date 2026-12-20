@@ -57,7 +57,7 @@ export function renderPage(options: PageOptions): string {
   <h1>AMP live demo</h1>
   <p class="lead">Coding agents in sandboxes with deny-by-default egress, a model key they never see, and a PII service in front of the model. Pick a scenario.</p>
   <div class="warning"><strong>This demo runs containers, not microVMs.</strong> Containers share the host kernel and isolate less than the microVMs of AMP's full mode. It is lite mode on Cloudflare Containers; see <a href="${REPOSITORY}/blob/main/docs/limits.md#lite-mode-limits">its limits</a>.</div>
-  <p id="state" class="notice">${options.stopped ? "The demo is stopped by its owner's kill switch." : "Loading…"}</p>
+  <p id="state" class="notice">${options.stopped ? "The demo is stopped by its operator's kill switch." : "Loading…"}</p>
   <p id="notices" class="notice"></p>
   <div id="turnstile"></div>
   <div class="grid">
@@ -167,7 +167,7 @@ export function renderPage(options: PageOptions): string {
   };
   fetch("/api/status").then(function (r) { return r.json(); }).then(function (status) {
     var lines = [];
-    if (status.stopped) stateLine.textContent = "The demo is stopped by its owner's kill switch.";
+    if (status.stopped) stateLine.textContent = "The demo is stopped by its operator's kill switch.";
     else if (!status.budget_left) stateLine.textContent = "Today's model budget is used up: (a) and (b) still run; (c) and (d) resume at 00:00 UTC.";
     else stateLine.textContent = "Solve the Turnstile check, then start a scenario.";
     if (!status.tracing) lines.push("Tracing to Langfuse is not configured for this deployment.");

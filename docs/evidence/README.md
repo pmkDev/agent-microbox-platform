@@ -14,7 +14,7 @@ uv run --locked amp evidence render 6 --dry-run     # what a render would run
 |---|---|
 | [`evidence`](../../.github/workflows/evidence.yml) | evals, the scenario recordings of blocks 6 and 9, the live demo's page (seeded); on every change to them |
 | [`t2-setup`](../../.github/workflows/t2-setup.yml) | the setup recording and the monitoring, trace, PII and drift shots, against the platform it set up |
-| [`ci-evidence`](../../.github/workflows/ci-evidence.yml) | real Claude in full mode (once the owner has set up its federation) |
+| [`ci-evidence`](../../.github/workflows/ci-evidence.yml) | real Claude in full mode (once the maintainer has set up its federation) |
 
 Each workflow uploads what it rendered as an artefact; a pull request copies it here when it changes. Committed: the files marked so below.
 
@@ -35,9 +35,9 @@ Spec: Grafana screenshot, phone screenshot. Tickets: #16. Render: `amp evidence 
 | Evidence | What it shows | Made by | Needs | Committed |
 |---|---|---|---|---|
 | `monitoring/grafana-dashboard.png` | Grafana's dashboard AMP platform after the T2 job's runs and drift | Playwright `monitoring.cjs` | a running platform with monitoring | no |
-| `monitoring/slack-alert-phone.png` | an AMP alert in Slack on a phone | the owner, by hand | the owner | no |
+| `monitoring/slack-alert-phone.png` | an AMP alert in Slack on a phone | the maintainer, by hand | the maintainer | no |
 
-Owner:
+Maintainer:
 
 - A phone screenshot of an AMP alert in Slack (e.g. after `AMP_SLACK_WEBHOOK_URL=<url> ./setup --rerun-smoke`), saved as docs/evidence/monitoring/slack-alert-phone.png.
 
@@ -58,11 +58,11 @@ Spec: Eval comparison, badge. Tickets: #11, #12, #20. Render: `amp evidence rend
 | [`evals/pii-eval.txt`](evals/pii-eval.txt) | `amp eval pii`: recall and precision per entity type and language, against the baseline | `amp eval pii` | the evals' spaCy models | yes |
 | [`evals/rag-eval.txt`](evals/rag-eval.txt) | `amp eval rag`: retrieval, citations and refusals on the mock model, against the baseline | `amp eval rag` | the evals' spaCy models | yes |
 | `evals/evals.gif` | both evals' comparison with their baselines | VHS `evals.tape` | Docker (VHS's pinned image) | no |
-| artefact `eval-report` of the workflow evals | the real-model eval on Claude: report, scores, cost | the workflow evals (T3), once the owner has set up its federation | a CI workflow run | no |
+| artefact `eval-report` of the workflow evals | the real-model eval on Claude: report, scores, cost | the workflow evals (T3), once the maintainer has set up its federation | a CI workflow run | no |
 
-Owner:
+Maintainer:
 
-- Run the workflow evals once by dispatch on main (docs/evals.md, the owner's one-time setup) and commit its baseline-candidate.json as the real-model baseline.
+- Run the workflow evals once by dispatch on main (docs/evals.md, the maintainer's one-time setup) and commit its baseline-candidate.json as the real-model baseline.
 
 ## 5. PII service and key proxy
 
@@ -95,21 +95,21 @@ Spec: Clip of the alert. Tickets: #14, #19. Render: `amp evidence render drift`.
 | `drift/alertmanager-drift-alert.png` | Alertmanager with AmpDriftFirstSeenHosts firing after the provoked drift | Playwright `monitoring.cjs` | a running platform with monitoring | no |
 | `drift/drift-alert.json` | the alert's labels and annotations, from Alertmanager's API | Playwright `monitoring.cjs` | a running platform with monitoring | no |
 
-Owner:
+Maintainer:
 
-- The drift alert in Slack on the phone is the phone screenshot of block 2, if the owner takes it of a drift alert.
+- The drift alert in Slack on the phone is the phone screenshot of block 2, if the maintainer takes it of a drift alert.
 
 ## 8. Quality drift
 
-Spec: Screenshot of the eval history. Tickets: #20. Render: `amp evidence render quality-drift` (nothing to render: owner only).
+Spec: Screenshot of the eval history. Tickets: #20. Render: `amp evidence render quality-drift` (nothing to render: maintainer only).
 
 | Evidence | What it shows | Made by | Needs | Committed |
 |---|---|---|---|---|
-| `quality-drift/eval-history.png` | the real-model eval's runs over time (Langfuse dataset amp-rag-real) or its drift issue | the owner, after real-model eval runs | the owner | no |
+| `quality-drift/eval-history.png` | the real-model eval's runs over time (Langfuse dataset amp-rag-real) or its drift issue | the maintainer, after real-model eval runs | the maintainer | no |
 
-Owner:
+Maintainer:
 
-- After a few runs of the workflow evals (a drill included: dispatch with drill: true), a screenshot of the dataset runs of amp-rag-real in Langfuse Cloud, or of the [drill] Quality drift issue, saved as docs/evidence/quality-drift/eval-history.png. It needs the owner's Langfuse and federation setup; nothing renders it without them.
+- After a few runs of the workflow evals (a drill included: dispatch with drill: true), a screenshot of the dataset runs of amp-rag-real in Langfuse Cloud, or of the [drill] Quality drift issue, saved as docs/evidence/quality-drift/eval-history.png. It needs the maintainer's Langfuse and federation setup; nothing renders it without them.
 
 ## 9. Lite mode and live demo
 
@@ -123,27 +123,27 @@ Spec: Link and screenshot. Tickets: #21, #22. Render: `amp evidence render live-
 | [`live-demo/pii-round-trip.png`](live-demo/pii-round-trip.png) | scenario (c)'s result on that page, seeded | Playwright `live-demo.cjs` | Playwright (local, or its pinned image) | yes |
 | [`live-demo/coding-task.png`](live-demo/coding-task.png) | scenario (d)'s result on that page, seeded | Playwright `live-demo.cjs` | Playwright (local, or its pinned image) | yes |
 | `live-demo/pii-round-trip.webm` | a clip of scenario (c) on that page, seeded (artefact of the workflow evidence) | Playwright `live-demo.cjs` | Playwright (local, or its pinned image) | no |
-| `live-demo/deployed-page.png` | the deployed demo's page as a visitor first sees it | Playwright `live-demo.cjs --url` | the owner | no |
+| `live-demo/deployed-page.png` | the deployed demo's page as a visitor first sees it | Playwright `live-demo.cjs --url` | the maintainer | no |
 | `container-backend/scenarios.gif` | scenarios (a), (b), (d) in containers under wrangler dev | VHS `scenarios.tape` from the recorded runs | Docker (VHS's pinned image) | no |
 | [`container-backend/t2-wrangler-dev.json`](container-backend/t2-wrangler-dev.json) | the contract suite and the egress test under wrangler dev | t2-container-backend | a CI workflow run | yes |
 
-Owner:
+Maintainer:
 
 - Deploy the live demo (docs/live-demo.md), put its URL and one public Langfuse trace in the README, and render the deployed page: `uv run --locked amp evidence render live-demo --live-demo-url https://<demo>`.
 
 ## 10. Showcase
 
-Spec: Demo video, architecture diagram. Tickets: #5, #23, #24. Render: `amp evidence render showcase` (nothing to render: owner only).
+Spec: Demo video, architecture diagram. Tickets: #5, #23, #24. Render: `amp evidence render showcase` (nothing to render: maintainer only).
 
 | Evidence | What it shows | Made by | Needs | Committed |
 |---|---|---|---|---|
 | [`README.md`](../../README.md) | the architecture diagram (Mermaid, rendered by GitHub) and the stranger's guide | README.md | nothing | yes |
 | [`docs/showcase/demo-video-script.md`](../../docs/showcase/demo-video-script.md) | the demo video's shot list and voice-over | docs/showcase/demo-video-script.md | nothing | yes |
-| README attachment | the 60 to 90 second demo video | the owner, with OBS, from the script | the owner | no |
+| README attachment | the 60 to 90 second demo video | the maintainer, with OBS, from the script | the maintainer | no |
 | [`ci-evidence/mock-run.json`](ci-evidence/mock-run.json) | the CI evidence workflow's mock path, end to end | ci-evidence (evidence-mock) | a CI workflow run | yes |
-| `artefact `ci-evidence` with coding-task.gif` | real Claude in full mode: the recording, event file and patch | ci-evidence (evidence-claude), once the owner has set up its federation | a CI workflow run | no |
+| `artefact `ci-evidence` with coding-task.gif` | real Claude in full mode: the recording, event file and patch | ci-evidence (evidence-claude), once the maintainer has set up its federation | a CI workflow run | no |
 
-Owner:
+Maintainer:
 
 - Record the demo video with OBS from docs/showcase/demo-video-script.md and attach it to the README (the video slot).
 - Run ci-evidence once with upstream claude (docs/ci-evidence.md) and copy its summary.json and coding-task.gif into docs/evidence/ci-evidence/.

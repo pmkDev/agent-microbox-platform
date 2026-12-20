@@ -1,6 +1,6 @@
 # ADR-0013: The CI evidence run federates in its own environment, with its own rule
 
-- Status: accepted (owner decision, 2026-12-20, with a required reviewer on `evidence` and the mock path's unauthenticated `count_tokens` probe kept)
+- Status: accepted (maintainer decision, 2026-12-20, with a required reviewer on `evidence` and the mock path's unauthenticated `count_tokens` probe kept)
 - Date: 2026-12-20
 - Spec: [Evidence](../spec/amp.md#evidence) ("Real-Claude evidence of full mode comes from a CI workflow ... federated credentials"), user story 76; [ADR-0006](0006-no-real-credential-on-developer-machine.md); ticket #23
 
@@ -16,7 +16,7 @@ Options:
 
 ## Decision
 
-- Option 1. The job `evidence-claude` is the only job of the workflow with `id-token: write`, runs only on `main` (schedule or dispatch), in the environment `evidence`. Its rule's ID is the environment variable `ANTHROPIC_EVIDENCE_FEDERATION_RULE_ID`, a name of its own, so a repository-level variable for the eval can never be picked up by mistake. The exact rule and settings are in [docs/ci-evidence.md](../ci-evidence.md#the-owners-one-time-setup).
+- Option 1. The job `evidence-claude` is the only job of the workflow with `id-token: write`, runs only on `main` (schedule or dispatch), in the environment `evidence`. Its rule's ID is the environment variable `ANTHROPIC_EVIDENCE_FEDERATION_RULE_ID`, a name of its own, so a repository-level variable for the eval can never be picked up by mistake. The exact rule and settings are in [docs/ci-evidence.md](../ci-evidence.md#the-maintainers-one-time-setup).
 - The token is minted by `amp-wif-token`, the eval's refresher, the only process given the OIDC request variables; the key proxy in the cluster holds it through its Secret while the run lasts, and the dummy afterwards.
 - Every other run of the workflow (pushes and pull requests that touch the pipeline, mock dispatches, dispatches on other refs) uses the mock model in a job without an environment, a credential or `id-token`. Forks never run it.
 - The VHS container (third-party code) runs in a job without credentials, never in the job that can mint tokens.
@@ -24,7 +24,7 @@ Options:
 
 ## Consequences
 
-- The owner sets up a third rule, a service account, a workspace with its own spend limit and an environment (docs/ci-evidence.md). Disabling the evidence rule stops the evidence runs and nothing else.
-- With a required reviewer, every run, the weekly one included, waits for an approval; without one, the schedule runs unattended, still bound to this workflow on `main` by the rule. Which one is the owner's decision; the documented default is the reviewer.
+- The maintainer sets up a third rule, a service account, a workspace with its own spend limit and an environment (docs/ci-evidence.md). Disabling the evidence rule stops the evidence runs and nothing else.
+- With a required reviewer, every run, the weekly one included, waits for an approval; without one, the schedule runs unattended, still bound to this workflow on `main` by the rule. Which one is the maintainer's decision; the documented default is the reviewer.
 - Like the eval, the job runs code from `main` with a federated token: a change to `ci-evidence.yml`, `.github/ci-evidence/`, `amp_eval/federation.py`, `amp_eval/evidence.py` or `crates/key-proxy` needs the closest review. The rule's `workflow_ref` pins the file, not the code it runs.
-- `subject_prefix` is a prefix: an environment whose name starts with `evidence` (say `evidence-2`) would match it too. `ref` and `workflow_ref` still pin this workflow on `main`; the owner creates no such environment.
+- `subject_prefix` is a prefix: an environment whose name starts with `evidence` (say `evidence-2`) would match it too. `ref` and `workflow_ref` still pin this workflow on `main`; the maintainer creates no such environment.

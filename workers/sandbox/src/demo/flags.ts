@@ -1,5 +1,5 @@
 // The live demo's kill switch: one Workers KV key that every demo request checks (spec,
-// Live demo). The owner flips it from the Cloudflare dashboard, with one wrangler command
+// Live demo). The operator flips it from the Cloudflare dashboard, with one wrangler command
 // or with the live-demo workflow (docs/live-demo.md); the Worker trips it itself after
 // the daily cap was hit twice within 24 hours (gate.ts). Pure: the node tests check it
 // with a fake store.
@@ -35,7 +35,7 @@ export async function readKillSwitch(flags: FlagStore): Promise<KillSwitch> {
   return { on: true, reason: value.trim().slice(0, 200) };
 }
 
-/** Turn the kill switch on, saying why. It stays on until the owner turns it off. */
+/** Turn the kill switch on, saying why. It stays on until the operator turns it off. */
 export async function tripKillSwitch(flags: FlagStore, reason: string): Promise<void> {
   await flags.put(KILL_SWITCH_KEY, `on: ${reason}`);
 }

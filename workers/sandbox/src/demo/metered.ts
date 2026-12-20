@@ -61,7 +61,7 @@ export async function meteredForward(request: Request, deps: MeterDeps): Promise
   const problem = demoPolicy(path, body);
   if (problem !== null) return refuse(403, "permission_error", problem);
   if (await deps.killSwitchOn()) {
-    return refuse(503, "api_error", "the live demo is stopped (kill switch); no model calls until its owner turns it back on");
+    return refuse(503, "api_error", "the live demo is stopped (kill switch); no model calls until its operator turns it back on");
   }
   if (!(await deps.spendAllowed())) {
     return refuse(429, "rate_limit_error", "the live demo's daily model budget is used up; it resets at 00:00 UTC");

@@ -1,6 +1,6 @@
 # ADR-0004: A pod with /dev/kvm, microbox under a non-agent UID
 
-- Status: accepted (owner decision)
+- Status: accepted (maintainer decision)
 - Date: 2026-12-19
 - Spec: [Setup and teardown](../spec/amp.md#setup-and-teardown), [Modes, platforms and machine](../spec/amp.md#modes-platforms-and-machine)
 

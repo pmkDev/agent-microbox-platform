@@ -1,6 +1,6 @@
 # ADR-0001: Separate repository, agent-microbox as a pinned release
 
-- Status: accepted (owner decision)
+- Status: accepted (maintainer decision)
 - Date: 2026-12-19
 - Spec: [Repository and the contract with agent-microbox](../spec/amp.md#repository-and-the-contract-with-agent-microbox)
 

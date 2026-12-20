@@ -1,6 +1,6 @@
 # ADR-0012: microVM run pods reach public HTTPS for microbox's image fetch and signature check
 
-- Status: accepted (owner decision, 2026-12-20; an interim until microbox can verify the agent image offline, tracked in [agent-microbox#35](https://github.com/pmkDev/agent-microbox/issues/35))
+- Status: accepted (maintainer decision, 2026-12-20; an interim until microbox can verify the agent image offline, tracked in [agent-microbox#35](https://github.com/pmkDev/agent-microbox/issues/35))
 - Date: 2026-12-20
 - Spec: [Components](../spec/amp.md#components) (forwarder: "Its NetworkPolicy allows egress only to the PII service"), [Supply chain](../spec/amp.md#supply-chain); ticket #18
 
@@ -22,7 +22,7 @@ Options:
 ## Decision
 
 - Option 1: NetworkPolicy `microvm-run-image-fetch` (`deploy/charts/amp-microvm`) lets pods labelled `app.kubernetes.io/name: amp-microvm-run` open TCP 443 to public IPv4 addresses. Plain HTTP, private, link-local and CGNAT addresses and everything in the cluster stay denied; the PII service stays reachable through amp-base's `runs-to-pii-service`. T1 (`test_microvm_charts.py`) and T2 (`deploy/check-network-policies.sh`, probe `probe-microvm-run-pod`) prove exactly that table.
-- Option 2 is the follow-up if the owner wants run pods without any internet; it starts with an issue in agent-microbox for offline signature verification.
+- Option 2 is the follow-up if the maintainer wants run pods without any internet; it starts with an issue in agent-microbox for offline signature verification.
 
 ## Consequences
 

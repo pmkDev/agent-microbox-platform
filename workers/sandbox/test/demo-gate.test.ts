@@ -181,7 +181,7 @@ describe("the kill switch's auto-trip", () => {
     assert.equal((await readKillSwitch(flags)).on, false);
   });
 
-  it("stays on the next day until its owner turns it off", async () => {
+  it("stays on the next day until its operator turns it off", async () => {
     const gate = new Gate(new MapStore());
     const flags = new FakeKv();
     await meter(gate, flags, 1, Date.UTC(2026, 11, 20, 12, 0, 0));

@@ -137,7 +137,7 @@ kill_switch() {
   require CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID
   local value
   case ${1:-} in
-    on) value="on: set by ${GITHUB_ACTOR:-the owner} with the live-demo workflow" ;;
+    on) value="on: set by ${GITHUB_ACTOR:-the maintainer} with the live-demo workflow" ;;
     off) value="off" ;;
     *) die "kill-switch takes on or off" ;;
   esac

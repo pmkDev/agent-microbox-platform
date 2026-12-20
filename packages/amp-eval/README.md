@@ -84,4 +84,4 @@ The real-model eval (T3), run by `.github/workflows/evals.yml`: the RAG agent on
 
 `amp-wif-token` is the token refresher: it exchanges the job's GitHub OIDC token for a short-lived Anthropic token by Workload Identity Federation and keeps the key proxy's credential file current, never printing the token.
 
-What runs where, the judge, the ceiling and the owner's one-time setup: [docs/evals.md](../../docs/evals.md). The T1 tests run all of it on the mock model with a fake clock and pricing table.
+What runs where, the judge, the ceiling and the maintainer's one-time setup: [docs/evals.md](../../docs/evals.md). The T1 tests run all of it on the mock model with a fake clock and pricing table.

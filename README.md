@@ -7,7 +7,7 @@ AMP is a self-hosted AI platform you set up with one command: a RAG agent with e
 [![t2-microvm-backend](https://github.com/pmkDev/agent-microbox-platform/actions/workflows/t2-microvm-backend.yml/badge.svg)](https://github.com/pmkDev/agent-microbox-platform/actions/workflows/t2-microvm-backend.yml)
 [![evidence](https://github.com/pmkDev/agent-microbox-platform/actions/workflows/evidence.yml/badge.svg)](https://github.com/pmkDev/agent-microbox-platform/actions/workflows/evidence.yml)
 
-<!-- VIDEO SLOT: the owner attaches the 60 to 90 second demo video here, recorded with OBS
+<!-- VIDEO SLOT: the maintainer attaches the 60 to 90 second demo video here, recorded with OBS
 from docs/showcase/demo-video-script.md and uploaded as a README attachment (not committed). -->
 > **Demo video:** not recorded yet. Its script: [docs/showcase/demo-video-script.md](docs/showcase/demo-video-script.md).
 
@@ -66,9 +66,9 @@ flowchart LR
 | PII detection and the RAG agent hold their baselines on every pull request | [pii-eval.txt](docs/evidence/evals/pii-eval.txt), [rag-eval.txt](docs/evidence/evals/rag-eval.txt), the required check `ci` |
 | A run that suddenly tries a new host raises a drift alert | `t2-setup`'s provoked drift; Alertmanager's shot and the alert's labels in its artefact `platform-evidence` |
 | Every AMP image published to GHCR is scanned, signed keyless by this repository's workflow on `main` and carries an SBOM and provenance; pull requests and forks publish nothing | [`images`](.github/workflows/images.yml): Grype gates the push, and its `verify` job checks each signature against that exact workflow identity ([published images](docs/setup.md#published-images)) |
-| Real Claude Code works in a microVM through the whole model path with a short-lived federated token | [CI evidence](docs/ci-evidence.md): runs once the owner has set up its federation; its mock path ran end to end ([mock-run.json](docs/evidence/ci-evidence/mock-run.json)) |
+| Real Claude Code works in a microVM through the whole model path with a short-lived federated token | [CI evidence](docs/ci-evidence.md): runs once the maintainer has set up its federation; its mock path ran end to end ([mock-run.json](docs/evidence/ci-evidence/mock-run.json)) |
 
-All evidence, block by block, with what renders it and what only the owner can record: [docs/evidence/README.md](docs/evidence/README.md).
+All evidence, block by block, with what renders it and what only the maintainer can record: [docs/evidence/README.md](docs/evidence/README.md).
 
 ## Set it up
 
@@ -181,7 +181,7 @@ Alerts go to Slack with `AMP_SLACK_WEBHOOK_URL=<incoming webhook URL> ./setup`; 
 
 ## Evals
 
-Two layers ([docs/evals.md](docs/evals.md)). On every pull request a required check runs the PII detector over the invented corpus (recall and precision per entity type and language) and the RAG agent on the mock model (retrieval, citation validity, refusals) against committed baselines. Weekly, the RAG agent runs on Claude Haiku 5.5, judged by Claude Sonnet 5.5, with a short-lived federated token and a $1 ceiling per run; a drop below its baseline opens an issue and posts to Slack. Its baseline is measured by the owner's first run. Locally:
+Two layers ([docs/evals.md](docs/evals.md)). On every pull request a required check runs the PII detector over the invented corpus (recall and precision per entity type and language) and the RAG agent on the mock model (retrieval, citation validity, refusals) against committed baselines. Weekly, the RAG agent runs on Claude Haiku 5.5, judged by Claude Sonnet 5.5, with a short-lived federated token and a $1 ceiling per run; a drop below its baseline opens an issue and posts to Slack. Its baseline is measured by the maintainer's first run. Locally:
 
 ```sh
 uv run --locked amp-pii-models install   # the pinned spaCy models
@@ -191,9 +191,9 @@ uv run --locked amp eval rag
 
 ## Live demo
 
-<!-- LIVE DEMO SLOT: the owner adds the demo's URL and one public Langfuse trace of a fixed
+<!-- LIVE DEMO SLOT: the maintainer adds the demo's URL and one public Langfuse trace of a fixed
 scenario here once it is deployed (docs/live-demo.md). -->
-> **Live demo:** not deployed yet. Its URL and a public trace of a fixed scenario are linked here once the owner has deployed it.
+> **Live demo:** not deployed yet. Its URL and a public trace of a fixed scenario are linked here once the maintainer has deployed it.
 
 A public demo of lite mode on Cloudflare: four fixed scenarios started by buttons, (a) forbidden host, (b) key hunt, (c) your text through the PII service and Claude Haiku 5.5, (d) a coding task. **It runs containers, not microVMs.** Per-visitor limits behind Turnstile, at most two sandboxes at once, a $1 daily model budget and a kill switch that trips itself; scenario (c) stores none of your text. It is deployed from CI only ([docs/live-demo.md](docs/live-demo.md)). Its page, rendered with the node tests' fakes behind it (not the deployed demo):
 
@@ -215,11 +215,11 @@ AMP states what it does not protect against ([docs/limits.md](docs/limits.md)). 
 - **Lite mode and the live demo run containers, which isolate less than microVMs.** Containers share the host kernel; locally they also depend on host firewall rules ([lite mode limits](docs/limits.md#lite-mode-limits), [live demo limits](docs/limits.md#live-demo-limits)).
 - **PII detection is never complete.** It is measured by the PII eval, not perfect; images and non-text documents are refused, not scanned; the live demo's coding scenario does not pass the PII service ([PII limits](docs/limits.md#pii-limits), [live demo limits](docs/limits.md#live-demo-limits)).
 - **No behavioral drift alerts while your machine is off**, and none for a scenario before it has run 21 times ([monitoring limits](docs/limits.md#monitoring-limits)). Quality drift is watched by the weekly eval in CI.
-- **Local models are weaker than Claude.** The Ollama upstream runs `gpt-oss:20b` and is proven only on the owner's machine, not in CI ([Ollama limits](docs/limits.md#ollama-limits)).
+- **Local models are weaker than Claude.** The Ollama upstream runs `gpt-oss:20b` and is proven only on the maintainer's machine, not in CI ([Ollama limits](docs/limits.md#ollama-limits)).
 - **A new pod is unfiltered for a few seconds** before k3s programs its NetworkPolicy; microVM run pods wait for it with a policy gate, other pods do not ([network limits](docs/limits.md#network-limits)).
 - **Accepted deviations from the spec:** the live demo's deploy credential is a scoped Cloudflare token that lives up to 90 days, not a short-lived one ([ADR-0010](docs/adr/0010-live-demo-deploy-credential.md)); microVM run pods may open HTTPS to public addresses so that microbox can fetch and verify the agent image, so their NetworkPolicy is no second wall towards public HTTPS hosts ([ADR-0012](docs/adr/0012-microvm-run-pods-fetch-their-image.md)).
 - **Open in agent-microbox:** under AMP's profile a connection to a blocked address literal is refused but leaves no denial event ([agent-microbox#34](https://github.com/pmkDev/agent-microbox/issues/34)); microbox cannot yet verify the agent image offline, the reason for ADR-0012 ([agent-microbox#35](https://github.com/pmkDev/agent-microbox/issues/35)).
-- **Real Claude in full mode is unobserved until the owner's first CI evidence run**; its mock path has run end to end ([CI evidence limits](docs/limits.md#ci-evidence-limits)).
+- **Real Claude in full mode is unobserved until the maintainer's first CI evidence run**; its mock path has run end to end ([CI evidence limits](docs/limits.md#ci-evidence-limits)).
 - **The machine minimums and the one-hour setup are not yet measured on a fresh machine.**
 
 ## Documentation

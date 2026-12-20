@@ -8,7 +8,7 @@
     amp evidence index [--check]
 
 :data:`BLOCKS` is the catalog: the spec's ten building blocks, each with the files that
-prove it, what makes each file, what that needs, and what only the owner can record.
+prove it, what makes each file, what that needs, and what only the maintainer can record.
 ``render`` runs a block's renderers (:data:`RENDERERS`): VHS tapes in VHS's pinned
 container image, Playwright scripts (``docs/evidence/playwright/``) with the local
 Playwright or in its pinned container image, and the evals. A renderer whose input is
@@ -17,7 +17,7 @@ renders nothing: evidence is never made up. ``index`` writes ``docs/evidence/REA
 from the catalog; ``--check`` fails when the committed one differs.
 
 Exit codes: 0 rendered (or nothing left to do), 1 a render step failed, 2 a block cannot
-be rendered here (unknown, owner only, or an input is missing).
+be rendered here (unknown, maintainer only, or an input is missing).
 """
 
 import argparse
@@ -133,7 +133,7 @@ BLOCKS: tuple[Block, ...] = (
             Item(
                 f"{_E}/monitoring/slack-alert-phone.png",
                 "an AMP alert in Slack on a phone",
-                "the owner, by hand",
+                "the maintainer, by hand",
                 "owner",
             ),
         ),
@@ -194,13 +194,13 @@ BLOCKS: tuple[Block, ...] = (
             Item(
                 "artefact `eval-report` of the workflow evals",
                 "the real-model eval on Claude: report, scores, cost",
-                "the workflow evals (T3), once the owner has set up its federation",
+                "the workflow evals (T3), once the maintainer has set up its federation",
                 "workflow",
             ),
         ),
         renderers=("evals",),
         owner=(
-            "Run the workflow evals once by dispatch on main (docs/evals.md, the owner's "
+            "Run the workflow evals once by dispatch on main (docs/evals.md, the maintainer's "
             "one-time setup) and commit its baseline-candidate.json as the real-model baseline.",
         ),
     ),
@@ -308,7 +308,7 @@ BLOCKS: tuple[Block, ...] = (
         renderers=("monitoring",),
         owner=(
             "The drift alert in Slack on the phone is the phone screenshot of block 2, if the "
-            "owner takes it of a drift alert.",
+            "maintainer takes it of a drift alert.",
         ),
     ),
     Block(
@@ -322,7 +322,7 @@ BLOCKS: tuple[Block, ...] = (
                 f"{_E}/quality-drift/eval-history.png",
                 "the real-model eval's runs over time (Langfuse dataset amp-rag-real) "
                 "or its drift issue",
-                "the owner, after real-model eval runs",
+                "the maintainer, after real-model eval runs",
                 "owner",
             ),
         ),
@@ -330,7 +330,7 @@ BLOCKS: tuple[Block, ...] = (
             "After a few runs of the workflow evals (a drill included: dispatch with drill: true), "
             "a screenshot of the dataset runs of amp-rag-real in Langfuse Cloud, or of the "
             "[drill] Quality drift issue, saved as docs/evidence/quality-drift/eval-history.png. "
-            "It needs the owner's Langfuse and federation setup; nothing renders it without them.",
+            "It needs the maintainer's Langfuse and federation setup; nothing renders it without them.",
         ),
     ),
     Block(
@@ -424,7 +424,7 @@ BLOCKS: tuple[Block, ...] = (
             Item(
                 "README attachment",
                 "the 60 to 90 second demo video",
-                "the owner, with OBS, from the script",
+                "the maintainer, with OBS, from the script",
                 "owner",
             ),
             Item(
@@ -437,7 +437,7 @@ BLOCKS: tuple[Block, ...] = (
             Item(
                 "artefact `ci-evidence` with coding-task.gif",
                 "real Claude in full mode: the recording, event file and patch",
-                "ci-evidence (evidence-claude), once the owner has set up its federation",
+                "ci-evidence (evidence-claude), once the maintainer has set up its federation",
                 "workflow",
                 sources=(f"{_E}/ci-evidence/coding-task.tape",),
             ),
@@ -668,7 +668,7 @@ def _live_demo_seeded(context: Context) -> None:
 def _live_demo_deployed(context: Context) -> None:
     if context.live_demo_url is None:
         context.say(
-            "  left out: the deployed demo's page (--live-demo-url https://<demo>, the owner's)"
+            "  left out: the deployed demo's page (--live-demo-url https://<demo>, the maintainer's)"
         )
         return
     if not context.live_demo_url.startswith("https://"):
@@ -771,7 +771,7 @@ _NEEDS = {
     "platform": "a running platform (./setup)",
     "monitoring": "a running platform with monitoring",
     "workflow": "a CI workflow run",
-    "owner": "the owner",
+    "owner": "the maintainer",
 }
 
 
@@ -811,7 +811,7 @@ def index_markdown() -> str:
         "| [`t2-setup`](../../.github/workflows/t2-setup.yml) | the setup recording and the "
         "monitoring, trace, PII and drift shots, against the platform it set up |",
         "| [`ci-evidence`](../../.github/workflows/ci-evidence.yml) | real Claude in full mode "
-        "(once the owner has set up its federation) |",
+        "(once the maintainer has set up its federation) |",
         "",
         "Each workflow uploads what it rendered as an artefact; a pull request copies it here "
         "when it changes. Committed: the files marked so below.",
@@ -824,7 +824,7 @@ def index_markdown() -> str:
             "",
             f"Spec: {block.spec_evidence}. Tickets: {tickets}. "
             f"Render: `amp evidence render {block.slug}`"
-            + ("" if block.renderers else " (nothing to render: owner only)")
+            + ("" if block.renderers else " (nothing to render: maintainer only)")
             + ".",
             "",
             "| Evidence | What it shows | Made by | Needs | Committed |",
@@ -836,7 +836,7 @@ def index_markdown() -> str:
             for item in block.items
         ]
         if block.owner:
-            lines += ["", "Owner:", ""]
+            lines += ["", "Maintainer:", ""]
             lines += [f"- {step}" for step in block.owner]
         lines.append("")
     return "\n".join(lines)
@@ -890,7 +890,7 @@ def _list(out: TextIO, root: Path) -> int:
                 state = "MISSING"
             print(f"     {item.path}  [{_NEEDS[item.needs]}; {state}]", file=out)
         for step in block.owner:
-            print(f"     owner: {step}", file=out)
+            print(f"     maintainer: {step}", file=out)
     return 0
 
 
@@ -908,7 +908,7 @@ def _render(args: argparse.Namespace, context: Context, err: TextIO) -> int:
         context.say(f"block {block.number} ({block.slug})")
         if not block.renderers:
             print(
-                f"amp evidence: block {block.slug} has nothing to render; the owner records it:",
+                f"amp evidence: block {block.slug} has nothing to render; the maintainer records it:",
                 file=err,
             )
             for step in block.owner:
