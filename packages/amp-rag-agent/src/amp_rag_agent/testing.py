@@ -100,7 +100,7 @@ class Platform:
     metrics: CollectorRegistry
 
 
-#: ``serve_platform(fixtures, *, reply=None, tracer=None, upstream=None)``: a context
+#: ``serve_platform(fixtures, *, reply=None, tracer=None, upstream=None, limiter=None)``: a context
 #: manager that serves the RAG agent, the PII service and the mock model, yielding a
 #: :class:`Platform`.
 ServePlatform = Callable[..., Any]

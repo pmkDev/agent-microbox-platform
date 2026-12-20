@@ -6,9 +6,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from amp_common.ids import DUMMY_CREDENTIAL
 from amp_mock_model import create_app, serve
 
-DUMMY_KEY = "dummy-secret-0000"
+DUMMY_KEY = DUMMY_CREDENTIAL
 ANTHROPIC_VERSION = "2023-06-01"
 
 

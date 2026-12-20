@@ -14,10 +14,11 @@ Anything else in the store is ignored, and symbolic links are never followed.
 
 import errno
 import os
-import re
 import stat
 from pathlib import Path
 from typing import Protocol
+
+from amp_common.ids import RUN_ID
 
 EVENTS_SUFFIX = ".jsonl"
 SUMMARY_SUFFIX = ".summary.json"
@@ -25,7 +26,7 @@ METADATA_SUFFIX = ".run.json"
 DEFAULT_MAX_EVENTS_BYTES = 16 * 1024 * 1024
 DEFAULT_MAX_SUMMARY_BYTES = 64 * 1024
 
-_RUN_ID = re.compile(r"\d{8}T\d{6}Z-[0-9a-f]{16}")
+_RUN_ID = RUN_ID
 
 
 class FileTooLargeError(Exception):

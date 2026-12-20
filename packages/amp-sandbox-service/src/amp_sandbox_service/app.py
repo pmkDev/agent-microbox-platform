@@ -16,16 +16,15 @@ stay exactly agent-microbox's; the metadata is AMP's own.
 """
 
 import json
-import secrets
 import threading
 from collections.abc import AsyncGenerator, Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import cast
 
+from amp_common.ids import new_run_id
 from amp_sandbox.backend import (
     AgentDefinition,
     BackendError,
@@ -62,11 +61,6 @@ class RequestRefusedError(Exception):
     def __init__(self, status_code: int, message: str) -> None:
         super().__init__(message)
         self.status_code = status_code
-
-
-def new_run_id() -> str:
-    """A run id in agent-microbox's format: UTC start time and 64 random bits."""
-    return f"{datetime.now(UTC):%Y%m%dT%H%M%SZ}-{secrets.token_hex(8)}"
 
 
 @dataclass(frozen=True)

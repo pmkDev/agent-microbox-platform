@@ -1,9 +1,11 @@
 """``amp-rag-agent``: configuration from arguments and the environment."""
 
+import gzip
 import traceback
 from pathlib import Path
 
 import pytest
+from amp_corpus import dumps, load_postings
 from amp_rag_agent.pgvector import PgVectorStore
 from amp_rag_agent.retrieval import InMemoryVectorStore
 from amp_rag_agent.server import PGVECTOR_DSN_VARIABLE, build, tracer_from, vector_store_from
@@ -88,3 +90,45 @@ def test_the_agent_records_its_metrics_in_the_registry_it_is_given(tmp_path: Pat
 
     labels = {"outcome": "ok"}
     assert registry.get_sample_value("amp_rag_model_call_seconds_count", labels) == 0.0
+
+
+def test_an_imported_corpus_goes_to_its_own_table(pgvector: str, tmp_path: Path) -> None:
+    token = tmp_path / "token"
+    token.write_text("dummy-rag-agent-token-0000\n")
+    corpus = tmp_path / "job-radar.jsonl.gz"
+    corpus.write_bytes(gzip.compress(dumps(load_postings()[:3]).encode()))
+
+    build(
+        [
+            "--pii-service",
+            "http://pii:8080",
+            "--token-file",
+            str(token),
+            "--corpus",
+            str(corpus),
+            "--vector-table",
+            "rag_posting_vectors_job_radar",
+        ],
+        {PGVECTOR_DSN_VARIABLE: pgvector},
+    )
+
+    store = PgVectorStore.connect(pgvector, 1024, table="rag_posting_vectors_job_radar")
+    try:
+        assert len(store) == 3
+    finally:
+        store.close()
+
+
+def test_a_vector_table_that_is_no_plain_identifier_is_refused(tmp_path: Path) -> None:
+    with pytest.raises(SystemExit):
+        build(
+            [
+                "--pii-service",
+                "http://pii:8080",
+                "--token-file",
+                str(tmp_path / "token"),
+                "--vector-table",
+                "postings; DROP TABLE x",
+            ],
+            {},
+        )

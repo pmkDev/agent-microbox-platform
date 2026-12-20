@@ -22,6 +22,16 @@ piiService:
       app.kubernetes.io/name: amp-pii-service
   port: 8080
 
+# An imported corpus (./setup --corpus job-radar=...): the ConfigMap ./setup creates with
+# the gzip-compressed postings, so none passes through Helm. Empty: the invented corpus in
+# the image. Its vectors go to their own table, so the two corpora never mix.
+corpus:
+  configMap: ""
+  key: postings.jsonl.gz
+  vectorTable: rag_posting_vectors_job_radar
+  # The import's SHA-256, as a pod annotation: a new import restarts the agent.
+  digest: ""
+
 # Postgres with pgvector (helmfile release amp-rag-postgres). The password comes from a
 # Secret that ./setup creates with a dummy; the DSN is put together in the pod, so it is
 # in no Secret and in no Helm value.

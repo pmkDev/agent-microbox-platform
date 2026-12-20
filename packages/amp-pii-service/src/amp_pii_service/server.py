@@ -9,9 +9,10 @@ import argparse
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qs, urlsplit
 
 import uvicorn
-from amp_common.limits import Limit, Limiter
+from amp_common.limits import Limit, Limiter, limit_argument
 from amp_common.logs import JsonLogger
 from prometheus_client import CollectorRegistry, start_http_server
 from redis.asyncio import Redis
@@ -25,15 +26,15 @@ from amp_pii_service.streaming import STREAM_MODES
 _SERVICE_ACCOUNT = Path("/var/run/secrets/kubernetes.io/serviceaccount")
 
 
-def _limit(text: str) -> Limit:
-    """``PER_SECOND:BURST``, for example ``2:30``."""
-    rate, _, burst = text.partition(":")
-    try:
-        return Limit(per_second=float(rate), burst=int(burst))
-    except ValueError as problem:
+def _redis_url(text: str) -> str:
+    """A Redis URL without a password: a password on the command line shows in ``ps``."""
+    url = urlsplit(text)
+    if url.password is not None or "password" in parse_qs(url.query):
         raise argparse.ArgumentTypeError(
-            f"{text!r}: expected PER_SECOND:BURST ({problem})"
-        ) from None
+            "the URL must not carry a password (it would show in the process list); "
+            "put the password in a file and pass --redis-password-file"
+        )
+    return text
 
 
 def parser() -> argparse.ArgumentParser:
@@ -49,7 +50,12 @@ def parser() -> argparse.ArgumentParser:
         help="where `amp-pii-models install` put the spaCy models",
     )
     p.add_argument("--store", choices=["redis", "memory"], default="redis")
-    p.add_argument("--redis-url", default="redis://localhost:6379/0", help="without a password")
+    p.add_argument(
+        "--redis-url",
+        type=_redis_url,
+        default="redis://localhost:6379/0",
+        help="without a password (refused otherwise; see --redis-password-file)",
+    )
     p.add_argument("--redis-password-file", type=Path)
     p.add_argument("--ttl-seconds", type=int, default=24 * 3600, help="idle time of a session")
     p.add_argument("--audience", default="amp-pii-service")
@@ -74,9 +80,15 @@ def parser() -> argparse.ArgumentParser:
         default="true-streaming",
         help="re-identify streamed answers while they stream, or buffer and replay them",
     )
-    p.add_argument("--limit-key", type=_limit, default=Limit(per_second=10, burst=100))
-    p.add_argument("--limit-session", type=_limit, default=Limit(per_second=2, burst=30))
-    p.add_argument("--limit-visitor", type=_limit, default=Limit(per_second=0.2, burst=10))
+    p.add_argument(
+        "--allow-unscanned-media",
+        action="store_true",
+        help="pass image blocks and documents without a text source to the upstream "
+        "unscanned, instead of refusing them (off by default; logged as a warning)",
+    )
+    p.add_argument("--limit-key", type=limit_argument, default=Limit(per_second=10, burst=100))
+    p.add_argument("--limit-session", type=limit_argument, default=Limit(per_second=2, burst=30))
+    p.add_argument("--limit-visitor", type=limit_argument, default=Limit(per_second=0.2, burst=10))
     return p
 
 
@@ -107,6 +119,14 @@ def build(argv: Sequence[str] | None = None) -> tuple[Any, argparse.Namespace, C
         token_file=args.token_file,
         ca_file=args.ca_file if args.ca_file.exists() else None,
     )
+    logger = JsonLogger(service="pii")
+    if args.allow_unscanned_media:
+        logger.event(
+            "unscanned_media_allowed",
+            level="warning",
+            message="image blocks and documents without a text source reach the upstream "
+            "unscanned: personal data in them is not pseudonymized",
+        )
     registry = CollectorRegistry()
     app = create_app(
         upstream_url=args.upstream,
@@ -117,8 +137,9 @@ def build(argv: Sequence[str] | None = None) -> tuple[Any, argparse.Namespace, C
             {"key": args.limit_key, "session": args.limit_session, "visitor": args.limit_visitor}
         ),
         registry=registry,
-        logger=JsonLogger(service="pii"),
+        logger=logger,
         stream_mode=args.stream_mode,
+        allow_unscanned_media=args.allow_unscanned_media,
     )
     return app, args, registry
 

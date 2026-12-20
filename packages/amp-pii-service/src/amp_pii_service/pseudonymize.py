@@ -22,14 +22,14 @@ from amp_pii_service.messages import rewrite_request, rewrite_response
 from amp_pii_service.pseudonyms import PATTERN
 
 
-def _collect(body: dict[str, Any]) -> list[str]:
+def _collect(body: dict[str, Any], allow_unscanned_media: bool) -> list[str]:
     texts: list[str] = []
 
     def keep(text: str) -> str:
         texts.append(text)
         return text
 
-    rewrite_request(body, keep)
+    rewrite_request(body, keep, allow_unscanned_media=allow_unscanned_media)
     return texts
 
 
@@ -75,14 +75,19 @@ def _replace(
 
 
 async def pseudonymize_request(
-    body: dict[str, Any], session: str, detector: Detector, store: MappingStore
+    body: dict[str, Any],
+    session: str,
+    detector: Detector,
+    store: MappingStore,
+    *,
+    allow_unscanned_media: bool = False,
 ) -> tuple[dict[str, Any], list[Finding]]:
     """The request with PII replaced by the session's pseudonyms, and what was detected.
 
     Raises :class:`amp_pii_service.messages.UnsupportedContentError` for content that cannot
-    be scanned.
+    be scanned, unscanned media included unless ``allow_unscanned_media``.
     """
-    texts = sorted(set(_collect(body)))
+    texts = sorted(set(_collect(body, allow_unscanned_media)))
 
     def detect_all() -> dict[str, list[Finding]]:
         return {text: detector.detect(text) for text in texts}
@@ -95,7 +100,10 @@ async def pseudonymize_request(
     known = _known_values_pattern(forward)
     replaced = {text: _replace(text, detected[text], forward, known) for text in texts}
     findings = [finding for found in detected.values() for finding in found]
-    return rewrite_request(body, lambda text: replaced[text]), findings
+    rewritten = rewrite_request(
+        body, lambda text: replaced[text], allow_unscanned_media=allow_unscanned_media
+    )
+    return rewritten, findings
 
 
 async def reidentify_response(

@@ -50,8 +50,9 @@ spec:
         - {port: {{ .port }}, protocol: TCP}
     {{- end }}
 ---
-# Prometheus discovers its targets through the API server, scrapes the metrics ports of
-# AMP's services, and sends alerts to Alertmanager. Grafana queries it.
+# Prometheus discovers its targets through the API server, scrapes the metrics port of each
+# of AMP's metrics targets (pods labelled with it, amp.pmkdev.github.io/metrics-port), and
+# sends alerts to Alertmanager. Grafana queries it.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -66,12 +67,15 @@ spec:
       ports:
         - {port: {{ .Values.prometheus.port }}, protocol: TCP}
   egress:
+    {{- range .Values.platform.metricsPorts }}
     - to:
         - {{- toYaml $platform | nindent 10 }}
+          podSelector:
+            matchLabels:
+              {{ $.Values.platform.metricsTargetLabel }}: {{ . | quote }}
       ports:
-        {{- range .Values.platform.metricsPorts }}
         - {port: {{ . }}, protocol: TCP}
-        {{- end }}
+    {{- end }}
     - to: {{- include "amp-monitoring-base.peer" .Values.alertmanager.podSelector | nindent 8 }}
       ports:
         - {port: {{ .Values.alertmanager.port }}, protocol: TCP}
@@ -83,7 +87,9 @@ spec:
     {{- end }}
 ---
 # Alertmanager takes alerts from Prometheus and from `amp alert test`, and posts to the
-# Slack webhook (HTTPS outside the cluster) or to a local receiver that opts in.
+# Slack webhook or to a local receiver that opts in. A NetworkPolicy cannot name a host:
+# the public rule below allows HTTPS (TCP 443) to any address outside the cluster and the
+# private ranges, so any public HTTPS host, not only hooks.slack.com (docs/limits.md).
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -108,6 +114,10 @@ spec:
       ports:
         - {port: {{ .Values.alertmanager.internetPort }}, protocol: TCP}
     - to: {{- include "amp-monitoring-base.peer" .Values.alertmanager.localReceivers.podSelector | nindent 8 }}
+      ports:
+        {{- range .Values.alertmanager.localReceivers.ports }}
+        - {port: {{ . }}, protocol: TCP}
+        {{- end }}
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -120,6 +130,10 @@ spec:
   policyTypes: [Ingress, Egress]
   ingress:
     - from: {{- include "amp-monitoring-base.peer" .Values.alertmanager.podSelector | nindent 8 }}
+      ports:
+        {{- range .Values.alertmanager.localReceivers.ports }}
+        - {port: {{ . }}, protocol: TCP}
+        {{- end }}
   egress: []
 ---
 # Grafana reads Prometheus and Alertmanager; its dashboards and data sources are files

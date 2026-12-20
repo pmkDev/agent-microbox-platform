@@ -47,7 +47,7 @@ def test_a_value_that_is_not_json_is_logged_by_its_type_name_only() -> None:
 
 async def _app(scope: Any, receive: Any, send: Any) -> None:
     await receive()
-    scope.setdefault("state", {})["log_fields"] = {"session": "run-1", "entities": {"PERSON": 1}}
+    scope.setdefault("state", {})["log_fields"] = {"run_id": "run-1", "entities": {"PERSON": 1}}
     await send({"type": "http.response.start", "status": 201, "headers": []})
     await send({"type": "http.response.body", "body": PLANTED.encode()})
 
@@ -90,7 +90,7 @@ def test_a_request_is_logged_without_headers_query_or_body() -> None:
     assert line["path"] == "/v1/messages"
     assert line["status"] == 201
     assert isinstance(line["latency_ms"], float)
-    assert line["session"] == "run-1"
+    assert line["run_id"] == "run-1"
     assert line["entities"] == {"PERSON": 1}
 
 

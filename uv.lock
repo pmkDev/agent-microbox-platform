@@ -8,6 +8,7 @@ resolution-markers = [
 
 [manifest]
 members = [
+    "amp-charts",
     "amp-cli",
     "amp-common",
     "amp-conformance",
@@ -29,6 +30,17 @@ dev = [
     { name = "pytest", specifier = "==9.2.0" },
     { name = "ruff", specifier = "==0.17.7" },
 ]
+
+[[package]]
+name = "amp-charts"
+version = "0.1.0"
+source = { editable = "packages/amp-charts" }
+dependencies = [
+    { name = "pyyaml" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "pyyaml", specifier = ">=6,<7" }]
 
 [[package]]
 name = "amp-cli"
@@ -60,6 +72,7 @@ name = "amp-conformance"
 version = "0.1.0"
 source = { editable = "packages/amp-conformance" }
 dependencies = [
+    { name = "amp-common" },
     { name = "amp-mock-model" },
     { name = "httpx" },
     { name = "pytest" },
@@ -68,6 +81,7 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
+    { name = "amp-common", editable = "packages/amp-common" },
     { name = "amp-mock-model", editable = "packages/amp-mock-model" },
     { name = "httpx", specifier = ">=0.29,<1" },
     { name = "pytest", specifier = ">=9.2,<10" },
@@ -111,11 +125,15 @@ name = "amp-exporter"
 version = "0.1.0"
 source = { editable = "packages/amp-exporter" }
 dependencies = [
+    { name = "amp-common" },
     { name = "prometheus-client" },
 ]
 
 [package.metadata]
-requires-dist = [{ name = "prometheus-client", specifier = "==0.27.0" }]
+requires-dist = [
+    { name = "amp-common", editable = "packages/amp-common" },
+    { name = "prometheus-client", specifier = "==0.27.0" },
+]
 
 [[package]]
 name = "amp-mock-model"
@@ -222,6 +240,12 @@ dev = [
 name = "amp-sandbox"
 version = "0.1.0"
 source = { editable = "packages/amp-sandbox" }
+dependencies = [
+    { name = "amp-common" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "amp-common", editable = "packages/amp-common" }]
 
 [[package]]
 name = "amp-sandbox-service"
