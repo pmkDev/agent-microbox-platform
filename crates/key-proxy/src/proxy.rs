@@ -120,8 +120,8 @@ impl Hop for Proxy {
     }
 }
 
-/// The token counts go into the request's log line, `null` when the response did not
-/// report them.
+/// The token counts and the model go into the request's log line, `null` when the
+/// response did not report them.
 impl Observe for Usage {
     fn feed(&mut self, data: &[u8]) {
         Usage::feed(self, data);
@@ -132,6 +132,15 @@ impl Observe for Usage {
         vec![
             ("input_tokens", counts.input_tokens.into()),
             ("output_tokens", counts.output_tokens.into()),
+            (
+                "cache_creation_input_tokens",
+                counts.cache_creation_input_tokens.into(),
+            ),
+            (
+                "cache_read_input_tokens",
+                counts.cache_read_input_tokens.into(),
+            ),
+            ("model", counts.model.into()),
         ]
     }
 }
