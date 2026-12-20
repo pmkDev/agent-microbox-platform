@@ -1,6 +1,6 @@
 # ADR-0008: The invented corpus as the public default
 
-- Status: accepted (owner decision, Philipp)
+- Status: accepted (owner decision)
 - Date: 2026-12-19
 - Spec: [Corpus](../spec/amp.md#corpus), [Evals and the CI gate](../spec/amp.md#evals-and-the-ci-gate)
 

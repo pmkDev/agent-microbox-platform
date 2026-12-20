@@ -1,6 +1,6 @@
 # ADR-0007: Drift split by data location, with a run-count baseline
 
-- Status: accepted (owner decision, Philipp)
+- Status: accepted (owner decision)
 - Date: 2026-12-19
 - Amended: 2026-12-20, baselines computed by the exporter (below)
 - Spec: [Drift and alerts](../spec/amp.md#drift-and-alerts)

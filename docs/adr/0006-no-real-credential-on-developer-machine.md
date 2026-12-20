@@ -1,6 +1,6 @@
 # ADR-0006: No real credential on the developer machine
 
-- Status: accepted (owner decision, Philipp)
+- Status: accepted (owner decision)
 - Date: 2026-12-19
 - Spec: [Evals and the CI gate](../spec/amp.md#evals-and-the-ci-gate), [Components](../spec/amp.md#components), [Live demo](../spec/amp.md#live-demo-lite-mode-on-cloudflare), [Evidence](../spec/amp.md#evidence)
 
