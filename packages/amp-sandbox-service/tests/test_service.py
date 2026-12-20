@@ -8,10 +8,14 @@ from pathlib import Path
 from typing import cast
 
 import pytest
+from amp_exporter.metrics import RunHistoryCollector
+from amp_exporter.store import SandboxServiceRunStore
 from amp_sandbox.fake import FakeBackend
 from amp_sandbox_service.agents import ConfigError
 from amp_sandbox_service.app import create_app
-from amp_sandbox_service.storage import InMemoryObjectStore
+from amp_sandbox_service.storage import FilesystemObjectStore, InMemoryObjectStore
+from prometheus_client import CollectorRegistry, generate_latest
+from prometheus_client.parser import text_string_to_metric_families
 from starlette.testclient import TestClient
 
 AGENTS_TOML = """
@@ -103,12 +107,12 @@ def test_a_run_is_executed_and_its_outputs_are_stored(
     assert response.status_code == 202
     run_id = response.json()["run_id"]
     run = wait_for(client, run_id)
-    assert run["status"] == "success"
+    assert run["status"] == "succeeded"
     assert run["exit_code"] == 0
     assert b"+changed" in stored(store, run, "patch")
     events = [json.loads(line) for line in stored(store, run, "events").splitlines()]
     assert events[-1]["type"] == "run_finished"
-    assert json.loads(stored(store, run, "summary"))["status"] == "success"
+    assert json.loads(stored(store, run, "summary"))["status"] == "succeeded"
 
 
 def test_a_runs_scenario_is_stored_as_run_metadata_beside_its_outputs(
@@ -276,7 +280,7 @@ def test_runs_are_listed(client: TestClient, workspace: tuple[str, str]) -> None
     runs = client.get("/runs").json()
 
     assert {(run["run_id"], run["status"]) for run in runs} == {
-        (first, "success"),
+        (first, "succeeded"),
         (second, "agent_failed"),
     }
 
@@ -310,3 +314,33 @@ def test_kill_destroys_every_sandbox_and_ends_running_runs(
     run = wait_for(client, run_id, timeout=10)
     assert run["status"] == "killed"
     assert backend.live() == frozenset()
+
+
+def exported_runs_by_status(store_dir: Path) -> dict[str, float]:
+    """``amp_microbox_runs_total`` as the exporter reads ``store_dir`` in the cluster."""
+    collector = RunHistoryCollector(SandboxServiceRunStore(store_dir))
+    collector.refresh()
+    registry = CollectorRegistry()
+    registry.register(collector)
+    return {
+        sample.labels["status"]: sample.value
+        for family in text_string_to_metric_families(generate_latest(registry).decode())
+        for sample in family.samples
+        if sample.name == "amp_microbox_runs_total" and sample.value
+    }
+
+
+def test_the_exporter_counts_stored_runs_under_agent_microbox_statuses(
+    tmp_path: Path, agents_file: Path, backend: FakeBackend, workspace: tuple[str, str]
+) -> None:
+    # The exporter knows agent-microbox's v1 run statuses by name; a status it does not
+    # know would land under "(other)".
+    store_dir = tmp_path / "store"
+    app = create_app(
+        agents_file=agents_file, backend=backend, store=FilesystemObjectStore(store_dir)
+    )
+    with TestClient(app) as client:
+        for task in ("true", "exit 3"):
+            wait_for(client, client.post("/runs", json=run_body(workspace, task)).json()["run_id"])
+
+    assert exported_runs_by_status(store_dir) == {"succeeded": 1, "agent_failed": 1}

@@ -136,9 +136,9 @@ class BackendContract:
         assert all(event["run_id"] == "contract-run" for event in events)
         assert events[0]["type"] == "run_started"
         assert events[-1]["type"] == "run_finished"
-        assert events[-1]["status"] == "success"
+        assert events[-1]["status"] == "succeeded"
         assert events[-1]["exit_code"] == 0
-        assert outputs.summary.status is RunStatus.SUCCESS
+        assert outputs.summary.status is RunStatus.SUCCEEDED
 
     def test_the_output_is_a_patch_against_the_base_commit(
         self, backend: SandboxBackend, workspace: Workspace, tmp_path: Path
@@ -191,7 +191,7 @@ class BackendContract:
     @pytest.mark.parametrize(
         ("task", "status"),
         [
-            pytest.param("true", RunStatus.SUCCESS, id="success"),
+            pytest.param("true", RunStatus.SUCCEEDED, id="succeeded"),
             pytest.param(
                 "echo partial > partial.txt; exit 3", RunStatus.AGENT_FAILED, id="failure"
             ),

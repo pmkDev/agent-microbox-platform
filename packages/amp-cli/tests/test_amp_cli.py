@@ -81,7 +81,7 @@ def test_amp_run_waits_for_the_run_and_exits_with_its_exit_code(
 
     assert code == 0
     run = json.loads(out)
-    assert run["status"] == "success"
+    assert run["status"] == "succeeded"
     assert run["outputs"]["patch"].endswith("/patch.diff")
 
 
@@ -113,7 +113,7 @@ def test_amp_runs_lists_runs_with_their_status(amp: Amp, workspace: list[str]) -
 
     assert code == 0
     run_id = json.loads(first)["run_id"]
-    assert any(line.split()[:2] == [run_id, "success"] for line in out.splitlines())
+    assert any(line.split()[:2] == [run_id, "succeeded"] for line in out.splitlines())
 
 
 def test_amp_kill_ends_a_running_run(amp: Amp, backend: FakeBackend, workspace: list[str]) -> None:

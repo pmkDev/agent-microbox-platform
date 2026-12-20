@@ -58,7 +58,7 @@ wait_done() {
       [ "$status" != running ] && break
       sleep 1
     done
-    if [ "$status" != success ]; then
+    if [ "$status" != succeeded ]; then
       echo "::error::run $id ended as $status"
       diagnose
       exit 1

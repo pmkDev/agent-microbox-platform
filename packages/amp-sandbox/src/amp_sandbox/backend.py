@@ -30,9 +30,10 @@ _COMMIT = re.compile(r"[0-9a-f]{40}([0-9a-f]{24})?")
 
 
 class RunStatus(IntEnum):
-    """A run's outcome, with agent-microbox's exit codes (its configuration.md)."""
+    """A run's outcome: agent-microbox's v1 run status names and exit codes (its
+    configuration.md). The member's lower-case name is the status agent-microbox writes."""
 
-    SUCCESS = 0
+    SUCCEEDED = 0
     INTERNAL_ERROR = 1
     POLICY_REJECTED = 4
     LIMIT_REACHED = 5
