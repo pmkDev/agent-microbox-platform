@@ -330,7 +330,8 @@ BLOCKS: tuple[Block, ...] = (
             "After a few runs of the workflow evals (a drill included: dispatch with drill: true), "
             "a screenshot of the dataset runs of amp-rag-real in Langfuse Cloud, or of the "
             "[drill] Quality drift issue, saved as docs/evidence/quality-drift/eval-history.png. "
-            "It needs the maintainer's Langfuse and federation setup; nothing renders it without them.",
+            "It needs the maintainer's Langfuse and federation setup; nothing renders it "
+            "without them.",
         ),
     ),
     Block(
@@ -668,7 +669,8 @@ def _live_demo_seeded(context: Context) -> None:
 def _live_demo_deployed(context: Context) -> None:
     if context.live_demo_url is None:
         context.say(
-            "  left out: the deployed demo's page (--live-demo-url https://<demo>, the maintainer's)"
+            "  left out: the deployed demo's page "
+            "(--live-demo-url https://<demo>, the maintainer's)"
         )
         return
     if not context.live_demo_url.startswith("https://"):
@@ -908,7 +910,8 @@ def _render(args: argparse.Namespace, context: Context, err: TextIO) -> int:
         context.say(f"block {block.number} ({block.slug})")
         if not block.renderers:
             print(
-                f"amp evidence: block {block.slug} has nothing to render; the maintainer records it:",
+                f"amp evidence: block {block.slug} has nothing to render; "
+                "the maintainer records it:",
                 file=err,
             )
             for step in block.owner:
