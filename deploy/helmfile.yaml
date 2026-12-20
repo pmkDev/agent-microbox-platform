@@ -141,7 +141,7 @@ releases:
     chart: ./charts/amp-monitoring-base
     condition: monitoring.enabled
     values:
-      - values/images.yaml.gotmpl
+      - values/monitoring-base.yaml.gotmpl
 
   # The Prometheus operator (and its CRDs), Prometheus, Alertmanager with the Slack
   # receiver, Grafana.
