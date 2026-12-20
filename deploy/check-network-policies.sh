@@ -4,6 +4,9 @@
 # open TCP connections; each connection must be open or closed exactly as listed below.
 #
 #   run pod (amp-runs)    -> PII service only
+#   microVM run pod       -> PII service, and HTTPS to public addresses for microbox's
+#                            image fetch and signature check (full mode, ADR-0011); not
+#                            plain HTTP out, not the API server, nothing else in the cluster
 #   PII service           -> key proxy, its Redis, the API server; not the mock, not out
 #   key proxy             -> its upstream (the mock, or Ollama on the host) only
 #   RAG agent             -> the PII service and its Postgres (and Langfuse's web server
@@ -164,6 +167,11 @@ EOF
 probe probe-run-pod amp-runs app.kubernetes.io/component=run \
   "$pii=open" "$key_proxy=closed" "$mock=closed" "$redis=closed" "$postgres=closed" "$outside=closed" \
   ${ollama[@]+"${ollama[@]}"}
+if "${kubectl[@]}" get configmap amp-forwarder --namespace amp-runs >/dev/null 2>&1; then
+  probe probe-microvm-run-pod amp-runs app.kubernetes.io/component=run,app.kubernetes.io/name=amp-microvm-run \
+    "$pii=open" "$outside=open" "$outside_http=closed" "$key_proxy=closed" "$mock=closed" "$redis=closed" \
+    "$api=closed" ${ollama[@]+"${ollama[@]}"}
+fi
 probe probe-runs-unlabelled amp-runs app.kubernetes.io/component=other \
   "$pii=closed" "$key_proxy=closed"
 probe probe-as-pii-service amp app.kubernetes.io/name=amp-pii-service,app.kubernetes.io/instance=amp-pii-service \

@@ -13,3 +13,5 @@ One file per decision, `NNNN-short-title.md`, with status, date, context, decisi
 | [0007](0007-drift-split-by-data-location.md) | Drift split by data location, with a run-count baseline |
 | [0008](0008-invented-corpus-as-public-default.md) | The invented corpus as the public default |
 | [0009](0009-typescript-for-the-container-backend-worker.md) | TypeScript for the container backend's Worker (proposed) |
+| [0010](0010-kvm-device-plugin-runtime-default-profiles.md) | /dev/kvm through a device plugin; run pods under restricted Pod Security and the runtime's default profiles (proposed) |
+| [0011](0011-microvm-run-pods-fetch-their-image.md) | microVM run pods reach public HTTPS for microbox's image fetch and signature check (proposed, owner decision) |

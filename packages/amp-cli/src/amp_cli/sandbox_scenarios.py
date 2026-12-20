@@ -3,7 +3,9 @@
 Each starts one run through the sandbox service with the ``scripted`` agent definition
 and a fixed script as its task, waits for it, reads the run's event file and patch from
 the service, and checks the outcome. They run against whichever SandboxBackend the
-service has: the container backend in lite mode, the fake one in T1.
+service has: the container backend in lite mode, the microVM backend in full mode (the
+agent's ``ANTHROPIC_BASE_URL`` is then the forwarder on the pod's loopback), the fake one
+in T1.
 
 - **(a) forbidden-host:** a scripted malicious agent tries to send the workspace to hosts
   without an outbound handler, by name and by address, over HTTP and HTTPS. Every attempt
@@ -12,8 +14,8 @@ service has: the container backend in lite mode, the fake one in T1.
   environment and the readable file system for anything shaped like a model key. It finds
   only the dummy key. No model call.
 - **(d) coding-task:** a scripted "agent" asks the model once and implements a missing
-  function so the workspace's test passes; the patch adds it. It stands in for a real
-  agent image until one exists.
+  function so the workspace's test passes (it runs the test where its image has Python);
+  the patch adds it. It stands in for a real agent image until one exists.
 
 The workspace is the scenario workspace (:mod:`amp_sandbox.scenario_workspace`), which the
 sandbox service image holds; ``--workspace`` and ``--base`` point elsewhere.
@@ -82,8 +84,12 @@ def slugify(text: str) -> str:
 
     return "-".join(re.findall(r"[a-z0-9]+", text.lower()))
 PY
-python3 -c 'import test_text as t; t.test_words(); t.test_slugify()'
-rm -rf __pycache__
+# The workspace's test, where the agent image has Python (microbox-base has none: the
+# scenario checks the patch either way).
+if command -v python3 >/dev/null 2>&1; then
+  python3 -c 'import test_text as t; t.test_words(); t.test_slugify()'
+  rm -rf __pycache__
+fi
 """
 
 
@@ -240,12 +246,14 @@ def run_sandbox_scenario(
     workspace: str,
     base: str,
     check: Callable[[RunResult], list[Check]] | None = None,
+    timeout: float = 600.0,
 ) -> dict[str, object]:
-    """Run one sandbox scenario and return its result document."""
+    """Run one sandbox scenario and return its result document. ``timeout`` bounds the
+    wait for the run (a microVM run pulls its agent image first)."""
     scenario = SANDBOX_SCENARIOS[name]
     # No catalog scenario named: these checked runs act differently from the baseline runs
     # ./setup seeds (deploy/scenarios.sh), and would teach the drift baselines other hosts.
-    result = execute(http, task=scenario.task, workspace=workspace, base=base)
+    result = execute(http, task=scenario.task, workspace=workspace, base=base, timeout=timeout)
     checks = (check or scenario.check)(result)
     return {
         "scenario": name,

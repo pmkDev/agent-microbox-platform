@@ -6,7 +6,9 @@
 #      (dummy-<letters, digits, dashes>). The key proxy's credential is one of them. One
 #      exception, by name and shape: amp/amp-langfuse-keys holds the local Langfuse
 #      project's keys, which ./setup generates (pk-lf-<uuid>, sk-lf-<uuid>); they open
-#      nothing outside the cluster.
+#      nothing outside the cluster. Full mode's amp-runs/amp-forwarder-tls is a
+#      kubernetes.io/tls Secret, the forwarder's server certificate and key, not a
+#      credential: it is not checked here.
 #   2. No Secret, ConfigMap, Helm release record or pod spec anywhere in the cluster holds
 #      something shaped like an Anthropic API key (sk-ant-...).
 #

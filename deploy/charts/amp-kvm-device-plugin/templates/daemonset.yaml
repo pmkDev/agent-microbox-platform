@@ -1,0 +1,54 @@
+# /dev/kvm for the microVM run pods (amp-runs) without privilege: the device plugin
+# registers squat.ai/kvm with the kubelet, and a run pod's microbox container requests
+# one. The plugin is the one privileged AMP workload, and it runs no AMP code (ADR-0010).
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: {{ .Release.Name }}
+  labels:
+    app.kubernetes.io/name: amp-kvm-device-plugin
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/part-of: amp
+    app.kubernetes.io/managed-by: {{ .Release.Service }}
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: amp-kvm-device-plugin
+      app.kubernetes.io/instance: {{ .Release.Name }}
+  updateStrategy:
+    type: RollingUpdate
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: amp-kvm-device-plugin
+        app.kubernetes.io/instance: {{ .Release.Name }}
+        app.kubernetes.io/part-of: amp
+    spec:
+      priorityClassName: system-node-critical
+      automountServiceAccountToken: false
+      tolerations:
+        - {operator: Exists, effect: NoExecute}
+        - {operator: Exists, effect: NoSchedule}
+      containers:
+        - name: generic-device-plugin
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}@{{ .Values.image.digest }}"
+          imagePullPolicy: IfNotPresent
+          args:
+            - --device
+            - |
+              name: kvm
+              groups:
+                - count: {{ int .Values.kvmCount }}
+                  paths:
+                    - path: /dev/kvm
+          securityContext:
+            privileged: true
+          resources: {{- toYaml .Values.resources | nindent 12 }}
+          volumeMounts:
+            - {name: device-plugin, mountPath: /var/lib/kubelet/device-plugins}
+            - {name: dev, mountPath: /dev}
+      volumes:
+        - name: device-plugin
+          hostPath: {path: /var/lib/kubelet/device-plugins}
+        - name: dev
+          hostPath: {path: /dev}

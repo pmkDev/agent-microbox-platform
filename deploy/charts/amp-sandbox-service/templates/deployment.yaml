@@ -12,8 +12,17 @@ spec:
       labels: {{- include "amp-sandbox-service.labels" . | nindent 8 }}
       annotations:
         checksum/agents: {{ .Files.Get "agents.toml" | sha256sum }}
+        {{- if eq .Values.backend "microvm" }}
+        checksum/microvm: {{ include (print $.Template.BasePath "/microvm-configmap.yaml") . | sha256sum }}
+        {{- end }}
     spec:
+      {{- if eq .Values.backend "microvm" }}
+      # Its own token, for the API server: the microVM backend's Jobs (templates/rbac.yaml).
+      serviceAccountName: {{ .Release.Name }}
+      automountServiceAccountToken: true
+      {{- else }}
       automountServiceAccountToken: false
+      {{- end }}
       securityContext: {{- include "amp-sandbox-service.podSecurityContext" . | nindent 8 }}
       containers:
         - name: sandbox-service
@@ -30,6 +39,9 @@ spec:
             - --worker-url=http://{{ required "worker.address is set by ./setup --mode lite" .Values.worker.address }}:{{ .Values.worker.port }}
             - --worker-token-file=/var/run/secrets/amp/worker/token
             {{- end }}
+            {{- if eq .Values.backend "microvm" }}
+            - --microvm-config=/etc/amp-microvm/microvm.toml
+            {{- end }}
           ports:
             - {name: http, containerPort: {{ .Values.port }}}
           readinessProbe:
@@ -45,6 +57,9 @@ spec:
             {{- if eq .Values.backend "container" }}
             - {name: worker-token, mountPath: /var/run/secrets/amp/worker, readOnly: true}
             {{- end }}
+            {{- if eq .Values.backend "microvm" }}
+            - {name: microvm, mountPath: /etc/amp-microvm, readOnly: true}
+            {{- end }}
       volumes:
         - name: agents
           configMap:
@@ -59,4 +74,9 @@ spec:
           secret:
             secretName: {{ .Values.worker.tokenSecret }}
             defaultMode: 0400
+        {{- end }}
+        {{- if eq .Values.backend "microvm" }}
+        - name: microvm
+          configMap:
+            name: {{ .Release.Name }}-microvm
         {{- end }}

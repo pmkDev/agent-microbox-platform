@@ -1,0 +1,96 @@
+# The microVM backend's run image (full mode): the runner (amp_sandbox.microvm_runner), the
+# pinned, signed microbox CLI, the microsandbox runtime msb with its libkrunfw, cosign
+# (microbox checks every agent image's signature with it, INV-02) and git. Build from the
+# repository root:
+#
+#   docker build -f packages/amp-sandbox/Dockerfile.microvm-runner -t amp-microvm-runner .
+#
+# Each run's Job pod runs it twice: `amp-microvm-runner gate` (init container) and
+# `amp-microvm-runner run` (the microbox container, with /dev/kvm from the KVM device
+# plugin). It runs as UID 10001, never as the guest agent UID (the spec, ADR-0004), on a
+# read-only root filesystem: everything it writes goes to the /work emptyDir.
+
+FROM docker.io/astral/uv:0.13.15@sha256:9e1afff0fa28872489c48436636abdb8b81f1a7cb4ad2052e73cb28b834f0027 AS uv
+
+# Python base, all stages: the same pin as AMP's other Python images (see
+# packages/amp-sandbox-service/Dockerfile for why it is younger than 3 days).
+FROM docker.io/library/python:3.13.18-slim-trixie@sha256:608ead88b4be5e5f73e861b3fc7cc07076c9565a907051140a252e4d7be36534 AS build
+COPY --from=uv /uv /usr/local/bin/uv
+ENV UV_COMPILE_BYTECODE=1 \
+    UV_LINK_MODE=copy \
+    UV_PYTHON_DOWNLOADS=never \
+    UV_PROJECT_ENVIRONMENT=/opt/amp/venv
+WORKDIR /src
+COPY pyproject.toml uv.lock .python-version ./
+COPY packages ./packages
+RUN uv sync --locked --no-dev --no-editable --package amp-sandbox
+
+# The runtime pieces microbox needs on its host, each checked against its pinned SHA-256
+# (a bump updates version and SHA-256 together), and the microbox CLI image's signature.
+FROM docker.io/library/python:3.13.18-slim-trixie@sha256:608ead88b4be5e5f73e861b3fc7cc07076c9565a907051140a252e4d7be36534 AS downloads
+# The release bundle install.microsandbox.dev installs (msb and libkrunfw), pinned like
+# the installer would with `--version`, but checked against this SHA-256 instead of the
+# release's own checksums file. INV-03: microbox refuses any other runtime version.
+# renovate: datasource=github-releases depName=superradcompany/microsandbox
+ARG MSB_VERSION=v0.8.4
+ARG MSB_SHA256=1061fdaff3012ce365ba9bbaf2efeb065d2f0eb9666e4e91253412f9b18533c0
+# The cosign agent-microbox's own workflows install (sigstore/cosign-installer v4.1.4).
+# renovate: datasource=github-releases depName=sigstore/cosign
+ARG COSIGN_VERSION=v3.1.5
+ARG COSIGN_SHA256=912502def4baf810eaf36b210a4f51e1da214f9f6d664e2a9a2154cfc67ee0d6
+RUN python3 -c 'import hashlib, os, sys, urllib.request; \
+    url, path, digest = sys.argv[1:4]; data = urllib.request.urlopen(url, timeout=600).read(); \
+    found = hashlib.sha256(data).hexdigest(); \
+    sys.exit(f"{url}: sha256 {found}, expected {digest}") if found != digest else open(path, "wb").write(data)' \
+      "https://github.com/superradcompany/microsandbox/releases/download/${MSB_VERSION}/microsandbox-linux-x86_64.tar.gz" \
+      /tmp/microsandbox.tar.gz "${MSB_SHA256}" \
+    && python3 -c 'import hashlib, sys, urllib.request; \
+    url, path, digest = sys.argv[1:4]; data = urllib.request.urlopen(url, timeout=600).read(); \
+    found = hashlib.sha256(data).hexdigest(); \
+    sys.exit(f"{url}: sha256 {found}, expected {digest}") if found != digest else open(path, "wb").write(data)' \
+      "https://github.com/sigstore/cosign/releases/download/${COSIGN_VERSION}/cosign-linux-amd64" \
+      /usr/local/bin/cosign "${COSIGN_SHA256}" \
+    && chmod 0755 /usr/local/bin/cosign \
+    && mkdir -p /opt/microsandbox/bin /opt/microsandbox/lib \
+    && tar --extract --gzip --file /tmp/microsandbox.tar.gz --directory /tmp \
+    && install -m 0755 /tmp/msb /opt/microsandbox/bin/msb \
+    && library=$(cd /tmp && ls libkrunfw.so.*.*.*) \
+    && install -m 0644 "/tmp/$library" "/opt/microsandbox/lib/$library" \
+    && abi=${library#libkrunfw.so.} && abi=${abi%%.*} \
+    && ln -s "$library" "/opt/microsandbox/lib/libkrunfw.so.$abi" \
+    && ln -s "libkrunfw.so.$abi" /opt/microsandbox/lib/libkrunfw.so \
+    && rm -f /tmp/microsandbox.tar.gz /tmp/msb /tmp/libkrunfw.so.*
+# The microbox CLI image of agent-microbox v0.1.0, by digest, is signed keyless by its
+# release workflow at that tag: checked here before its binary is copied below.
+RUN cosign verify \
+      --certificate-identity https://github.com/pmkDev/agent-microbox/.github/workflows/release.yml@refs/tags/v0.1.0 \
+      --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+      ghcr.io/pmkdev/microbox-cli@sha256:63fdf7aeb518ef3c126ced1e5dd71baea9422b5777138197506e9d4e846dec5a \
+      >/dev/null
+
+FROM docker.io/library/python:3.13.18-slim-trixie@sha256:608ead88b4be5e5f73e861b3fc7cc07076c9565a907051140a252e4d7be36534
+# git: the runner checks the workspace out and microbox makes its worktree with it.
+# Debian's package from the pinned base's release.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends git \
+    && rm -rf /var/lib/apt/lists/*
+# agent-microbox v0.1.0's microbox binary (linux x86_64, glibc >= 2.39, libgcc_s): the
+# release that holds the amp-forwarder profile. Verified in the downloads stage.
+COPY --from=ghcr.io/pmkdev/microbox-cli:v0.1.0@sha256:63fdf7aeb518ef3c126ced1e5dd71baea9422b5777138197506e9d4e846dec5a /usr/local/bin/microbox /usr/local/bin/microbox
+COPY --from=downloads /opt/microsandbox /opt/microsandbox
+COPY --from=downloads /usr/local/bin/cosign /usr/local/bin/cosign
+COPY --from=build /opt/amp/venv /opt/amp/venv
+ENV PATH=/opt/amp/venv/bin:$PATH \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    HOME=/work/home
+# Mount points for the read-only root filesystem: the run's input, the forwarder's CA (the
+# path microbox's amp-forwarder profile names), the work volume. Then the pins, checked.
+RUN mkdir -p /var/run/amp/input /var/run/amp/forwarder /work \
+    && microbox --help >/dev/null \
+    && /opt/microsandbox/bin/msb --version | grep -qx 'msb 0.8.4' \
+    && cosign version >/dev/null \
+    && amp-microvm-runner --help >/dev/null
+# Numeric, so Kubernetes can verify runAsNonRoot. Not the guest agent UID.
+USER 10001:10001
+ENTRYPOINT ["amp-microvm-runner"]

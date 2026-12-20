@@ -10,8 +10,9 @@
 #
 # Full and lite mode deploy the same stack and differ in the sandbox backend: lite mode
 # runs the container backend's Worker under `wrangler dev` on this machine (deploy/lite.sh);
-# full mode keeps the fake one until the microVM backend lands. Nothing here needs or
-# accepts a real API key.
+# full mode runs agent-microbox in one Kubernetes Job per run, with the forwarder and
+# /dev/kvm through the KVM device plugin (deploy/microvm.sh, docs/microvm-backend.md).
+# Nothing here needs or accepts a real API key.
 set -euo pipefail
 
 AMP_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -27,6 +28,8 @@ AMP_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 . "$AMP_ROOT/deploy/corpus.sh"
 # shellcheck source=deploy/lite.sh
 . "$AMP_ROOT/deploy/lite.sh"
+# shellcheck source=deploy/microvm.sh
+. "$AMP_ROOT/deploy/microvm.sh"
 
 usage() {
   cat <<'EOF'
@@ -104,6 +107,9 @@ if [ ! -c /dev/kvm ]; then
   else
     kvm_fix=("Enable Intel VT-x or AMD-V in the firmware and load the kvm_intel or kvm_amd module.")
   fi
+elif (exec 3<>/dev/kvm) 2>/dev/null; then
+  kvm_ok=1
+  amp_ok "/dev/kvm exists and opens read-write: full mode is possible"
 elif ! amp_is_root && ! grep -qx kvm <<<"$(id -nG "$(id -un)" | tr ' ' '\n')"; then
   kvm_problem="your user is not in the kvm group"
   kvm_fix=("sudo usermod -aG kvm \"\$USER\""
@@ -111,13 +117,10 @@ elif ! amp_is_root && ! grep -qx kvm <<<"$(id -nG "$(id -un)" | tr ' ' '\n')"; t
 elif ! amp_is_root && ! grep -qx kvm <<<"$(id -nG | tr ' ' '\n')"; then
   kvm_problem="your user is in the kvm group, but this login session is not yet"
   kvm_fix=("Log in again (on WSL2: 'wsl --shutdown' in PowerShell, then start WSL again).")
-elif ! (exec 3<>/dev/kvm) 2>/dev/null; then
+else
   kvm_problem="/dev/kvm cannot be opened read-write"
   kvm_fix=("ls -l /dev/kvm should show group kvm with rw for the group (crw-rw---- root kvm);"
     "if not: sudo chgrp kvm /dev/kvm && sudo chmod 660 /dev/kvm")
-else
-  kvm_ok=1
-  amp_ok "/dev/kvm exists and opens read-write: full mode is possible"
 fi
 if [ "$kvm_ok" = 0 ]; then
   amp_info "Full mode is not possible: $kvm_problem." "To fix it:"
@@ -214,7 +217,8 @@ if [ "$mode" = lite ]; then
   amp_info "Lite mode runs coding agents in containers (Cloudflare Sandbox SDK under wrangler dev)," \
     "which isolate less than microVMs: see docs/limits.md#lite-mode-limits."
 else
-  amp_info "Full mode's microVM backend is not there yet; the sandbox service uses the fake backend."
+  amp_info "Full mode runs coding agents in microVMs: agent-microbox in one Kubernetes Job per run," \
+    "with /dev/kvm through the KVM device plugin (docs/microvm-backend.md)."
 fi
 
 # --- 4b. Model upstream -----------------------------------------------------------------
@@ -299,6 +303,10 @@ images=(
   "rag-agent packages/amp-rag-agent/Dockerfile"
   "cli packages/amp-cli/Dockerfile"
 )
+# Full mode's run pods: the forwarder and the microVM runner (microbox, msb, cosign).
+if [ "$mode" = full ]; then
+  images+=("forwarder crates/forwarder/Dockerfile" "microvm-runner packages/amp-sandbox/Dockerfile.microvm-runner")
+fi
 source_digest() {
   local file
   git -C "$AMP_ROOT" ls-files -z --cached --others --exclude-standard -- Cargo.toml Cargo.lock crates pyproject.toml uv.lock \
@@ -355,6 +363,10 @@ placeholder amp-rag-postgres password dummy-postgres-0000 "the RAG agent's Postg
 if [ "$mode" = lite ]; then
   placeholder amp-sandbox-worker-token token "$AMP_LITE_WORKER_TOKEN" "the sandbox service's token for the Worker"
 fi
+if [ "$mode" = full ]; then
+  # Not a credential: the forwarder's server certificate for the box's host service.
+  amp_microvm_forwarder_tls
+fi
 amp_info "The key proxy is the only pod that mounts the model credential. Locally it never" \
   "holds a real key."
 
@@ -374,6 +386,13 @@ amp_corpus_configure "$corpus" "$image_tag"
 # bridge address the Worker listens on.
 sandbox_backend=fake
 worker_address=""
+microvm_enabled=false
+kvm_group=0
+if [ "$mode" = full ]; then
+  sandbox_backend=microvm
+  microvm_enabled=true
+  kvm_group=$(amp_microvm_kvm_group)
+fi
 if [ "$mode" = lite ]; then
   amp_step "Container backend: the Worker under wrangler dev (lite mode)"
   for _ in $(seq 60); do grep -q inet <<<"$(ip -4 -o addr show dev cni0 2>/dev/null)" && break; sleep 2; done
@@ -409,7 +428,8 @@ api_values="$AMP_STATE_DIR/helmfile-values.yaml"
 helmfile_args=(--file "$AMP_HELMFILE" --state-values-set "images.tag=$image_tag" --state-values-file "$api_values"
   --state-values-file "$AMP_UPSTREAM_VALUES" --state-values-file "$AMP_CORPUS_VALUES"
   --state-values-set "monitoring.enabled=$([ "$monitoring" = on ] && echo true || echo false)"
-  --state-values-set "sandbox.backend=$sandbox_backend,sandbox.workerAddress=$worker_address")
+  --state-values-set "sandbox.backend=$sandbox_backend,sandbox.workerAddress=$worker_address"
+  --state-values-set "microvm.enabled=$microvm_enabled,microvm.kvmGroup=$kvm_group")
 [ "$monitoring" = on ] && amp_monitoring_crds_marker
 # A release whose last upgrade failed has no diff, but is not deployed: sync it.
 not_deployed=$(helm list --all-namespaces --filter '^amp-' --failed --pending --short 2>/dev/null || true)
@@ -430,6 +450,10 @@ else
   amp_die "helmfile diff failed" "Look: $AMP_STATE_DIR/helmfile-diff.log"
 fi
 amp_corpus_cleanup "$corpus"
+if [ "$mode" = full ]; then
+  amp_microvm_wait_for_kvm
+  amp_look "KUBECONFIG=$AMP_KUBECONFIG k3s kubectl get jobs,pods --namespace amp-runs   (one Job per run)"
+fi
 amp_info "Now running in namespace amp: mock model, key proxy, PII service with Redis," \
   "RAG agent with Postgres and pgvector, sandbox service ($sandbox_backend backend), exporter."
 amp_look "KUBECONFIG=$AMP_KUBECONFIG k3s kubectl get pods --namespace amp" \
@@ -505,13 +529,18 @@ if [ "$monitoring" = on ]; then
   amp_look "KUBECONFIG=$AMP_KUBECONFIG $AMP_TOOLS_DIR/bin/helm test amp-monitoring --namespace amp-monitoring --logs"
 fi
 
-# --- 11b. Lite mode: the sandbox scenarios ----------------------------------------------
-# Scenarios (a), (b) and (d) through the sandbox service and the container backend, with
-# the scripted agents and the mock model: `amp run <scenario>` from the CLI image on this
-# machine, through a port-forward to the sandbox service.
-if [ "$mode" = lite ]; then
-  amp_step "Smoke test: scenarios (a) forbidden host, (b) key hunt, (d) coding task (lite mode)"
-  lite_fingerprint="$fingerprint $(amp_lite_fingerprint "$worker_address")"
+# --- 11b. The sandbox scenarios -----------------------------------------------------------
+# Scenarios (a), (b) and (d) through the sandbox service with the scripted agents and the
+# mock model: `amp run <scenario>` from the CLI image on this machine, through a
+# port-forward to the sandbox service. Lite mode: the container backend; full mode: the
+# microVM backend.
+if [ "$mode" = lite ] || [ "$mode" = full ]; then
+  amp_step "Smoke test: scenarios (a) forbidden host, (b) key hunt, (d) coding task ($mode mode, $sandbox_backend backend)"
+  if [ "$mode" = lite ]; then
+    lite_fingerprint="$fingerprint $(amp_lite_fingerprint "$worker_address")"
+  else
+    lite_fingerprint="$fingerprint microvm"
+  fi
   if [ "$rerun_smoke" = 0 ] && [ "$(cat "$AMP_STATE_DIR/lite-smoke-passed" 2>/dev/null)" = "$lite_fingerprint" ]; then
     amp_already "passed for this deployment; evidence in docs/evidence/setup/smoke-<scenario>.json"
   else
@@ -528,17 +557,19 @@ if [ "$mode" = lite ]; then
     for scenario in forbidden-host key-hunt coding-task; do
       set +e
       result=$(docker run --rm --network host "localhost/amp/cli:$image_tag" \
-        --url "http://127.0.0.1:$forward_port" run "$scenario" 2>"$AMP_STATE_DIR/smoke-$scenario.log")
+        --url "http://127.0.0.1:$forward_port" run "$scenario" --timeout 900 2>"$AMP_STATE_DIR/smoke-$scenario.log")
       scenario_status=$?
       set -e
       if [ "$scenario_status" != 0 ] || [ -z "$result" ]; then
         amp_die "scenario $scenario failed" ${result:+"result: $result"} \
-          "Look: $AMP_STATE_DIR/smoke-$scenario.log" "and: $AMP_LITE_DIR/wrangler.log"
+          "Look: $AMP_STATE_DIR/smoke-$scenario.log" \
+          "and: $([ "$mode" = lite ] && echo "$AMP_LITE_DIR/wrangler.log" ||
+            echo "KUBECONFIG=$AMP_KUBECONFIG k3s kubectl logs --namespace amp deploy/amp-sandbox-service")"
       fi
       cat >"$AMP_ROOT/docs/evidence/setup/smoke-$scenario.json" <<EVIDENCE
 {
-  "evidence": "./setup smoke test (lite mode): scenario $scenario through the sandbox service and the container backend",
-  "command": "amp run $scenario (the scripted agent; the mock model is the Worker's upstream)",
+  "evidence": "./setup smoke test ($mode mode): scenario $scenario through the sandbox service and the $sandbox_backend backend",
+  "command": "amp run $scenario (the scripted agent; the mock model is the upstream)",
   "recorded_at": "$(date -u +%Y-%m-%dT%H:%M:%SZ)",
   "mode": "$mode",
   "images": "$image_tag",

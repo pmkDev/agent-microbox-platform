@@ -8,7 +8,7 @@ mod support;
 
 use support::{
     ASK, Forwarder, HOST_SERVICE_NAME, MESSAGES, PiiService, agent_headers, make_certificates,
-    request, tls_connect,
+    request, tls_connect, tls_connect_offering,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -89,5 +89,41 @@ async fn plain_http_is_not_served() {
         "a plain HTTP request got an HTTP answer"
     );
     assert!(pii.received().is_empty());
+    forwarder.events("tls_handshake_failed", 1).await;
+}
+
+#[tokio::test]
+async fn alpn_negotiates_http_1_1_and_every_handshake_logs_its_protocol() {
+    let pii = PiiService::replying().await;
+    let forwarder = Forwarder::start("tls-alpn", &pii.url);
+    let ca = forwarder.dir.join("ca.pem");
+
+    // A client that prefers HTTP/2, as an interceptor may: the forwarder picks HTTP/1.1.
+    let both = tls_connect_offering(
+        forwarder.addr,
+        &ca,
+        HOST_SERVICE_NAME,
+        &[b"h2", b"http/1.1"],
+    )
+    .await
+    .expect("a client offering h2 and http/1.1 connects");
+    assert_eq!(both.get_ref().1.alpn_protocol(), Some(&b"http/1.1"[..]));
+    drop(both);
+    // A client that offers no ALPN at all gets HTTP/1.1 without a protocol name.
+    let none = tls_connect(forwarder.addr, &ca, HOST_SERVICE_NAME)
+        .await
+        .unwrap();
+    drop(none);
+    // HTTP/2 only has no protocol in common: the handshake fails.
+    let h2_only = tls_connect_offering(forwarder.addr, &ca, HOST_SERVICE_NAME, &[b"h2"]).await;
+    assert!(h2_only.is_err(), "an h2-only client must not connect");
+
+    let established = forwarder.events("tls_established", 2).await;
+    assert_eq!(established[0]["alpn"], "http/1.1", "{established:?}");
+    assert!(established[1]["alpn"].is_null(), "{established:?}");
+    for line in &established {
+        let keys: Vec<&String> = line.as_object().unwrap().keys().collect();
+        assert_eq!(keys.len(), 2, "only event and alpn: {line}");
+    }
     forwarder.events("tls_handshake_failed", 1).await;
 }

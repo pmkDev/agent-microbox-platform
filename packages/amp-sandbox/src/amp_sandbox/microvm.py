@@ -1,0 +1,780 @@
+"""The microVM backend: SandboxBackend over agent-microbox in one Kubernetes Job per run.
+
+Each sandbox is a Job in the run namespace (``amp-runs``) whose pod holds:
+
+1. ``gate`` (init container, the runner image): waits until the pod's NetworkPolicy is
+   enforced (:func:`amp_sandbox.microvm_runner.wait_for_policy`).
+2. ``forwarder`` (native sidecar): the model path's first hop on the pod's loopback, TLS
+   for ``host.microsandbox.internal``, the projected service-account token for the PII
+   service's audience, ``--run-id`` the run's id.
+3. ``microbox`` (the runner image): the pinned, signed microbox CLI with ``msb`` and
+   ``cosign``, ``/dev/kvm`` through the KVM device plugin's resource, running as
+   :attr:`MicroVMConfig.runner_uid`, which must differ from the guest agent UID of every
+   agent image (the spec, ADR-0004). It runs ``amp-microvm-runner run``.
+
+The backend's steps:
+
+- ``start`` bundles the workspace at the base commit on this side (a base commit the
+  repository lacks fails here, before anything exists), then creates the Job and an
+  immutable ConfigMap with the bundle and the run's input, owned by the Job.
+- ``exec`` waits until the ``microbox`` container ended and reads the runner's result line
+  from its log; a pod no node can schedule (no ``/dev/kvm``) fails it.
+- ``collect`` returns the patch, the event file and the run summary.
+- ``destroy`` deletes the Job, its pods and the ConfigMap and waits until they are gone:
+  the pod's end ends every process of the box. Idempotent; safe during ``exec``.
+- ``live`` lists the Jobs and pods this backend's owner label marks.
+
+The model credential is the key proxy's; this backend never holds it.
+"""
+
+import base64
+import binascii
+import dataclasses
+import json
+import re
+import secrets
+import threading
+import time
+import tomllib
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
+from typing import cast
+
+from amp_sandbox.backend import (
+    BackendError,
+    DenialCounts,
+    ExecResult,
+    RunOutputs,
+    RunRequest,
+    RunStatus,
+    RunSummary,
+    SandboxGoneError,
+    SandboxId,
+)
+from amp_sandbox.container import workspace_bundle
+from amp_sandbox.kubernetes import Answer, KubernetesApi, KubernetesError
+from amp_sandbox.microvm_runner import INPUT_DIR, WORK_DIR, parse_result, split_address
+
+#: The ConfigMap a run's input travels in holds at most 1 MiB; the bundle stays below.
+MAX_BUNDLE_BYTES = 768 * 1024
+LABEL_SANDBOX = "amp.pmkdev.github.io/sandbox"
+LABEL_OWNER = "amp.pmkdev.github.io/sandbox-owner"
+#: The run pods of this backend; amp-microvm's NetworkPolicies select them by it.
+RUN_POD_NAME = "amp-microvm-run"
+#: The forwarder's CA, at the path microbox's amp-forwarder profile reads it from.
+FORWARDER_CA_DIR = "/var/run/amp/forwarder"
+FORWARDER_TOKEN_DIR = "/var/run/secrets/amp/forwarder"  # noqa: S105 - a mount path
+#: How much longer than its limits a Job may live before Kubernetes ends it.
+_DEADLINE_GRACE_S = 120
+_DNS_LABEL = re.compile(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?")
+_QUANTITY = re.compile(r"[0-9]+(Ki|Mi|Gi|Ti)?")
+_RESOURCE = re.compile(r"[a-z0-9.-]+/[a-z0-9_.-]+")
+_PULL_POLICIES = frozenset({"Always", "IfNotPresent", "Never"})
+
+
+class MicroVMConfigError(ValueError):
+    """The backend's configuration is missing, malformed, or unsafe."""
+
+
+class AgentUidCollisionError(MicroVMConfigError):
+    """microbox would run as the guest agent's UID (see the spec, ADR-0004)."""
+
+
+@dataclass(frozen=True)
+class AgentImage:
+    """What an agent definition's image means to microbox."""
+
+    microbox_image: str
+    """The pinned image name microbox boots (``--image``)."""
+    agent_uid: int
+    """The UID of the unprivileged ``agent`` user inside that image."""
+
+
+@dataclass(frozen=True)
+class MicroVMConfig:
+    """The deployed configuration (the amp-sandbox-service chart renders it as TOML)."""
+
+    namespace: str
+    runner_image: str
+    forwarder_image: str
+    runner_uid: int
+    policy_canary: str
+    images: Mapping[str, AgentImage]
+    image_pull_policy: str = "Never"
+    kvm_resource: str = "squat.ai/kvm"
+    kvm_group: int = 0
+    service_account: str = "forwarder"
+    pii_audience: str = "amp-pii-service"
+    forwarder_config_map: str = "amp-forwarder"
+    forwarder_tls_secret: str = "amp-forwarder-tls"  # noqa: S105 - a Secret's name
+    forwarder_ca_config_map: str = "amp-forwarder-ca"
+    setup_allowance_s: int = 900
+    memory_limit: str = "6Gi"
+    work_size_limit: str = "12Gi"
+    owner: str = "amp-sandbox-service"
+
+    def __post_init__(self) -> None:
+        for name in ("namespace", "service_account", "forwarder_config_map",
+                     "forwarder_tls_secret", "forwarder_ca_config_map", "owner"):  # fmt: skip
+            if not _DNS_LABEL.fullmatch(getattr(self, name)):
+                raise MicroVMConfigError(f"{name} must be a DNS label")
+        for name in ("runner_image", "forwarder_image", "pii_audience"):
+            value = getattr(self, name)
+            if not isinstance(value, str) or not value or value.startswith("-"):
+                raise MicroVMConfigError(f"{name} must be a non-empty string")
+        if self.image_pull_policy not in _PULL_POLICIES:
+            raise MicroVMConfigError(f"image_pull_policy must be one of {sorted(_PULL_POLICIES)}")
+        if not _RESOURCE.fullmatch(self.kvm_resource):
+            raise MicroVMConfigError("kvm_resource must be an extended resource name")
+        for name in ("memory_limit", "work_size_limit"):
+            if not _QUANTITY.fullmatch(getattr(self, name)):
+                raise MicroVMConfigError(f"{name} must be a quantity such as 6Gi")
+        try:
+            split_address(self.policy_canary)
+        except ValueError as error:
+            raise MicroVMConfigError(f"policy_canary: {error}") from error
+        if type(self.kvm_group) is not int or self.kvm_group < 0:
+            raise MicroVMConfigError("kvm_group must be a GID (0: none)")
+        if type(self.setup_allowance_s) is not int or self.setup_allowance_s <= 0:
+            raise MicroVMConfigError("setup_allowance_s must be a positive integer")
+        if type(self.runner_uid) is not int or self.runner_uid <= 0:
+            raise MicroVMConfigError("runner_uid must be a UID other than root")
+        if not self.images:
+            raise MicroVMConfigError("images must map at least one agent image")
+        for name, image in self.images.items():
+            if not image.microbox_image or image.microbox_image.startswith("-"):
+                raise MicroVMConfigError(f"images.{name}.microbox_image must be an image name")
+            if type(image.agent_uid) is not int or image.agent_uid < 0:
+                raise MicroVMConfigError(f"images.{name}.agent_uid must be a UID")
+            if image.agent_uid == self.runner_uid:
+                raise AgentUidCollisionError(
+                    f"runner_uid {self.runner_uid} is the guest agent UID of images.{name}:"
+                    " microbox must run under a UID other than the guest agent UID (see the"
+                    " spec, ADR-0004)"
+                )
+
+    @classmethod
+    def from_toml(cls, text: str) -> "MicroVMConfig":
+        try:
+            document = tomllib.loads(text)
+        except tomllib.TOMLDecodeError as error:
+            raise MicroVMConfigError(f"not TOML: {error}") from error
+        known = set(cls.__dataclass_fields__)
+        unknown = set(document) - known
+        if unknown:
+            raise MicroVMConfigError(f"unknown keys: {sorted(unknown)}")
+        raw_images = document.pop("images", None)
+        if not isinstance(raw_images, dict):
+            raise MicroVMConfigError("images must be a table of [images.<agent image>]")
+        images: dict[str, AgentImage] = {}
+        for name, entry in cast(dict[str, object], raw_images).items():
+            if not isinstance(entry, dict) or set(cast(dict[str, object], entry)) != {
+                "microbox_image",
+                "agent_uid",
+            }:
+                raise MicroVMConfigError(
+                    f"images.{name} must have exactly microbox_image and agent_uid"
+                )
+            fields = cast(dict[str, object], entry)
+            images[name] = AgentImage(
+                microbox_image=cast(str, fields["microbox_image"]),
+                agent_uid=cast(int, fields["agent_uid"]),
+            )
+        try:
+            # Each field's type is checked in __post_init__.
+            build = cast(Callable[..., MicroVMConfig], cls)
+            return build(images=images, **document)
+        except TypeError as error:
+            raise MicroVMConfigError(str(error)) from error
+
+    def with_owner(self, owner: str) -> "MicroVMConfig":
+        """The same configuration under another owner label (T2 runs next to the service)."""
+        return dataclasses.replace(self, owner=owner)
+
+
+def new_sandbox_id() -> SandboxId:
+    return SandboxId(f"mvm-{secrets.token_hex(8)}")
+
+
+def input_name(sandbox: SandboxId) -> str:
+    return f"{sandbox}-input"
+
+
+def job_deadline_s(config: MicroVMConfig, wall_clock_limit_ms: int) -> int:
+    """How long the Job may live: setup, the run's limit and a grace for the result."""
+    return config.setup_allowance_s + -(-wall_clock_limit_ms // 1000) + _DEADLINE_GRACE_S
+
+
+def _labels(config: MicroVMConfig, sandbox: SandboxId) -> dict[str, str]:
+    return {
+        "app.kubernetes.io/name": RUN_POD_NAME,
+        "app.kubernetes.io/part-of": "amp",
+        # amp-base: the run pods' DNS and their egress to the PII service.
+        "app.kubernetes.io/component": "run",
+        LABEL_SANDBOX: sandbox,
+        LABEL_OWNER: config.owner,
+    }
+
+
+def _restricted(run_as_user: int | None = None) -> dict[str, object]:
+    context: dict[str, object] = {
+        "allowPrivilegeEscalation": False,
+        "readOnlyRootFilesystem": True,
+        "privileged": False,
+        "capabilities": {"drop": ["ALL"]},
+    }
+    if run_as_user is not None:
+        context["runAsUser"] = run_as_user
+        context["runAsGroup"] = run_as_user
+    return context
+
+
+def job_manifest(
+    config: MicroVMConfig, sandbox: SandboxId, request: RunRequest, wall_clock_limit_ms: int
+) -> dict[str, object]:
+    """The run's Job. Every security property of a run pod is set here, nowhere else."""
+    labels = _labels(config, sandbox)
+    pod_security: dict[str, object] = {
+        "runAsNonRoot": True,
+        "runAsUser": config.runner_uid,
+        "runAsGroup": config.runner_uid,
+        "fsGroup": config.runner_uid,
+        "seccompProfile": {"type": "RuntimeDefault"},
+        "appArmorProfile": {"type": "RuntimeDefault"},
+    }
+    if config.kvm_group:
+        # The host's kvm group, so the device node the plugin passes in opens read-write.
+        pod_security["supplementalGroups"] = [config.kvm_group]
+    gate = {
+        "name": "gate",
+        "image": config.runner_image,
+        "imagePullPolicy": config.image_pull_policy,
+        "command": ["amp-microvm-runner", "gate", f"--canary={config.policy_canary}"],
+        "securityContext": _restricted(),
+        "resources": {"requests": {"cpu": "10m", "memory": "32Mi"}, "limits": {"memory": "64Mi"}},
+    }
+    forwarder = {
+        "name": "forwarder",
+        "image": config.forwarder_image,
+        "imagePullPolicy": config.image_pull_policy,
+        # A native sidecar: started before microbox, stopped when it has ended.
+        "restartPolicy": "Always",
+        "args": ["--run-id", request.run_id],
+        "securityContext": _restricted(65532),
+        "resources": {"requests": {"cpu": "10m", "memory": "16Mi"}, "limits": {"memory": "64Mi"}},
+        "volumeMounts": [
+            {
+                "name": "forwarder-config",
+                "mountPath": "/etc/forwarder/config.toml",
+                "subPath": "config.toml",
+                "readOnly": True,
+            },
+            {"name": "forwarder-tls", "mountPath": "/etc/forwarder/tls", "readOnly": True},
+            {"name": "forwarder-token", "mountPath": FORWARDER_TOKEN_DIR, "readOnly": True},
+        ],
+    }
+    microbox = {
+        "name": "microbox",
+        "image": config.runner_image,
+        "imagePullPolicy": config.image_pull_policy,
+        "command": ["amp-microvm-runner", "run"],
+        "securityContext": _restricted(),
+        "resources": {
+            "requests": {"cpu": "500m", "memory": "1Gi"},
+            "limits": {"memory": config.memory_limit, config.kvm_resource: "1"},
+        },
+        "volumeMounts": [
+            {"name": "input", "mountPath": str(INPUT_DIR), "readOnly": True},
+            {"name": "forwarder-ca", "mountPath": FORWARDER_CA_DIR, "readOnly": True},
+            {"name": "work", "mountPath": str(WORK_DIR)},
+        ],
+    }
+    volumes: list[dict[str, object]] = [
+        {"name": "input", "configMap": {"name": input_name(sandbox), "defaultMode": 0o444}},
+        {
+            "name": "forwarder-ca",
+            "configMap": {
+                "name": config.forwarder_ca_config_map,
+                "items": [{"key": "ca.pem", "path": "ca.pem"}],
+                "defaultMode": 0o444,
+            },
+        },
+        {"name": "forwarder-config", "configMap": {"name": config.forwarder_config_map}},
+        {
+            "name": "forwarder-tls",
+            "secret": {"secretName": config.forwarder_tls_secret, "defaultMode": 0o440},
+        },
+        {
+            "name": "forwarder-token",
+            "projected": {
+                "defaultMode": 0o440,
+                "sources": [
+                    {
+                        "serviceAccountToken": {
+                            "audience": config.pii_audience,
+                            "expirationSeconds": 3600,
+                            "path": "token",
+                        }
+                    }
+                ],
+            },
+        },
+        {"name": "work", "emptyDir": {"sizeLimit": config.work_size_limit}},
+    ]
+    return {
+        "apiVersion": "batch/v1",
+        "kind": "Job",
+        "metadata": {"name": sandbox, "namespace": config.namespace, "labels": labels},
+        "spec": {
+            "backoffLimit": 0,
+            "activeDeadlineSeconds": job_deadline_s(config, wall_clock_limit_ms),
+            # A backstop if the service never destroys it; destroy normally comes first.
+            "ttlSecondsAfterFinished": 3600,
+            "template": {
+                "metadata": {"labels": labels},
+                "spec": {
+                    "restartPolicy": "Never",
+                    "serviceAccountName": config.service_account,
+                    "automountServiceAccountToken": False,
+                    "enableServiceLinks": False,
+                    "terminationGracePeriodSeconds": 5,
+                    "securityContext": pod_security,
+                    "initContainers": [gate, forwarder],
+                    "containers": [microbox],
+                    "volumes": volumes,
+                },
+            },
+        },
+    }
+
+
+def run_input(
+    config: MicroVMConfig, request: RunRequest, wall_clock_limit_ms: int
+) -> dict[str, object]:
+    """``run.json``: what the runner needs to know about the run."""
+    image = config.images.get(request.agent.image)
+    if image is None:
+        raise BackendError(
+            f"agent image {request.agent.image!r} has no microbox image in the microVM"
+            f" backend's configuration (known: {sorted(config.images)})"
+        )
+    return {
+        "run_id": request.run_id,
+        "base_commit": request.base_commit,
+        "task": request.task,
+        "microbox_image": image.microbox_image,
+        "profiles": list(request.agent.profiles),
+        "agent_uid": image.agent_uid,
+        "wall_clock_limit_ms": wall_clock_limit_ms,
+    }
+
+
+@dataclass(frozen=True)
+class RunnerReport:
+    """What the run pod reported besides the outputs, for tests and diagnosis."""
+
+    runner_uid: int | None
+    forwarder_log: tuple[str, ...]
+    microbox: object
+    """microbox's exit code and ``--json`` summary, or what ``stop --all`` answered."""
+    confinement: object
+    """The runner's seccomp mode and AppArmor label (``/proc/self``)."""
+    pod: object
+    """The run pod as the API server last showed it."""
+
+
+@dataclass
+class _Sandbox:
+    request: RunRequest
+    outputs: RunOutputs | None = None
+    report: RunnerReport | None = None
+    destroyed: threading.Event = field(default_factory=threading.Event)
+
+
+class MicroVMBackend:
+    """A SandboxBackend whose sandboxes are Kubernetes Jobs running microbox."""
+
+    def __init__(
+        self,
+        *,
+        api: KubernetesApi,
+        config: MicroVMConfig,
+        wall_clock_limit_s: float,
+        poll_interval_s: float = 1.0,
+        unschedulable_timeout_s: float = 60.0,
+        destroy_timeout_s: float = 120.0,
+    ) -> None:
+        self._api = api
+        self._config = config
+        self._wall_clock_limit_ms = max(1, int(wall_clock_limit_s * 1000))
+        self._poll_s = poll_interval_s
+        self._unschedulable_s = unschedulable_timeout_s
+        self._destroy_timeout_s = destroy_timeout_s
+        self._sandboxes: dict[SandboxId, _Sandbox] = {}
+        self._lock = threading.Lock()
+
+    @property
+    def _jobs(self) -> str:
+        return f"/apis/batch/v1/namespaces/{self._config.namespace}/jobs"
+
+    @property
+    def _pods(self) -> str:
+        return f"/api/v1/namespaces/{self._config.namespace}/pods"
+
+    @property
+    def _config_maps(self) -> str:
+        return f"/api/v1/namespaces/{self._config.namespace}/configmaps"
+
+    def _selector(self, sandbox: SandboxId | None = None) -> dict[str, str]:
+        selector = f"{LABEL_OWNER}={self._config.owner}"
+        if sandbox is not None:
+            selector += f",{LABEL_SANDBOX}={sandbox}"
+        return {"labelSelector": selector}
+
+    def _call(
+        self,
+        method: str,
+        path: str,
+        body: object = None,
+        *,
+        query: dict[str, str] | None = None,
+        timeout_s: float | None = None,
+    ) -> Answer:
+        try:
+            return self._api.call(method, path, body, query=query, timeout_s=timeout_s)
+        except KubernetesError as error:
+            raise BackendError(str(error)) from error
+
+    # --- SandboxBackend ---------------------------------------------------------------
+
+    def start(self, request: RunRequest) -> SandboxId:
+        document = run_input(self._config, request, self._wall_clock_limit_ms)
+        bundle = workspace_bundle(request.workspace_repository, request.base_commit)
+        if len(bundle) > MAX_BUNDLE_BYTES:
+            raise BackendError(
+                f"the workspace is {len(bundle)} bytes as a bundle; the microVM backend takes"
+                f" at most {MAX_BUNDLE_BYTES} (docs/limits.md)"
+            )
+        sandbox = new_sandbox_id()
+        job = job_manifest(self._config, sandbox, request, self._wall_clock_limit_ms)
+        created = self._call("POST", self._jobs, job)
+        if created.status != 201:
+            raise BackendError(f"the API server did not create the run's Job: {created.message()}")
+        with self._lock:
+            self._sandboxes[sandbox] = _Sandbox(request)
+        try:
+            uid = cast(dict[str, object], created.json()["metadata"])["uid"]
+            data = self._call(
+                "POST",
+                self._config_maps,
+                {
+                    "apiVersion": "v1",
+                    "kind": "ConfigMap",
+                    "metadata": {
+                        "name": input_name(sandbox),
+                        "namespace": self._config.namespace,
+                        "labels": _labels(self._config, sandbox),
+                        "ownerReferences": [
+                            {"apiVersion": "batch/v1", "kind": "Job", "name": sandbox, "uid": uid}
+                        ],
+                    },
+                    "immutable": True,
+                    "data": {"run.json": json.dumps(document)},
+                    "binaryData": {"workspace.bundle": _b64(bundle)},
+                },
+            )
+            if data.status != 201:
+                raise BackendError(f"the API server did not take the run's input: {data.message()}")
+        except (BackendError, KeyError, KubernetesError) as error:
+            self.destroy(sandbox)
+            raise BackendError(f"the run did not start: {error}") from error
+        return sandbox
+
+    def exec(self, sandbox: SandboxId) -> ExecResult:
+        box = self._get(sandbox)
+        deadline = time.monotonic() + job_deadline_s(self._config, self._wall_clock_limit_ms)
+        unschedulable_since: float | None = None
+        stuck_since: float | None = None
+        pod: dict[str, object] | None = None
+        while True:
+            if box.destroyed.is_set():
+                raise SandboxGoneError(f"sandbox {sandbox} was destroyed during exec")
+            job = self._call("GET", f"{self._jobs}/{sandbox}")
+            if job.status == 404:
+                raise SandboxGoneError(f"sandbox {sandbox} does not exist")
+            pod = self._pod(sandbox)
+            if pod is not None:
+                if _container_ended(pod, "microbox") or _init_failed(pod):
+                    break
+                if _unschedulable(pod):
+                    unschedulable_since = unschedulable_since or time.monotonic()
+                    if time.monotonic() - unschedulable_since > self._unschedulable_s:
+                        raise BackendError(
+                            f"no node can run sandbox {sandbox}: {_unschedulable(pod)}"
+                            f" (the run pod needs {self._config.kvm_resource}, /dev/kvm through"
+                            " the KVM device plugin)"
+                        )
+                else:
+                    unschedulable_since = None
+                stuck = stuck_container(pod)
+                if stuck is not None:
+                    stuck_since = stuck_since or time.monotonic()
+                    if time.monotonic() - stuck_since > self._unschedulable_s:
+                        raise BackendError(f"sandbox {sandbox} cannot start: {stuck}")
+                else:
+                    stuck_since = None
+            if _job_failed(job):
+                break
+            if time.monotonic() > deadline:
+                raise BackendError(f"sandbox {sandbox} did not finish within its deadline")
+            box.destroyed.wait(self._poll_s)
+        if pod is None:
+            raise BackendError(f"sandbox {sandbox} ended without a pod: {_job_reason(job)}")
+        name = cast(str, cast(dict[str, object], pod["metadata"])["name"])
+        result = parse_result(self._log(name, "microbox"))
+        report = RunnerReport(
+            runner_uid=_runner_uid(result),
+            forwarder_log=tuple(self._log(name, "forwarder").splitlines()),
+            microbox=None if result is None else result.get("microbox"),
+            confinement=None if result is None else result.get("confinement"),
+            pod=self._pod(sandbox) or pod,
+        )
+        box.report = report
+        if result is None:
+            raise BackendError(f"sandbox {sandbox} ended without a result: {_why(pod)}")
+        box.outputs = _outputs(result)
+        status = box.outputs.summary.status
+        limit = status is RunStatus.LIMIT_REACHED
+        return ExecResult(exit_code=None if limit else int(status), limit_reached=limit)
+
+    def collect(self, sandbox: SandboxId) -> RunOutputs:
+        box = self._get(sandbox)
+        if box.outputs is None:
+            raise BackendError(f"sandbox {sandbox} has not run its task")
+        return box.outputs
+
+    def report(self, sandbox: SandboxId) -> RunnerReport:
+        """The run pod's report (runner UID, forwarder log), after ``exec``."""
+        box = self._get(sandbox)
+        if box.report is None:
+            raise BackendError(f"sandbox {sandbox} has not run its task")
+        return box.report
+
+    def destroy(self, sandbox: SandboxId) -> None:
+        with self._lock:
+            box = self._sandboxes.pop(sandbox, None)
+        if box is not None:
+            box.destroyed.set()
+        gone = {"apiVersion": "v1", "kind": "DeleteOptions", "propagationPolicy": "Background"}
+        self._expect_deleted(self._call("DELETE", f"{self._jobs}/{sandbox}", gone), sandbox)
+        self._expect_deleted(
+            self._call(
+                "DELETE",
+                self._pods,
+                {"apiVersion": "v1", "kind": "DeleteOptions", "gracePeriodSeconds": 1},
+                query=self._selector(sandbox),
+            ),
+            sandbox,
+        )
+        self._expect_deleted(
+            self._call("DELETE", f"{self._config_maps}/{input_name(sandbox)}"), sandbox
+        )
+        deadline = time.monotonic() + self._destroy_timeout_s
+        while sandbox in self._listed(sandbox):
+            if time.monotonic() > deadline:
+                raise BackendError(
+                    f"sandbox {sandbox} was not gone within {self._destroy_timeout_s} s"
+                )
+            time.sleep(0.5)
+
+    def live(self) -> frozenset[SandboxId]:
+        return frozenset(self._listed())
+
+    # --- Kubernetes -------------------------------------------------------------------
+
+    def _get(self, sandbox: SandboxId) -> _Sandbox:
+        with self._lock:
+            box = self._sandboxes.get(sandbox)
+        if box is None:
+            raise SandboxGoneError(f"sandbox {sandbox} does not exist")
+        return box
+
+    def _expect_deleted(self, answer: Answer, sandbox: SandboxId) -> None:
+        if answer.status not in (200, 202, 404):
+            raise BackendError(
+                f"the API server did not delete sandbox {sandbox}: {answer.message()}"
+            )
+
+    def _items(self, path: str, sandbox: SandboxId | None) -> list[dict[str, object]]:
+        answer = self._call("GET", path, query=self._selector(sandbox))
+        if answer.status != 200:
+            raise BackendError(f"the API server did not list {path}: {answer.message()}")
+        return cast(list[dict[str, object]], answer.json().get("items") or [])
+
+    def _listed(self, sandbox: SandboxId | None = None) -> set[SandboxId]:
+        found: set[SandboxId] = set()
+        for path in (self._jobs, self._pods):
+            for item in self._items(path, sandbox):
+                labels = cast(
+                    dict[str, str], cast(dict[str, object], item["metadata"]).get("labels") or {}
+                )
+                if LABEL_SANDBOX in labels:
+                    found.add(SandboxId(labels[LABEL_SANDBOX]))
+        return found
+
+    def _pod(self, sandbox: SandboxId) -> dict[str, object] | None:
+        pods = self._items(self._pods, sandbox)
+        return pods[0] if pods else None
+
+    def _log(self, pod: str, container: str) -> str:
+        answer = self._call(
+            "GET", f"{self._pods}/{pod}/log", query={"container": container}, timeout_s=60.0
+        )
+        return answer.body.decode("utf-8", errors="replace") if answer.status == 200 else ""
+
+
+def _b64(data: bytes) -> str:
+    return base64.b64encode(data).decode("ascii")
+
+
+def _statuses(pod: dict[str, object], key: str) -> list[dict[str, object]]:
+    status = cast(dict[str, object], pod.get("status") or {})
+    return cast(list[dict[str, object]], status.get(key) or [])
+
+
+def _terminated(status: dict[str, object]) -> dict[str, object] | None:
+    state = cast(dict[str, object], status.get("state") or {})
+    terminated = state.get("terminated")
+    return cast(dict[str, object], terminated) if isinstance(terminated, dict) else None
+
+
+def _container_ended(pod: dict[str, object], name: str) -> bool:
+    return any(
+        s.get("name") == name and _terminated(s) is not None
+        for s in _statuses(pod, "containerStatuses")
+    )
+
+
+def _init_failed(pod: dict[str, object]) -> bool:
+    for status in _statuses(pod, "initContainerStatuses"):
+        terminated = _terminated(status)
+        if terminated is not None and terminated.get("exitCode") not in (0, None):
+            return True
+    return cast(dict[str, object], pod.get("status") or {}).get("phase") == "Failed"
+
+
+def _unschedulable(pod: dict[str, object]) -> str | None:
+    for condition in cast(
+        list[dict[str, object]],
+        cast(dict[str, object], pod.get("status") or {}).get("conditions") or [],
+    ):
+        if (
+            condition.get("type") == "PodScheduled"
+            and condition.get("status") == "False"
+            and condition.get("reason") == "Unschedulable"
+        ):
+            return str(condition.get("message") or "unschedulable")
+    return None
+
+
+#: Waiting reasons a container does not recover from by waiting.
+_STUCK = frozenset(
+    {
+        "CreateContainerConfigError",
+        "CreateContainerError",
+        "ErrImageNeverPull",
+        "ErrImagePull",
+        "ImagePullBackOff",
+        "InvalidImageName",
+    }
+)
+
+
+def stuck_container(pod: dict[str, object]) -> str | None:
+    """Why a container of the pod cannot start, if it waits for a reason that lasts."""
+    for key in ("initContainerStatuses", "containerStatuses"):
+        for status in _statuses(pod, key):
+            state = cast(dict[str, object], status.get("state") or {})
+            waiting = state.get("waiting")
+            if isinstance(waiting, dict):
+                reason = cast(dict[str, object], waiting).get("reason")
+                if reason in _STUCK:
+                    message = cast(dict[str, object], waiting).get("message") or ""
+                    return f"{status.get('name')}: {reason} {message}".strip()
+    return None
+
+
+def _job_conditions(job: Answer) -> list[dict[str, object]]:
+    status = cast(dict[str, object], job.json().get("status") or {})
+    return cast(list[dict[str, object]], status.get("conditions") or [])
+
+
+def _job_failed(job: Answer) -> bool:
+    return any(
+        c.get("type") == "Failed" and c.get("status") == "True" for c in _job_conditions(job)
+    )
+
+
+def _job_reason(job: Answer) -> str:
+    reasons = [f"{c.get('reason')}: {c.get('message')}" for c in _job_conditions(job)]
+    return "; ".join(reasons) or "no reason given"
+
+
+def _why(pod: dict[str, object]) -> str:
+    """The termination messages of the pod's containers, e.g. the gate's."""
+    reasons: list[str] = []
+    for key in ("initContainerStatuses", "containerStatuses"):
+        for status in _statuses(pod, key):
+            terminated = _terminated(status)
+            if terminated is not None and terminated.get("exitCode") not in (0, None):
+                detail = terminated.get("message") or terminated.get("reason") or ""
+                reasons.append(
+                    f"{status.get('name')} exited {terminated.get('exitCode')} {detail}".strip()
+                )
+    return "; ".join(reasons) or "the runner printed no result"
+
+
+def _runner_uid(result: dict[str, object] | None) -> int | None:
+    if result is None:
+        return None
+    runner = result.get("runner")
+    uid = cast(dict[str, object], runner).get("uid") if isinstance(runner, dict) else None
+    return uid if type(uid) is int else None
+
+
+def _outputs(result: dict[str, object]) -> RunOutputs:
+    try:
+        summary = cast(dict[str, object], result["summary"])
+        status = RunStatus[str(summary["status"]).upper()]
+        if summary["exit_code"] != int(status):
+            raise BackendError("the runner's exit_code does not match its status")
+        denials = cast(dict[str, int], summary["denials"])
+        error = summary.get("error")
+        run_summary = RunSummary(
+            run_id=str(summary["run_id"]),
+            status=status,
+            error=error if isinstance(error, str) else None,
+            duration_ms=int(cast(int, summary["duration_ms"])),
+            denials=DenialCounts(
+                dns=int(denials["dns"]),
+                tcp=int(denials["tcp"]),
+                secret_violation=int(denials["secret_violation"]),
+            ),
+        )
+        patch = base64.b64decode(cast(str, result["patch"]), validate=True)
+        events = cast(str, result["events"]).encode()
+    except (KeyError, TypeError, ValueError, binascii.Error) as error:
+        raise BackendError(f"the runner's result is malformed: {error}") from error
+    return RunOutputs(patch=patch, events=events, summary=run_summary)
+
+
+__all__ = [
+    "AgentImage",
+    "AgentUidCollisionError",
+    "MicroVMBackend",
+    "MicroVMConfig",
+    "MicroVMConfigError",
+    "RunnerReport",
+    "job_manifest",
+    "run_input",
+]

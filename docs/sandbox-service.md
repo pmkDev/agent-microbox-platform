@@ -1,12 +1,12 @@
 # Sandbox service, SandboxBackend and the `amp` CLI
 
-Status: the fake backend (T1) and the [container backend](container-backend.md) (lite mode, T2 under `wrangler dev`). The microVM backend comes later. Spec: [Components](spec/amp.md#components), [seam 2](spec/amp.md#seams).
+Status: the fake backend (T1), the [container backend](container-backend.md) (lite mode, T2 under `wrangler dev`) and the [microVM backend](microvm-backend.md) (full mode, T2 on a KVM runner). Spec: [Components](spec/amp.md#components), [seam 2](spec/amp.md#seams).
 
 ## Packages
 
 | Package | What it holds |
 |---|---|
-| `packages/amp-sandbox` | The `SandboxBackend` interface and its types (`amp_sandbox.backend`), `open_sandbox` / `execute_run` (`amp_sandbox.run`), the fake backend (`amp_sandbox.fake`), the container backend's client (`amp_sandbox.container`), the reusable contract suite (`amp_sandbox.testing.contract`), the local Worker for T2 (`amp_sandbox.testing.worker`) and the scenario workspace (`amp_sandbox.scenario_workspace`). |
+| `packages/amp-sandbox` | The `SandboxBackend` interface and its types (`amp_sandbox.backend`), `open_sandbox` / `execute_run` (`amp_sandbox.run`), the fake backend (`amp_sandbox.fake`), the container backend's client (`amp_sandbox.container`), the microVM backend (`amp_sandbox.microvm`, its Kubernetes client `amp_sandbox.kubernetes` and its run pod's runner `amp_sandbox.microvm_runner`, command `amp-microvm-runner`, image `Dockerfile.microvm-runner`), the reusable contract suite (`amp_sandbox.testing.contract`), the local Worker for T2 (`amp_sandbox.testing.worker`) and the scenario workspace (`amp_sandbox.scenario_workspace`). |
 | `packages/amp-sandbox-service` | The ASGI service (`amp_sandbox_service.app`), agent definition loading, the object store interface, and the `amp-sandbox-service` server command. |
 | `packages/amp-cli` | The `amp` command. |
 
@@ -30,8 +30,9 @@ Real git and a real child process per sandbox, in a temporary directory, with gi
 ## Sandbox service
 
 ```sh
-amp-sandbox-service --agents agents.toml --store-dir runs/ [--backend fake|container] [--wall-clock-limit 1800] [--host 127.0.0.1] [--port 8080]
+amp-sandbox-service --agents agents.toml --store-dir runs/ [--backend fake|container|microvm] [--wall-clock-limit 1800] [--host 127.0.0.1] [--port 8080]
                     [--worker-url URL --worker-token-file FILE]   # --backend container
+                    [--microvm-config FILE]                       # --backend microvm (in the cluster, its own token)
 ```
 
 Agent definitions come only from the `--agents` file (the ConfigMap in the cluster). Every key is required and no other is allowed; a bad file stops startup.
@@ -39,7 +40,7 @@ Agent definitions come only from the `--agents` file (the ConfigMap in the clust
 ```toml
 [agents.claude-code]
 image = "microbox-claude"
-profiles = ["amp-host-service"]
+profiles = ["amp-forwarder"]
 secret_source = "key-proxy"
 ```
 
@@ -52,7 +53,7 @@ secret_source = "key-proxy"
 | `POST /kill` | Marks every running run `killed`, destroys every sandbox of the backend, and starts no new run until `POST /kill/release`: `POST /runs` is answered 503. Answers `{"killed_runs", "destroyed_sandboxes"}`. The killed state is the service's memory: a restart of its pod releases it (the key proxy's switch stays). |
 | `POST /kill/release` | Lets runs start again. Answers `{"released": true}`. |
 
-Run ids have agent-microbox's format (`YYYYMMDDTHHMMSSZ-<16 hex>`). Outputs are stored under `runs/<run id>/` (`patch.diff`, `events.jsonl`, `summary.json`) through the `ObjectStore` interface: in memory, or on a filesystem, in the cluster a volume (not MinIO, which exists only with monitoring; spec revision of 2026-12-20). Beside them, `run.json` holds AMP's run metadata, `{"amp_run_metadata": 1, "run_id", "scenario", "agent"}`: the event file and the summary stay exactly agent-microbox's, so the scenario never enters its event schema. In the cluster the store directory is a PersistentVolumeClaim the exporter mounts read-only. Object keys that could leave the store (`..`, absolute, empty segments) are refused. Runs are executed on worker threads (2 by default); stopping the service destroys every sandbox.
+Run ids have agent-microbox's format (`YYYYMMDDTHHMMSSZ-<16 hex>`). Outputs are stored under `runs/<run id>/` (`patch.diff`, `events.jsonl`, `summary.json`) through the `ObjectStore` interface: in memory, or on a filesystem, in the cluster a volume (not MinIO, which exists only with monitoring; spec revision of 2026-12-20). Beside them, `run.json` holds AMP's run metadata, `{"amp_run_metadata": 1, "run_id", "scenario", "agent"}`: the event file and the summary stay agent-microbox's, so the scenario never enters its event schema (the microVM backend's one change, AMP's run id in `run_id` with microbox's in `microbox_run_id`, is described [there](microvm-backend.md#event-file)). In the cluster the store directory is a PersistentVolumeClaim the exporter mounts read-only. Object keys that could leave the store (`..`, absolute, empty segments) are refused. Runs are executed on worker threads (2 by default); stopping the service destroys every sandbox.
 
 ## `amp`
 

@@ -1,12 +1,16 @@
 [project]
 name = "amp-sandbox"
 version = "0.1.0"
-description = "The SandboxBackend interface, its contract suite and a fake backend."
+description = "The SandboxBackend interface, its contract suite, and the fake, container and microVM backends."
 license = "Apache-2.0"
 requires-python = ">=3.13"
 dependencies = [
     "amp-common",
 ]
+
+[project.scripts]
+# The microVM backend's runner, in each run's Job pod (amp_sandbox.microvm_runner).
+amp-microvm-runner = "amp_sandbox.microvm_runner:main"
 
 [tool.uv.sources]
 amp-common = { workspace = true }

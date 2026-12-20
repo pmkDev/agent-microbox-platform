@@ -1,0 +1,357 @@
+"""The microVM backend's runner (T1): what runs in the run pod, with a stand-in microbox.
+
+The stand-in is a script that behaves like ``microbox run --json`` at its interface: it
+writes an event file and, for a task that succeeds, a patch into ``--events-dir`` and
+prints the one-line JSON summary. What the real microbox does inside the box is T2's
+(``t2_microvm_backend.py``).
+"""
+
+import json
+import os
+import socket
+import subprocess
+import sys
+import threading
+import time
+from collections.abc import Generator
+from pathlib import Path
+from typing import cast
+
+import pytest
+from amp_sandbox.microvm_runner import (
+    MODEL_BASE_URL,
+    MODEL_KEY,
+    RECORDED_BY,
+    RunInput,
+    Runner,
+    agent_command,
+    confinement,
+    parse_result,
+    relabel,
+    result_line,
+    wait_for_policy,
+)
+
+FAKE_MICROBOX = r"""
+import json, os, sys, time
+args = sys.argv[1:]
+log = os.environ["HOME"] + "/../microbox-calls.jsonl"
+with open(log, "a") as calls:
+    calls.write(json.dumps(args) + "\n")
+if args[:2] == ["stop", "--all"]:
+    print(json.dumps({"schema_version": 1, "stopped": ["box-1"], "failed": []}))
+    sys.exit(0)
+task = args[args.index("--task") + 1]
+events_dir = args[args.index("--events-dir") + 1]
+run_id = "20261220T120000Z-00000000000000aa"
+events = os.path.join(events_dir, run_id + ".jsonl")
+def record(event_type, **fields):
+    with open(events, "a") as out:
+        record = {"schema_version": 1, "run_id": run_id, "ts": "2026-12-20T12:00:00.000Z"}
+        out.write(json.dumps({**record, "type": event_type, **fields}) + "\n")
+record("run_started", policy={"profiles": ["amp-forwarder"]})
+if "sleep" in task:
+    time.sleep(60)
+if "fail" in task:
+    record("run_finished", status="agent_failed", exit_code=7,
+           error="the agent exited with code 3", duration_ms=5,
+           denials={"dns": 0, "tcp": 0, "secret_violation": 0})
+    print(json.dumps({"schema_version": 1, "run_id": run_id, "status": "agent_failed",
+                      "exit_code": 7, "events_file": events, "patch_file": None,
+                      "error": "the agent exited with code 3"}))
+    sys.exit(7)
+record("denial", kind="dns", destination="forbidden.example",
+       observed_at="2026-12-20T12:00:00.000001Z")
+record("run_finished", status="succeeded", exit_code=0, duration_ms=5,
+       denials={"dns": 1, "tcp": 0, "secret_violation": 0})
+patch = os.path.join(events_dir, run_id + ".patch")
+with open(patch, "w") as out:
+    out.write("diff --git a/x b/x\n")
+print(json.dumps({"schema_version": 1, "run_id": run_id, "status": "succeeded",
+                  "exit_code": 0, "events_file": events, "patch_file": patch, "error": None}))
+"""
+
+
+#: The UID the runner is told it runs as: the pod's (the tests may run as root).
+RUNNER_UID = 10001
+
+
+def git(cwd: Path, *args: str) -> str:
+    return subprocess.run(  # noqa: S603 - fixed git arguments
+        ["git", "-c", "core.hooksPath=/dev/null", *args],  # noqa: S607
+        cwd=cwd,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
+
+
+@pytest.fixture
+def forwarder() -> Generator[tuple[str, int]]:
+    """Something listening where the forwarder would."""
+    server = socket.create_server(("127.0.0.1", 0))
+    stop = threading.Event()
+
+    def accept() -> None:
+        server.settimeout(0.2)
+        while not stop.is_set():
+            try:
+                server.accept()[0].close()
+            except TimeoutError:
+                continue
+            except OSError:
+                return
+
+    thread = threading.Thread(target=accept, daemon=True)
+    thread.start()
+    yield ("127.0.0.1", int(server.getsockname()[1]))
+    stop.set()
+    thread.join()
+    server.close()
+
+
+@pytest.fixture
+def bundle_dir(tmp_path: Path) -> tuple[Path, str]:
+    repo = tmp_path / "workspace"
+    repo.mkdir()
+    git(repo, "init", "--quiet", "--initial-branch=main")
+    (repo / "README.md").write_text("hello\n")
+    git(repo, "add", "README.md")
+    git(repo, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "base")
+    commit = git(repo, "rev-parse", "HEAD").strip()
+    git(repo, "update-ref", "refs/amp/base", commit)
+    inputs = tmp_path / "input"
+    inputs.mkdir()
+    git(repo, "bundle", "create", "--quiet", str(inputs / "workspace.bundle"), "refs/amp/base")
+    return inputs, commit
+
+
+@pytest.fixture
+def microbox(tmp_path: Path) -> Path:
+    script = tmp_path / "bin" / "microbox"
+    script.parent.mkdir()
+    script.write_text(f"#!{sys.executable}\n{FAKE_MICROBOX}")
+    script.chmod(0o755)
+    return script
+
+
+def make_runner(
+    tmp_path: Path,
+    bundle_dir: tuple[Path, str],
+    microbox: Path,
+    forwarder: tuple[str, int],
+    *,
+    task: str = "true",
+    agent_uid: int = 1000,
+    wall_clock_limit_ms: int = 30_000,
+) -> Runner:
+    inputs, commit = bundle_dir
+    run = RunInput(
+        run_id="contract-run",
+        base_commit=commit,
+        task=task,
+        microbox_image="microbox-base",
+        profiles=("amp-forwarder",),
+        agent_uid=agent_uid,
+        wall_clock_limit_ms=wall_clock_limit_ms,
+    )
+    return Runner(
+        run,
+        input_dir=inputs,
+        work_dir=tmp_path / "work",
+        msb_dir=tmp_path / "no-msb",
+        microbox=str(microbox),
+        forwarder=forwarder,
+        forwarder_wait_s=2,
+        uid=RUNNER_UID,
+    )
+
+
+def summary_of(document: dict[str, object]) -> dict[str, object]:
+    return cast(dict[str, object], document["summary"])
+
+
+def calls(tmp_path: Path) -> list[list[str]]:
+    log = tmp_path / "work" / "microbox-calls.jsonl"
+    if not log.exists():
+        return []
+    return [json.loads(line) for line in log.read_text().splitlines()]
+
+
+def test_microbox_never_runs_under_the_guest_agent_uid(
+    tmp_path: Path, bundle_dir: tuple[Path, str], microbox: Path, forwarder: tuple[str, int]
+) -> None:
+    runner = make_runner(tmp_path, bundle_dir, microbox, forwarder, agent_uid=RUNNER_UID)
+
+    document = runner.execute().document()
+
+    assert calls(tmp_path) == [], "microbox ran although its UID is the agent's"
+    summary = summary_of(document)
+    assert summary["status"] == "internal_error"
+    assert "the guest agent's UID" in str(summary["error"])
+    assert document["patch"] == ""
+
+
+def test_the_runner_runs_microbox_with_the_run_and_relabels_its_events(
+    tmp_path: Path, bundle_dir: tuple[Path, str], microbox: Path, forwarder: tuple[str, int]
+) -> None:
+    runner = make_runner(tmp_path, bundle_dir, microbox, forwarder, task="echo hi > x")
+
+    document = runner.execute().document()
+
+    [call] = calls(tmp_path)
+    _, commit = bundle_dir
+    assert call[0] == "run"
+    assert call[call.index("--base") + 1] == commit
+    assert call[call.index("--image") + 1] == "microbox-base"
+    assert call[call.index("--profile") + 1] == "amp-forwarder"
+    assert "--json" in call
+    # microbox runs in a checkout of the base commit.
+    assert git(tmp_path / "work" / "repo", "rev-parse", "HEAD").strip() == commit
+    events = [json.loads(line) for line in str(document["events"]).splitlines()]
+    assert [e["type"] for e in events] == ["run_started", "denial", "run_finished"]
+    assert {e["run_id"] for e in events} == {"contract-run"}
+    assert {e["microbox_run_id"] for e in events} == {"20261220T120000Z-00000000000000aa"}
+    summary = summary_of(document)
+    assert (summary["status"], summary["exit_code"], summary["run_id"]) == (
+        "succeeded",
+        0,
+        "contract-run",
+    )
+    assert document["patch"] != ""
+    assert cast(dict[str, object], document["runner"])["uid"] == RUNNER_UID
+
+
+def test_a_failed_agent_keeps_no_patch(
+    tmp_path: Path, bundle_dir: tuple[Path, str], microbox: Path, forwarder: tuple[str, int]
+) -> None:
+    runner = make_runner(tmp_path, bundle_dir, microbox, forwarder, task="fail")
+
+    document = runner.execute().document()
+
+    summary = summary_of(document)
+    assert (summary["status"], summary["exit_code"]) == ("agent_failed", 7)
+    assert document["patch"] == ""
+
+
+def test_the_wall_clock_limit_stops_the_box_and_is_recorded(
+    tmp_path: Path, bundle_dir: tuple[Path, str], microbox: Path, forwarder: tuple[str, int]
+) -> None:
+    runner = make_runner(
+        tmp_path, bundle_dir, microbox, forwarder, task="sleep", wall_clock_limit_ms=1000
+    )
+    started = time.monotonic()
+
+    document = runner.execute().document()
+
+    assert time.monotonic() - started < 15
+    assert [call[:2] for call in calls(tmp_path)] == [["run", "--task"], ["stop", "--all"]]
+    events = [json.loads(line) for line in str(document["events"]).splitlines()]
+    assert [e["type"] for e in events] == ["run_started", "limit_reached", "run_finished"]
+    limit, finished = events[1], events[2]
+    assert (limit["limit"], limit["limit_ms"], limit["recorded_by"]) == (
+        "wall_clock",
+        1000,
+        RECORDED_BY,
+    )
+    assert (finished["status"], finished["exit_code"]) == ("limit_reached", 5)
+    assert {e["run_id"] for e in events} == {"contract-run"}
+    assert document["patch"] == ""
+
+
+def test_without_the_forwarder_the_run_does_not_start(
+    tmp_path: Path, bundle_dir: tuple[Path, str], microbox: Path
+) -> None:
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        closed = ("127.0.0.1", int(probe.getsockname()[1]))
+    runner = make_runner(tmp_path, bundle_dir, microbox, closed)
+
+    document = runner.execute().document()
+
+    assert calls(tmp_path) == []
+    summary = summary_of(document)
+    assert summary["status"] == "internal_error"
+    assert "forwarder" in str(summary["error"])
+
+
+def test_a_missing_base_commit_ends_the_run_before_microbox(
+    tmp_path: Path, bundle_dir: tuple[Path, str], microbox: Path, forwarder: tuple[str, int]
+) -> None:
+    inputs, _ = bundle_dir
+    runner = make_runner(tmp_path, (inputs, "0" * 40), microbox, forwarder)
+
+    summary = summary_of(runner.execute().document())
+
+    assert summary["status"] == "internal_error"
+    assert calls(tmp_path) == []
+
+
+def test_the_agent_gets_the_dummy_key_and_the_forwarder_and_the_task_unchanged(
+    tmp_path: Path,
+) -> None:
+    task = "printf '%s %s ' \"$ANTHROPIC_API_KEY\" \"$ANTHROPIC_BASE_URL\"; echo 'it''s'"
+
+    done = subprocess.run(  # noqa: S603 - the command the runner gives microbox
+        ["/bin/sh", "-c", agent_command(task)],
+        capture_output=True,
+        text=True,
+        check=True,
+        env={"PATH": os.environ["PATH"]},
+    )
+
+    assert done.stdout == f"{MODEL_KEY} {MODEL_BASE_URL} its\n"
+
+
+def test_relabel_keeps_microbox_id_and_drops_what_is_not_a_record() -> None:
+    raw = b'{"schema_version":1,"run_id":"m-1","type":"run_started"}\nnot json\n[1]\n\n'
+
+    assert relabel(raw, "amp-1") == [
+        {"schema_version": 1, "run_id": "amp-1", "type": "run_started", "microbox_run_id": "m-1"}
+    ]
+
+
+def test_the_result_line_survives_other_log_lines() -> None:
+    document: dict[str, object] = {"result_version": 1, "summary": {"status": "succeeded"}}
+    log = f"msb: starting\n{result_line(document)}\nforwarder stopped\n"
+
+    assert parse_result(log) == document
+    assert parse_result("no result here\n") is None
+
+
+def test_the_gate_waits_for_the_policy_and_fails_if_it_never_comes() -> None:
+    listening = socket.create_server(("127.0.0.1", 0))
+    reachable = f"127.0.0.1:{listening.getsockname()[1]}"
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        blocked = f"127.0.0.1:{probe.getsockname()[1]}"
+    try:
+        assert not wait_for_policy(reachable, timeout_s=1.5, interval_s=0.1)
+        assert wait_for_policy(blocked, timeout_s=5, interval_s=0.1)
+    finally:
+        listening.close()
+
+
+def test_microbox_never_runs_as_root(
+    tmp_path: Path, bundle_dir: tuple[Path, str], microbox: Path, forwarder: tuple[str, int]
+) -> None:
+    runner = make_runner(tmp_path, bundle_dir, microbox, forwarder)
+    runner.uid = 0
+
+    summary = runner.execute().document()["summary"]
+
+    assert calls(tmp_path) == []
+    assert isinstance(summary, dict)
+    assert summary["status"] == "internal_error"
+
+
+def test_the_runner_reports_its_seccomp_mode_and_apparmor_label(tmp_path: Path) -> None:
+    proc = tmp_path / "proc"
+    (proc / "attr").mkdir(parents=True)
+    (proc / "status").write_text("Name:\tpython\nSeccomp:\t2\nSeccomp_filters:\t1\n")
+    (proc / "attr" / "current").write_text("cri-containerd.apparmor.d (enforce)\n")
+
+    assert confinement(proc) == {
+        "seccomp": "2",
+        "apparmor": "cri-containerd.apparmor.d (enforce)",
+    }

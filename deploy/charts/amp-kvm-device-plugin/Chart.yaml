@@ -1,0 +1,6 @@
+apiVersion: v2
+name: amp-kvm-device-plugin
+description: "Full mode: /dev/kvm as an extended resource (squat.ai/kvm) through generic-device-plugin, so a run pod gets it without privilege (ADR-0010)."
+type: application
+version: 0.1.0
+appVersion: "0.2.0"

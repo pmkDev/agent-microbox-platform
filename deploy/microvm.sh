@@ -1,0 +1,100 @@
+# shellcheck shell=bash
+# Full mode's microVM backend, for ./setup (docs/microvm-backend.md). Sourced after
+# deploy/lib.sh.
+#
+# - amp_microvm_kvm_group: the GID that owns /dev/kvm, for the run pods'
+#   supplementalGroups (the device plugin passes the node in with the host's owner and
+#   mode).
+# - amp_microvm_forwarder_tls: the forwarder's TLS certificate for
+#   host.microsandbox.internal (Secret amp-runs/amp-forwarder-tls, type kubernetes.io/tls)
+#   and the CA microbox verifies it with (ConfigMap amp-runs/amp-forwarder-ca, key ca.pem,
+#   which the run pods mount at /var/run/amp/forwarder/ca.pem, the path of microbox's
+#   amp-forwarder profile). The CA's key exists only while this function runs: nothing
+#   can sign another certificate the box would trust for the forwarder.
+
+AMP_FORWARDER_NAME=host.microsandbox.internal
+AMP_FORWARDER_TLS_SECRET=amp-forwarder-tls
+AMP_FORWARDER_CA_CONFIGMAP=amp-forwarder-ca
+# Valid long enough for a local platform; ./teardown removes both with amp-runs.
+AMP_FORWARDER_TLS_DAYS=3650
+
+amp_microvm_kvm_group() {
+  local gid
+  gid=$(stat -c %g /dev/kvm 2>/dev/null || echo 0)
+  # 0 means none: the root group is never handed to a run pod (the chart leaves
+  # supplementalGroups out), so such a device must be world-writable, as on CI runners.
+  printf '%s\n' "$gid"
+}
+
+# amp_microvm_forwarder_tls_present: both objects exist, and the certificate is for the
+# forwarder's name and chains to the CA.
+amp_microvm_forwarder_tls_present() {
+  local scratch ok=1
+  amp_kubectl get secret --namespace amp-runs "$AMP_FORWARDER_TLS_SECRET" >/dev/null 2>&1 || return 1
+  amp_kubectl get configmap --namespace amp-runs "$AMP_FORWARDER_CA_CONFIGMAP" >/dev/null 2>&1 || return 1
+  scratch=$(mktemp -d)
+  amp_kubectl get configmap --namespace amp-runs "$AMP_FORWARDER_CA_CONFIGMAP" \
+    --output jsonpath='{.data.ca\.pem}' >"$scratch/ca.pem"
+  amp_kubectl get secret --namespace amp-runs "$AMP_FORWARDER_TLS_SECRET" \
+    --output jsonpath='{.data.tls\.crt}' | base64 -d >"$scratch/tls.crt"
+  openssl verify -CAfile "$scratch/ca.pem" -verify_hostname "$AMP_FORWARDER_NAME" \
+    "$scratch/tls.crt" >/dev/null 2>&1 || ok=0
+  rm -rf "$scratch"
+  [ "$ok" = 1 ]
+}
+
+amp_microvm_forwarder_tls() {
+  command -v openssl >/dev/null 2>&1 ||
+    amp_die "full mode needs openssl to make the forwarder's TLS certificate" \
+      "On Debian or Ubuntu: sudo apt-get install -y openssl"
+  if amp_microvm_forwarder_tls_present; then
+    amp_already "the forwarder's certificate for $AMP_FORWARDER_NAME and its CA (amp-runs)"
+    return
+  fi
+  local scratch
+  scratch=$(mktemp -d)
+  chmod 0700 "$scratch"
+  (
+    cd "$scratch" || exit 1
+    umask 077
+    openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \
+      -keyout ca.key -out ca.pem -days "$AMP_FORWARDER_TLS_DAYS" \
+      -subj "/CN=AMP forwarder CA" \
+      -addext "basicConstraints=critical,CA:TRUE" -addext "keyUsage=critical,keyCertSign" 2>/dev/null
+    openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \
+      -keyout tls.key -out tls.csr -subj "/CN=$AMP_FORWARDER_NAME" 2>/dev/null
+    printf 'subjectAltName=DNS:%s\nbasicConstraints=CA:FALSE\nkeyUsage=digitalSignature\nextendedKeyUsage=serverAuth\n' \
+      "$AMP_FORWARDER_NAME" >tls.ext
+    openssl x509 -req -in tls.csr -CA ca.pem -CAkey ca.key -CAcreateserial \
+      -days "$AMP_FORWARDER_TLS_DAYS" -extfile tls.ext -out tls.crt 2>/dev/null
+    # The CA's key goes now: nothing else is ever signed with it.
+    rm -f ca.key ca.srl tls.csr
+  )
+  amp_kubectl delete secret --namespace amp-runs "$AMP_FORWARDER_TLS_SECRET" --ignore-not-found >/dev/null
+  amp_kubectl delete configmap --namespace amp-runs "$AMP_FORWARDER_CA_CONFIGMAP" --ignore-not-found >/dev/null
+  # From files, so the key is never on a command line.
+  amp_kubectl create secret tls --namespace amp-runs "$AMP_FORWARDER_TLS_SECRET" \
+    --cert "$scratch/tls.crt" --key "$scratch/tls.key" >/dev/null
+  amp_kubectl label secret --namespace amp-runs "$AMP_FORWARDER_TLS_SECRET" app.kubernetes.io/part-of=amp >/dev/null
+  amp_kubectl create configmap --namespace amp-runs "$AMP_FORWARDER_CA_CONFIGMAP" \
+    --from-file "ca.pem=$scratch/ca.pem" >/dev/null
+  rm -rf "$scratch"
+  amp_kubectl label configmap --namespace amp-runs "$AMP_FORWARDER_CA_CONFIGMAP" app.kubernetes.io/part-of=amp >/dev/null
+  amp_did "the forwarder's certificate for $AMP_FORWARDER_NAME (Secret amp-runs/$AMP_FORWARDER_TLS_SECRET)" \
+    "and its CA (ConfigMap amp-runs/$AMP_FORWARDER_CA_CONFIGMAP); the CA's key is gone"
+}
+
+# amp_microvm_wait_for_kvm: the device plugin has registered /dev/kvm with the kubelet.
+amp_microvm_wait_for_kvm() {
+  local count=""
+  for _ in $(seq 60); do
+    count=$(amp_kubectl get nodes --output jsonpath='{.items[0].status.allocatable.squat\.ai/kvm}' 2>/dev/null || true)
+    [ -n "$count" ] && [ "$count" != 0 ] && break
+    sleep 2
+  done
+  if [ -z "$count" ] || [ "$count" = 0 ]; then
+    amp_die "the node offers no squat.ai/kvm: the KVM device plugin did not register /dev/kvm" \
+      "Look: KUBECONFIG=$AMP_KUBECONFIG k3s kubectl logs --namespace kube-system daemonset/amp-kvm-device-plugin"
+  fi
+  amp_ok "the node offers /dev/kvm to $count run pod(s) at once (squat.ai/kvm)"
+}

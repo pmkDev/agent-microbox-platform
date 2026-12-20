@@ -6,7 +6,7 @@ The first hop of a boxed agent's model path ([ADR-0002](../../docs/adr/0002-mode
 forwarder --config /etc/forwarder/config.toml --run-id run-7f3a
 ```
 
-The configuration is the same for every run; the run id comes from the run's Job.
+The configuration is the same for every run; the run id comes from the run's Job. In full mode the run pod runs it as a native sidecar with ConfigMap `amp-runs/amp-forwarder` as its configuration, Secret `amp-runs/amp-forwarder-tls` as its certificate and key, and a projected token for the audience `amp-pii-service` ([microVM backend](../../docs/microvm-backend.md)).
 
 ## Behaviour
 
@@ -48,6 +48,7 @@ Log lines go to stderr, one JSON object per line. They never contain headers, bo
 |---|---|
 | `listening` | `addr`, `run_id` |
 | `request` | `method`, `path`, `status`, `latency_ms` (until the body ended), `upstream` (`pii-service`, or `null` for a refused request), `run_id` |
+| `tls_established` | `alpn`: the protocol the TLS handshake negotiated, `http/1.1`, or `null` when the client offered none |
 | `tls_handshake_failed` | none |
 | `credential_reloaded` | none: the token file changed |
 | `credential_reload_failed` | `reason`: `unreadable`, `empty` or `malformed` |
@@ -71,5 +72,5 @@ Build `Dockerfile` from the repository root: `docker build -f crates/forwarder/D
 
 ## Tests
 
-- `cargo test -p forwarder` runs the named security tests against the real binary, over TLS with a test CA made by the `openssl` command line tool: the agent's credential never passes, every call carries the run id and the current service-account token (rotation included), unknown paths are refused, streaming is not buffered, TLS only for the host-service name, no token in any log, and fail-closed start.
+- `cargo test -p forwarder` runs the named security tests against the real binary, over TLS with a test CA made by the `openssl` command line tool: the agent's credential never passes, every call carries the run id and the current service-account token (rotation included), unknown paths are refused, streaming is not buffered, TLS only for the host-service name, ALPN picks HTTP/1.1 also for a client that prefers h2 (an h2-only client gets no connection) and each handshake logs its protocol, no token in any log, and fail-closed start. The microVM backend's T2 checks the same `tls_established` lines of a real run pod: the runtime's connection negotiates HTTP/1.1 ([microVM backend](../../docs/microvm-backend.md#what-the-tests-prove)).
 - `uv run pytest crates/forwarder` builds the forwarder and the key proxy with cargo and runs the hop conformance suite, streaming included, through forwarder -> PII service -> key proxy -> mock model, with the PII service streaming and buffering. The PII service runs in process with the deployed detector and a static verifier for the forwarder's dummy token. It also proves that the PII service attributes the pseudonym session to the run id.

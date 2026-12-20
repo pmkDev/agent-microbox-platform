@@ -247,6 +247,7 @@ def _sandbox_scenario(
             args.scenario,
             workspace=args.workspace or SCENARIO_WORKSPACE,
             base=args.base or SCENARIO_BASE_COMMIT,
+            timeout=args.timeout,
         )
     except ScenarioError as error:
         print(f"amp: scenario {args.scenario}: {error}", file=err)
