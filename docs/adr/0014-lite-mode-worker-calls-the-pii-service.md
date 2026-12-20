@@ -1,6 +1,6 @@
 # ADR-0014: In local lite mode the Worker calls the PII service as a forwarder
 
-- Status: proposed (the owner decided on 2026-12-20 that lite mode's model calls take the PII service and the key proxy, ticket [#27](https://github.com/pmkDev/agent-microbox-platform/issues/27); this record's mechanism awaits acceptance)
+- Status: accepted (owner decision, 2026-12-20: the mechanism below, and the host firewall closing Docker's random published-port range to all but loopback and the default bridge while lite mode is set up; ticket [#27](https://github.com/pmkDev/agent-microbox-platform/issues/27))
 - Date: 2026-12-20
 - Spec: [Solution](../spec/amp.md#solution) ("Every model call, from the RAG agent or from a coding agent in a box, takes the same path"), [Modes, platforms and machine](../spec/amp.md#modes-platforms-and-machine) ("Only the `SandboxBackend` implementation differs"), [Components](../spec/amp.md#components); amends [ADR-0003](0003-two-sandbox-backends.md) for local lite mode; builds on [ADR-0002](0002-model-path-forwarder-pii-service-key-proxy.md) and [ADR-0006](0006-no-real-credential-on-developer-machine.md)
 

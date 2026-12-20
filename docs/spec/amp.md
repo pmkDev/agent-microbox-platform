@@ -105,7 +105,7 @@ Every building block ships its evidence as code: VHS tapes, Playwright shots, ev
 44. As a security reviewer, I want each agent's image, profiles and secret source defined in a reviewed agent definition read from deployed configuration, never from request input, so that a caller cannot grant an agent more access.
 45. As a security reviewer, I want each workspace's allowlist to come from its `.microbox.toml` at the base commit, as agent-microbox does, so that per-task access stays reviewed.
 46. As a developer, I want a small `amp` CLI that reaches the cluster-internal sandbox service API through a port-forward, so that I can start and inspect runs without exposing the API.
-47. As a developer, I want lite mode's container backend to block every host without an outbound handler and to inject the model credential in the Worker, so that lite mode keeps deny-by-default egress and credentials outside the sandbox.
+47. As a developer, I want lite mode's container backend to block every host without an outbound handler and to keep the model credential outside the sandbox: the live demo's Worker injects it, and locally the Worker hands each model call to the PII service as the run's forwarder ([ADR-0014](../adr/0014-lite-mode-worker-calls-the-pii-service.md)), so that lite mode keeps deny-by-default egress and credentials outside the sandbox.
 48. As a developer, I want a contract test proving that a forbidden host is blocked in lite mode, run against local `wrangler dev` and against the deployed Worker, so that a regression like cloudflare/sandbox-sdk#844 cannot go unnoticed.
 
 ### RAG agent and corpus
@@ -224,7 +224,7 @@ Every building block ships its evidence as code: VHS tapes, Playwright shots, ev
   - It reads agent definitions only from deployed configuration.
 - **`SandboxBackend`** (start, exec, collect, destroy):
   - **microVM backend:** agent-microbox in a Job with the forwarder.
-  - **container backend:** a Worker using Cloudflare Sandbox SDK 1.0 with `enableInternet: false`, one outbound handler per allowed host, and the Cloudflare CA trusted in the container image. The outbound handler for the model plays the key proxy's role and injects the credential from a Cloudflare secret. Locally it runs under `wrangler dev`, and the live demo runs the same Worker code.
+  - **container backend:** a Worker using Cloudflare Sandbox SDK 1.0 with `enableInternet: false`, one outbound handler per allowed host, and the Cloudflare CA trusted in the container image. In the live demo the outbound handler for the model plays the key proxy's role and injects the credential from a Cloudflare secret. Locally, under `wrangler dev`, it plays the forwarder's role instead: it sends each model call with the run's id and the Worker's own token to the PII service, and from there through the key proxy, like every other model call ([ADR-0014](../adr/0014-lite-mode-worker-calls-the-pii-service.md)). Both use the same Worker code.
   - Denial events in lite mode are logged by the handlers in the same schema the exporter reads.
 - **Exporter** (Python, a separate service): reads stored event files and run summaries and exposes `/metrics` (denials by destination and type, first-seen hosts, run duration, exit status, secret violations). Its parser is tested against real agent-microbox event files and pins the event `schema_version` it accepts.
 - **RAG agent** (Python, FastAPI, pgvector, Anthropic SDK, Langfuse SDK):
