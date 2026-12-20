@@ -1,6 +1,6 @@
 # ADR-0010: The live demo's deploy credential
 
-- Status: proposed (needs the owner's decision: it deviates from "short-lived credentials" in the spec and ADR-0006)
+- Status: accepted (owner decision, 2026-12-20; a deliberate deviation from "short-lived credentials" in the spec and ADR-0006)
 - Date: 2026-12-20
 - Spec: [Live demo](../spec/amp.md#live-demo-lite-mode-on-cloudflare) ("Deployment happens only from CI with short-lived credentials"); ADR-0006; ticket [#22](https://github.com/pmkDev/agent-microbox-platform/issues/22)
 

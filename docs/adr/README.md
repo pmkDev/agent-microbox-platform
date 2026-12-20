@@ -13,4 +13,4 @@ One file per decision, `NNNN-short-title.md`, with status, date, context, decisi
 | [0007](0007-drift-split-by-data-location.md) | Drift split by data location, with a run-count baseline |
 | [0008](0008-invented-corpus-as-public-default.md) | The invented corpus as the public default |
 | [0009](0009-typescript-for-the-container-backend-worker.md) | TypeScript for the container backend's Worker (proposed) |
-| [0010](0010-live-demo-deploy-credential.md) | The live demo's deploy credential: a scoped, expiring Cloudflare token in a protected environment (proposed) |
+| [0010](0010-live-demo-deploy-credential.md) | The live demo's deploy credential: a scoped, expiring Cloudflare token in a protected environment |

@@ -1,6 +1,6 @@
 # Live demo (lite mode on Cloudflare)
 
-Status: built and tested locally; deployed only by CI from `main` ([`.github/workflows/live-demo.yml`](../.github/workflows/live-demo.yml)), after the owner's setup below. Spec: [Live demo](spec/amp.md#live-demo-lite-mode-on-cloudflare), user stories 37 to 39 and 64 to 72, building block 9; ticket [#22](https://github.com/pmkDev/agent-microbox-platform/issues/22). Credentials: [ADR-0010](adr/0010-live-demo-deploy-credential.md) (proposed).
+Status: built and tested locally; deployed only by CI from `main` ([`.github/workflows/live-demo.yml`](../.github/workflows/live-demo.yml)), after the owner's setup below. Spec: [Live demo](spec/amp.md#live-demo-lite-mode-on-cloudflare), user stories 37 to 39 and 64 to 72, building block 9; ticket [#22](https://github.com/pmkDev/agent-microbox-platform/issues/22). Credentials: [ADR-0010](adr/0010-live-demo-deploy-credential.md) (accepted).
 
 **The demo runs containers, not microVMs.** Containers share the host kernel and isolate less than full mode's microVMs; the page says so first. It is lite mode's [container backend](container-backend.md) on Cloudflare Containers, with the limits in [limits](limits.md#live-demo-limits).
 
