@@ -97,15 +97,15 @@ AMP's own images are referenced as `localhost/amp/<name>:<tag>` with `imagePullP
 | sandbox service, exporter | nobody (the CLI comes through a port-forward); with monitoring, Prometheus on the exporter's metrics port | nothing |
 | PII service and RAG agent metrics ports | with monitoring, Prometheus | |
 | RAG agent, with monitoring | | also Langfuse's web server |
-| Prometheus (`amp-monitoring`) | Grafana | AMP's metrics ports, Alertmanager, the API server (service discovery) |
-| Alertmanager | Prometheus, Grafana, alert test pods | HTTPS (443) outside the cluster and the private ranges (the Slack webhook), and pods labelled `amp.pmkdev.github.io/alert-receiver=true` |
+| Prometheus (`amp-monitoring`) | Grafana | AMP's metrics targets, each on its metrics port only (pods labelled `amp.pmkdev.github.io/metrics-port=<port>`: the PII service and RAG agent on 9090, the exporter on 9464), Alertmanager, the API server (service discovery) |
+| Alertmanager | Prometheus, Grafana, alert test pods | HTTPS (443) to any address outside the cluster and the private ranges: meant for the Slack webhook, but a NetworkPolicy cannot name a host, so any public HTTPS host ([limits](limits.md#monitoring-limits)); and pods labelled `amp.pmkdev.github.io/alert-receiver=true` on port 8080 (values `alertmanager.localReceivers.ports`) |
 | Grafana | nobody (a port-forward) | Prometheus, Alertmanager |
 | Prometheus operator | nobody | the API server |
 | Langfuse web | the RAG agent (and a port-forward) | its Postgres, Redis, ClickHouse, MinIO |
 | Langfuse worker | nobody | its Postgres, Redis, ClickHouse, MinIO |
 | its Postgres, Redis, ClickHouse, MinIO | Langfuse web and worker (MinIO also its bucket-init Job) | nothing |
 
-Every pod also reaches cluster DNS. The API server rule names its real address, because a NetworkPolicy sees the address behind the `kubernetes` Service; setup reads it from the cluster and passes it as a state value. [`deploy/check-network-policies.sh`](../deploy/check-network-policies.sh) proves the table with probe pods that wear each component's labels. It reads the key proxy's upstream from its deployed configuration: with Ollama, the key proxy must reach Ollama and no longer the mock, and no other pod may reach Ollama.
+Every pod also reaches cluster DNS. The API server rule names its real address, because a NetworkPolicy sees the address behind the `kubernetes` Service; setup reads it from the cluster and passes it as a state value. The table is checked twice. In T1, [`packages/amp-charts`](../packages/amp-charts/README.md) renders AMP's releases of the helmfile with the pinned helm, as setup applies them, and decides each connection of the table by Kubernetes's NetworkPolicy rules, with and without monitoring and with Ollama. In T2, [`deploy/check-network-policies.sh`](../deploy/check-network-policies.sh) proves it with probe pods that wear each component's labels. It reads the key proxy's upstream from its deployed configuration: with Ollama, the key proxy must reach Ollama and no longer the mock, and no other pod may reach Ollama.
 
 ## Monitoring
 

@@ -9,7 +9,10 @@ spec:
     matchLabels: {{- include "amp-pii-service.selector" . | nindent 6 }}
   template:
     metadata:
-      labels: {{- include "amp-pii-service.labels" . | nindent 8 }}
+      labels:
+        {{- include "amp-pii-service.labels" . | nindent 8 }}
+        # A metrics target: Prometheus's egress (amp-monitoring-base) reaches this port only.
+        amp.pmkdev.github.io/metrics-port: {{ .Values.metricsPort | quote }}
     spec:
       serviceAccountName: {{ .Release.Name }}
       securityContext: {{- include "amp-pii-service.podSecurityContext" . | nindent 8 }}
