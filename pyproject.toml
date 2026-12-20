@@ -9,6 +9,8 @@ dev = [
     "pip-audit==2.10.1",
     "pyright==1.1.414",
     "pytest==9.2.0",
+    # amp-eval's tests read .github/workflows/evals.yml; already in uv.lock (amp-charts').
+    "pyyaml==6.0.5",
     "ruff==0.17.7",
 ]
 
