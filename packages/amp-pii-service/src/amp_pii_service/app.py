@@ -15,6 +15,10 @@ For every call, in this order:
 5. The JSON answer is re-identified and returned with the upstream's status. An event
    stream is re-identified while it streams, or buffered and replayed
    (:mod:`amp_pii_service.streaming`).
+6. A forwarder's answer also says how many PII values its request held
+   (:data:`PII_DETECTIONS_HEADER`, a count and nothing else): the forwarder logs it, and
+   the run's PII detection rate, a drift signal, is computed from those log lines. Only an
+   answer that came from the upstream carries it.
 
 ``POST /amp/v1/pseudonymize`` takes steps 1 to 3 too and gives the RAG agent texts for
 its traces in pseudonymized form, with the session's pseudonyms and counts per entity
@@ -60,6 +64,9 @@ _FORWARDED_REQUEST_HEADERS = ("anthropic-version", "anthropic-beta", "accept", "
 #: Response headers passed back to the caller.
 _PASSED_BACK = ("request-id", "retry-after", "cache-control")
 _PASSED_BACK_PREFIXES = ("anthropic-ratelimit-",)
+#: The response header that tells a forwarder how many PII values were detected in its
+#: request. The forwarder removes it before the answer goes on to the box.
+PII_DETECTIONS_HEADER = "x-amp-pii-detections"
 _SESSION_ID = SESSION_ID
 _UPSTREAM_TIMEOUT = httpx.Timeout(600.0, connect=10.0)
 _STREAM_BROKEN = (
@@ -190,7 +197,7 @@ def create_app(
         admitted = await admit(request)
         if isinstance(admitted, Response):
             return admitted
-        _, key = admitted
+        caller, key = admitted
         log_fields: dict[str, object] = request.state.log_fields
         try:
             body = json.loads(await request.body())
@@ -230,6 +237,8 @@ def create_app(
             for name, value in answer.headers.items()
             if name in _PASSED_BACK or name.startswith(_PASSED_BACK_PREFIXES)
         }
+        if caller.kind == "forwarder":
+            passed[PII_DETECTIONS_HEADER] = str(len(findings))
         content_type = answer.headers.get("content-type", "")
         if answer.status_code == 200 and content_type.startswith("text/event-stream"):
             return StreamingResponse(

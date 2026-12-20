@@ -15,9 +15,9 @@ export const MAX_VISITOR_TEXT = 500;
 const MAX_OUTPUT_TOKENS = 300;
 const SYSTEM = [
   "You answer a short message from a visitor of a public demo.",
-  "Personal data in it has been replaced by placeholders such as [[PERSON_ab3cde]].",
+  "Personal data in it has been replaced by pseudonyms such as [[PERSON_ab3cde]].",
   "Reply in at most two sentences, in the language of the message.",
-  "Address people and refer to data by their placeholders, written exactly as given.",
+  "Address people and refer to data by their pseudonyms, written exactly as given.",
 ].join(" ");
 
 export type PiiFetch = (request: Request) => Promise<Response>;

@@ -4,7 +4,7 @@ version = "0.1.0"
 description = "The amp command line: start, list and kill runs through the sandbox service."
 license = "Apache-2.0"
 requires-python = ">=3.13"
-dependencies = ["amp-sandbox", "httpx2>=2.18,<3"]
+dependencies = ["amp-common", "amp-sandbox", "httpx2>=2.18,<3"]
 
 [project.optional-dependencies]
 # `amp eval` runs the PII detector and its spaCy models; the run commands do not need them.
@@ -14,6 +14,7 @@ eval = ["amp-eval"]
 amp = "amp_cli.main:entrypoint"
 
 [tool.uv.sources]
+amp-common = { workspace = true }
 amp-eval = { workspace = true }
 amp-sandbox = { workspace = true }
 

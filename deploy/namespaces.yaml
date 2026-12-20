@@ -1,5 +1,5 @@
 # The namespaces AMP runs in. ./setup applies this file before `helmfile apply`, because
-# the placeholder secrets must exist before the key proxy starts and Helm releases live in
+# the dummy secrets must exist before the key proxy starts and Helm releases live in
 # these namespaces; ./teardown deletes them last. All three enforce the restricted Pod
 # Security Standard: no root, no privilege escalation, no host access.
 apiVersion: v1

@@ -66,10 +66,16 @@ def events(
     return "".join(json.dumps(r) + "\n" for r in records).encode()
 
 
-def metadata(rid: str, scenario: str | None) -> bytes:
-    return json.dumps(
-        {"amp_run_metadata": 1, "run_id": rid, "scenario": scenario, "agent": "claude-code"}
-    ).encode()
+def metadata(rid: str, scenario: str | None, pii: dict[str, int] | None = None) -> bytes:
+    record: dict[str, object] = {
+        "amp_run_metadata": 1,
+        "run_id": rid,
+        "scenario": scenario,
+        "agent": "claude-code",
+    }
+    if pii is not None:
+        record["pii"] = pii
+    return json.dumps(record).encode()
 
 
 def store_run(
@@ -80,12 +86,15 @@ def store_run(
     denied: list[str] | None = None,
     allowed: list[str] | None = None,
     seconds: float = 1.0,
+    pii: tuple[int, int] | None = None,
 ) -> str:
+    """Stores run ``n``; ``pii`` is (model requests, PII values detected in them)."""
     rid = run_id(n)
     (directory / f"{rid}.jsonl").write_bytes(
         events(rid, denied=denied or [], allowed=tuple(allowed or ()), seconds=seconds)
     )
-    (directory / f"{rid}.run.json").write_bytes(metadata(rid, scenario))
+    counts = None if pii is None else {"model_requests": pii[0], "detections": pii[1]}
+    (directory / f"{rid}.run.json").write_bytes(metadata(rid, scenario, counts))
     return rid
 
 
@@ -247,3 +256,74 @@ def test_the_sandbox_service_layout_is_read_with_its_run_metadata(tmp_path: Path
     assert series(samples, "amp_drift_baseline_runs") == {labels(scenario="forbidden-host"): 1}
     assert by_signal(samples, "amp_drift_latest", "forbidden-host")["duration_seconds"] == 20
     assert series(samples, "amp_microbox_runs_total")[labels(status="succeeded")] == 2
+
+
+def test_the_pii_detection_rate_is_detections_per_model_request(tmp_path: Path) -> None:
+    # Runs 0 and 2 called the model through the PII service: 10 values in 2 requests (5.0
+    # per request) and 12 in 4 (3.0). Run 1 made no model call and has no rate: it is not
+    # in the rate's baseline, though it is in the other signals'. Run 3 is the newest.
+    store_run(tmp_path, 0, "pii-round-trip", pii=(2, 10))
+    store_run(tmp_path, 1, "pii-round-trip")
+    store_run(tmp_path, 2, "pii-round-trip", pii=(4, 12))
+    store_run(tmp_path, 3, "pii-round-trip", pii=(2, 2))
+
+    samples = exported(tmp_path)
+
+    assert by_signal(samples, "amp_drift_latest", "pii-round-trip")["pii_detection_rate"] == 1.0
+    rate = {
+        name: by_signal(samples, f"amp_drift_baseline_{name}", "pii-round-trip")[
+            "pii_detection_rate"
+        ]
+        for name in ("mean", "stddev", "min", "max")
+    }
+    assert rate == {"mean": 4.0, "stddev": 1.0, "min": 3.0, "max": 5.0}
+    assert series(samples, "amp_drift_baseline_runs") == {labels(scenario="pii-round-trip"): 3}
+    assert by_signal(samples, "amp_drift_baseline_signal_runs", "pii-round-trip") == {
+        "denied_hosts": 3,
+        "first_seen_hosts": 3,
+        "duration_seconds": 3,
+        "pii_detection_rate": 2,
+    }
+
+
+def test_a_newest_run_without_model_calls_has_no_pii_detection_rate(tmp_path: Path) -> None:
+    # Nothing to compare: no rate for the newest run, so no alert can fire on it, while its
+    # baseline's statistics still show.
+    store_run(tmp_path, 0, "coding-task", pii=(1, 0))
+    store_run(tmp_path, 1, "coding-task")
+
+    samples = exported(tmp_path)
+
+    assert "pii_detection_rate" not in by_signal(samples, "amp_drift_latest", "coding-task")
+    assert by_signal(samples, "amp_drift_baseline_max", "coding-task")["pii_detection_rate"] == 0
+    assert (
+        by_signal(samples, "amp_drift_baseline_signal_runs", "coding-task")["pii_detection_rate"]
+        == 1
+    )
+
+
+@pytest.mark.parametrize(
+    "pii",
+    [
+        {"model_requests": 0, "detections": 0},
+        {"model_requests": -1, "detections": 0},
+        {"model_requests": 1, "detections": -1},
+        {"model_requests": True, "detections": 0},
+        {"model_requests": 1, "detections": 1.5},
+        {"model_requests": 1},
+        {"model_requests": 1, "detections": 2**63},
+        ["model_requests", 1],
+    ],
+)
+def test_pii_counts_of_the_wrong_shape_reject_the_run(tmp_path: Path, pii: object) -> None:
+    rid = store_run(tmp_path, 0, "pii-round-trip")
+    (tmp_path / f"{rid}.run.json").write_bytes(
+        json.dumps(
+            {"amp_run_metadata": 1, "run_id": rid, "scenario": "pii-round-trip", "pii": pii}
+        ).encode()
+    )
+
+    samples = exported(tmp_path)
+
+    assert series(samples, "amp_exporter_parse_errors_total")[labels(reason="invalid_record")] == 1
+    assert series(samples, "amp_drift_baseline_runs") == {}

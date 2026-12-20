@@ -2,7 +2,8 @@
 
 The sandbox service stores each run's event file, run summary and AMP's run metadata (the
 scenario). :class:`RunStore` is the small interface the exporter needs from that storage.
-Two layouts implement it, and an object-storage reader can implement it later:
+Two layouts implement it, both directories (the sandbox service's run store is a volume,
+not object storage):
 
 - :class:`FilesystemRunStore`, one flat directory: ``<run_id>.jsonl`` (the event file),
   ``<run_id>.summary.json`` (the run summary) and ``<run_id>.run.json`` (the metadata).

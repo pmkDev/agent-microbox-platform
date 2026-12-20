@@ -1,6 +1,7 @@
 """Scenario runs: ``amp run <scenario>`` against a deployed platform (spec seam 3).
 
-Only scenario (c), the PII round trip, exists so far. It calls the PII service the way a
+Scenario (c), the PII round trip; scenarios (a), (b) and (d) run through the sandbox
+service and are in :mod:`amp_cli.sandbox_scenarios`. It calls the PII service the way a
 forwarder does (the pod's audience-bound service-account token and ``X-Run-Id``) with a
 message that holds planted, invented PII, against the mock model's echo. The mock answers
 with the text it received, plain and base64-encoded; the PII service re-identifies the

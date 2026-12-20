@@ -98,7 +98,7 @@ else
     if [ ${#present[@]} -gt 0 ]; then
       amp_kubectl delete --filename "$AMP_ROOT/deploy/namespaces.yaml" --ignore-not-found \
         --wait --timeout=5m >/dev/null
-      amp_did "namespaces ${present[*]} deleted, with the placeholder secrets in them"
+      amp_did "namespaces ${present[*]} deleted, with the dummy secrets in them"
     else
       amp_already "namespaces ${AMP_NAMESPACES[*]} are gone"
     fi

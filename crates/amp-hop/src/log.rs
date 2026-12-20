@@ -1,8 +1,8 @@
 //! Log lines: one JSON object per line on stderr.
 //!
 //! Only this module writes log lines, and its callers pass only fixed event names,
-//! request metadata (method, path, status, latency, upstream, run id) and token counts. Headers
-//! and bodies never reach it.
+//! request metadata (method, path, status, latency, upstream, run id), token counts and the
+//! PII service's count of detected values. Headers and bodies never reach it.
 
 use std::io::Write;
 

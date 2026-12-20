@@ -27,6 +27,7 @@ import {
 } from "./events.ts";
 import { forwardToModel } from "./model.ts";
 import {
+  DUMMY_MODEL_KEY,
   MAX_BODY_BYTES,
   MAX_WALL_CLOCK_LIMIT_MS,
   ProtocolError,
@@ -62,7 +63,6 @@ interface SandboxProps {
 }
 
 const CA_PATH = "/etc/cloudflare/certs/cloudflare-containers-ca.crt";
-const DUMMY_MODEL_KEY = "dummy-secret-0000";
 const AGENT_USER = "agent";
 const WORKSPACE = "/workspace";
 const MAX_PATCH_BYTES = 16 * 1024 * 1024;

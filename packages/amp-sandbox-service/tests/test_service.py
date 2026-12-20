@@ -1,5 +1,6 @@
 """The sandbox service at its HTTP interface, with the fake backend (seam 2, T1)."""
 
+import dataclasses
 import json
 import subprocess
 import time
@@ -10,6 +11,7 @@ from typing import cast
 import pytest
 from amp_exporter.metrics import RunHistoryCollector
 from amp_exporter.store import SandboxServiceRunStore
+from amp_sandbox.backend import PiiCounts, RunOutputs, SandboxId
 from amp_sandbox.fake import FakeBackend
 from amp_sandbox_service.agents import ConfigError
 from amp_sandbox_service.app import create_app
@@ -417,6 +419,51 @@ def test_the_exporter_counts_stored_runs_under_agent_microbox_statuses(
             wait_for(client, client.post("/runs", json=run_body(workspace, task)).json()["run_id"])
 
     assert exported_runs_by_status(store_dir) == {"succeeded": 1, "agent_failed": 1}
+
+
+class PiiCountingBackend(FakeBackend):
+    """The fake backend, with the PII counts a backend on the PII service's path reports."""
+
+    def __init__(self, pii: PiiCounts | None) -> None:
+        super().__init__(model_credential="dummy-planted-credential-0000", wall_clock_limit_s=30)
+        self.pii = pii
+
+    def collect(self, sandbox: SandboxId) -> RunOutputs:
+        return dataclasses.replace(super().collect(sandbox), pii=self.pii)
+
+
+def test_a_runs_pii_counts_are_stored_in_its_metadata_and_become_its_detection_rate(
+    tmp_path: Path, agents_file: Path, workspace: tuple[str, str]
+) -> None:
+    store_dir = tmp_path / "store"
+    backend = PiiCountingBackend(PiiCounts(model_requests=2, detections=10))
+    store = FilesystemObjectStore(store_dir)
+    body = {**run_body(workspace), "scenario": "pii-round-trip"}
+    # Fixed ids: the exporter orders runs by id, and two made in one second sort at random.
+    ids = iter(f"20261220T100000Z-{n:016x}" for n in range(1, 3))
+    app = create_app(
+        agents_file=agents_file, backend=backend, store=store, run_id=lambda: next(ids)
+    )
+    with TestClient(app) as client:
+        first = wait_for(client, client.post("/runs", json=body).json()["run_id"])
+        backend.pii = None
+        second = wait_for(client, client.post("/runs", json=body).json()["run_id"])
+
+    metadata = json.loads(store.get(cast(dict[str, str], first["outputs"])["metadata"]))
+    # Counts only: the run's metadata names no value and no entity type.
+    assert metadata["pii"] == {"model_requests": 2, "detections": 10}
+    assert "pii" not in json.loads(store.get(cast(dict[str, str], second["outputs"])["metadata"]))
+    collector = RunHistoryCollector(SandboxServiceRunStore(store_dir))
+    collector.refresh()
+    registry = CollectorRegistry()
+    registry.register(collector)
+    baseline = {
+        sample.labels["signal"]: sample.value
+        for family in text_string_to_metric_families(generate_latest(registry).decode())
+        for sample in family.samples
+        if sample.name == "amp_drift_baseline_mean"
+    }
+    assert baseline["pii_detection_rate"] == 5.0
 
 
 MICROVM_CONFIG = """
