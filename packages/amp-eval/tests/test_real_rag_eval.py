@@ -20,6 +20,7 @@ import pytest
 from amp_corpus import corpus_file
 from amp_eval.cli import EXIT_BELOW_BASELINE, EXIT_COST_CEILING, main
 from amp_eval.cost import Price
+from amp_eval.drift import decide, raised_baseline
 from amp_eval.judge import JUDGE_MODEL, judge_sha256
 from amp_eval.rag import default_dataset, load_dataset, mock_fixtures
 from amp_eval.real import AGENT_MODEL, DatasetRun, RealBaseline, default_real_baseline
@@ -249,6 +250,33 @@ def test_a_quality_drop_beyond_the_tolerance_fails_and_names_the_metric(
     summary = (reports / "summary.md").read_text(encoding="utf-8")
     assert "groundedness" in summary
     assert "below" in summary
+
+
+def test_the_drill_baseline_turns_a_good_run_into_quality_drift(
+    small: Path, tmp_path: Path, detector: Detector
+) -> None:
+    baseline = tmp_path / "rag-real.json"
+    with upstream_for(small, GOOD) as upstream:
+        amp_eval_real(
+            "--upstream", upstream.url, "--dataset", str(small), "--baseline", str(baseline),
+            "--write-baseline", detector=detector,
+        )  # fmt: skip
+    drill = tmp_path / "drill-baseline.json"
+    drill.write_text(
+        raised_baseline(RealBaseline.from_json(baseline.read_text(encoding="utf-8"))).to_json(),
+        encoding="utf-8",
+    )
+    reports = tmp_path / "report"
+    with upstream_for(small, GOOD) as upstream:
+        code, _, _ = amp_eval_real(
+            "--upstream", upstream.url, "--dataset", str(small), "--baseline", str(drill),
+            "--report-dir", str(reports), detector=detector,
+        )  # fmt: skip
+
+    assert code == EXIT_BELOW_BASELINE
+    verdict = json.loads((reports / "report.json").read_text(encoding="utf-8"))["verdict"]
+    assert verdict == "below_baseline"
+    assert decide(event="workflow_dispatch", verdict=verdict, drill=True).alert
 
 
 def test_the_run_stops_before_a_call_could_exceed_the_cost_ceiling(

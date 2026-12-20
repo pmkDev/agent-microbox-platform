@@ -13,6 +13,8 @@ set -euo pipefail
 AMP_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=deploy/lib.sh
 . "$AMP_ROOT/deploy/lib.sh"
+# shellcheck source=deploy/monitoring.sh
+. "$AMP_ROOT/deploy/monitoring.sh"
 # shellcheck source=deploy/ollama.sh
 . "$AMP_ROOT/deploy/ollama.sh"
 # shellcheck source=deploy/lite.sh
@@ -93,8 +95,10 @@ else
         --wait --timeout=5m >/dev/null
       amp_did "namespaces ${present[*]} deleted, with the placeholder secrets in them"
     else
-      amp_already "namespaces amp and amp-runs are gone"
+      amp_already "namespaces ${AMP_NAMESPACES[*]} are gone"
     fi
+    # Helm never deletes CRDs; the Prometheus operator's go if setup installed them.
+    amp_monitoring_teardown_crds
     refs=$(amp_sudo k3s ctr --namespace k8s.io images list --quiet | grep '^localhost/amp/' || true)
     if [ -n "$refs" ]; then
       # shellcheck disable=SC2086 # one reference per word
@@ -111,7 +115,11 @@ else
       [ -n "$object" ] && left+=("$object")
     done < <(amp_kubectl get clusterroles,clusterrolebindings --selector app.kubernetes.io/part-of=amp \
       --output name 2>/dev/null)
-    if amp_sudo k3s ctr --namespace k8s.io images list --quiet | grep -q '^localhost/amp/'; then
+    while IFS= read -r object; do
+      [ -n "$object" ] && left+=("$object")
+    done < <(amp_kubectl get clusterroles,clusterrolebindings --selector release=amp-prometheus-stack \
+      --output name 2>/dev/null)
+    if grep -q '^localhost/amp/' < <(amp_sudo k3s ctr --namespace k8s.io images list --quiet); then
       left+=("AMP images in k3s")
     fi
   fi
@@ -143,9 +151,21 @@ else
   amp_already "not there"
 fi
 
+# --- 3a. Imported corpus ----------------------------------------------------------------
+# Real postings that ./setup --corpus job-radar=... imported into the ignored local/corpus/.
+amp_step "Imported corpus in local/corpus/ (real postings, never committed)"
+if [ -e "$AMP_ROOT/local/corpus" ]; then
+  rm -rf "$AMP_ROOT/local/corpus"
+  rmdir "$AMP_ROOT/local" 2>/dev/null || true
+  amp_did "removed"
+else
+  amp_already "not there"
+fi
+
 # --- 4. Nothing left --------------------------------------------------------------------
 amp_step "Nothing left"
 [ -e "$AMP_STATE_DIR" ] && left+=("$AMP_STATE_DIR")
+[ -e "$AMP_ROOT/local/corpus" ] && left+=("$AMP_ROOT/local/corpus")
 while IFS= read -r path; do
   [ -n "$path" ] && left+=("$path")
 done < <(amp_ollama_left)

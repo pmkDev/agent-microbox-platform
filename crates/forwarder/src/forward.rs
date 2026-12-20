@@ -2,19 +2,17 @@
 //! authentication with the run's identity, and passes the PII service's answer back as it
 //! arrives.
 
-use std::pin::Pin;
 use std::sync::Arc;
-use std::task::{Context, Poll};
 use std::time::Instant;
 
 use amp_hop::credential::CredentialFile;
-use amp_hop::log;
 use amp_hop::messages::{
-    self, HopBody, HopClient, Route, copy_request_headers, elapsed_ms, refuse, refuse_route,
-    strip_response_headers,
+    self, HopBody, HopClient, Route, copy_request_headers, refuse, strip_response_headers,
 };
+use amp_hop::request::{Observed, Summary};
+use amp_hop::serve::Hop;
 use http_body_util::BodyExt;
-use hyper::body::{Body, Bytes, Frame, Incoming, SizeHint};
+use hyper::body::Incoming;
 use hyper::header::{HeaderName, HeaderValue};
 use hyper::{Method, Request, Response, StatusCode, Uri};
 
@@ -49,31 +47,14 @@ impl Forwarder {
         self.run_id.to_str().unwrap_or_default()
     }
 
-    pub async fn handle(self: Arc<Self>, request: Request<Incoming>) -> Response<HopBody> {
-        let started = Instant::now();
-        let method = request.method().clone();
-        let path = request.uri().path().to_owned();
-        // count_tokens is forwarded; whether the upstream supports it is the key proxy's
-        // decision.
-        match messages::route(&method, &path, true) {
-            Route::Forward => self.forward(request, started).await,
-            refused => refuse_route(
-                &refused,
-                &method,
-                &path,
-                started,
-                [("run_id", self.run_id().into())],
-            ),
-        }
-    }
-
     async fn forward(&self, request: Request<Incoming>, started: Instant) -> Response<HopBody> {
         let (parts, body) = request.into_parts();
         let summary = Summary {
             method: parts.method.clone(),
             path: parts.uri.path().to_owned(),
-            run_id: self.run_id().to_owned(),
+            upstream: "pii-service".to_owned(),
             started,
+            fields: vec![("run_id", self.run_id().into())],
         };
         let path_and_query = parts
             .uri
@@ -85,7 +66,7 @@ impl Forwarder {
                 "invalid_request_error",
                 "invalid request target",
             );
-            summary.log(response.status());
+            summary.log(response.status(), &());
             return response;
         };
         let mut outgoing = Request::new(body);
@@ -101,11 +82,7 @@ impl Forwarder {
             Ok(response) => {
                 let (mut parts, body) = response.into_parts();
                 strip_response_headers(&mut parts.headers);
-                let body = Logged {
-                    inner: body,
-                    status: parts.status,
-                    summary: Some(summary),
-                };
+                let body = Observed::new(body, (), parts.status, summary);
                 Response::from_parts(parts, body.boxed())
             }
             Err(_) => {
@@ -114,69 +91,25 @@ impl Forwarder {
                     "api_error",
                     "the PII service is unreachable",
                 );
-                summary.log(response.status());
+                summary.log(response.status(), &());
                 response
             }
         }
     }
 }
 
-/// What one forwarded request's log line says.
-struct Summary {
-    method: Method,
-    path: String,
-    run_id: String,
-    started: Instant,
-}
-
-impl Summary {
-    fn log(&self, status: StatusCode) {
-        log::event(
-            "request",
-            [
-                ("method", self.method.as_str().into()),
-                ("path", self.path.as_str().into()),
-                ("status", status.as_u16().into()),
-                ("latency_ms", elapsed_ms(self.started).into()),
-                ("upstream", "pii-service".into()),
-                ("run_id", self.run_id.as_str().into()),
-            ],
-        );
-    }
-}
-
-/// The PII service's response body, passed through frame by frame as it arrives. It
-/// writes the request's log line when it ends or the agent goes away.
-struct Logged {
-    inner: Incoming,
-    status: StatusCode,
-    summary: Option<Summary>,
-}
-
-impl Body for Logged {
-    type Data = Bytes;
-    type Error = hyper::Error;
-
-    fn poll_frame(
-        self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-    ) -> Poll<Option<Result<Frame<Bytes>, hyper::Error>>> {
-        Pin::new(&mut self.get_mut().inner).poll_frame(cx)
-    }
-
-    fn is_end_stream(&self) -> bool {
-        self.inner.is_end_stream()
-    }
-
-    fn size_hint(&self) -> SizeHint {
-        self.inner.size_hint()
-    }
-}
-
-impl Drop for Logged {
-    fn drop(&mut self) {
-        if let Some(summary) = self.summary.take() {
-            summary.log(self.status);
+impl Hop for Forwarder {
+    async fn handle(self: Arc<Self>, request: Request<Incoming>) -> Response<HopBody> {
+        let started = Instant::now();
+        let method = request.method().clone();
+        let path = request.uri().path().to_owned();
+        // count_tokens is forwarded; whether the upstream supports it is the key proxy's
+        // decision.
+        match messages::route(&method, &path, true) {
+            Route::Forward => self.forward(request, started).await,
+            Route::Refuse(refusal) => {
+                refusal.answer(&method, &path, started, [("run_id", self.run_id().into())])
+            }
         }
     }
 }

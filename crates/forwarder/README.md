@@ -16,7 +16,7 @@ The configuration is the same for every run; the run id comes from the run's Job
 - Passes on only `content-type`, `accept`, `user-agent`, `anthropic-version` and `anthropic-beta`. Every other request header is dropped: every credential header (`authorization`, `x-api-key`, `proxy-authorization`, `cookie`, any vendor's own), and the PII service's session headers (`x-run-id`, `x-amp-session`, `x-amp-visitor`), so the agent can neither authenticate nor name a run or session of its own. Then it adds `x-run-id: <run id>` and `authorization: Bearer <service-account token>`.
 - Reads the pod's projected service-account token from `token.file` at start, and again whenever the file changes (another inode, size, mtime or ctime). The kubelet's `..data` symlink swap counts as a change. If the file is missing, empty or malformed at start, the forwarder does not start. If a later version is unusable, it keeps the last good token and logs `credential_reload_failed`.
 - Passes the PII service's response through frame by frame as it arrives: status, body and headers. It drops hop-by-hop headers and `set-cookie`. Errors pass through unchanged. If the PII service cannot be reached, the agent gets `502 api_error`.
-- Holds the token in `amp_secret::Secret`, which never prints and is wiped on drop. Copies that hyper makes for the outgoing header are marked sensitive but are not wiped.
+- Holds the token in `amp_secret::Secret`, which never prints and is wiped on drop, and reads it into pre-sized buffers that are wiped too. Each request's copy (the outgoing header, and what hyper and rustls write) is marked sensitive but not wiped ([limits](../../docs/limits.md#secret-limits)).
 
 ## Configuration
 

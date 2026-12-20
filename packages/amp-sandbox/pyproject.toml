@@ -4,7 +4,12 @@ version = "0.1.0"
 description = "The SandboxBackend interface, its contract suite and a fake backend."
 license = "Apache-2.0"
 requires-python = ">=3.13"
-dependencies = []
+dependencies = [
+    "amp-common",
+]
+
+[tool.uv.sources]
+amp-common = { workspace = true }
 
 [build-system]
 requires = ["uv_build>=0.11.0,<0.15"]

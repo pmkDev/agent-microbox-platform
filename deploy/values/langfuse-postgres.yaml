@@ -1,0 +1,31 @@
+# Postgres for Langfuse's own data (users, projects, API keys, prompts), cloudpirates/postgres
+# like the RAG agent's, with the official image Langfuse supports (16+ recommended).
+# No persistence: Langfuse's headless initialization recreates its organization,
+# project, keys and admin login at every start. The password comes from the Secret
+# amp-langfuse; the only way in is the NetworkPolicy in amp-monitoring-base, which
+# admits Langfuse alone.
+image:
+  repository: postgres
+  tag: "17.9@sha256:2a0d0fe14825b0939f78a8cad5cd4e6aa68bf94d0e5dd96e24b6d23af4315545"
+  imagePullPolicy: IfNotPresent
+auth:
+  database: langfuse
+  existingSecret: amp-langfuse
+  secretKeys:
+    adminPasswordKey: postgres-password
+persistence:
+  enabled: false
+# The restricted Pod Security Standard also wants the runtime's seccomp profile.
+containerSecurityContext:
+  allowPrivilegeEscalation: false
+  runAsNonRoot: true
+  runAsUser: 999
+  runAsGroup: 999
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop: ["ALL"]
+  seccompProfile:
+    type: RuntimeDefault
+resources:
+  requests: {cpu: 50m, memory: 128Mi}
+  limits: {memory: 512Mi}

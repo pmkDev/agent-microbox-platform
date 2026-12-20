@@ -12,7 +12,7 @@ amp-rag-agent --pii-service http://pii-service:8080 \
 
 ```http
 POST /ask
-X-Amp-Visitor: <optional, passed on to the PII service's visitor limit>
+X-Amp-Visitor: <optional: the agent's own visitor limit, and passed on to the PII service's>
 
 {"question": "Welche Stelle hat die Kennziffer 2026-3245?", "session": "chat-0001"}
 ```
@@ -23,7 +23,7 @@ X-Amp-Visitor: <optional, passed on to the PII service's visitor limit>
  "refused": false}
 ```
 
-The session names the chat. It is the PII service's session (`X-Amp-Session`), so pseudonyms stay stable across a chat's questions and differ between chats. A malformed request (no question, more than 2000 characters, a session that is not 1-128 characters of `[A-Za-z0-9._:-]`) gets `400 invalid_request_error` and nothing is called. A refusal of the model path is passed on with its status (`429` with `retry-after`, `400`, `413`, `529`); anything else on the model path is `502 api_error`. Every other path is `404`.
+The session names the chat. It is the PII service's session (`X-Amp-Session`), so pseudonyms stay stable across a chat's questions and differ between chats. A malformed request (no question, more than 2000 characters, a session that is not 1-128 characters of `[A-Za-z0-9._:-]`) gets `400 invalid_request_error` and nothing is called. Limits (`amp_common.limits`, the same middleware as the PII service's) apply per chat session and per visitor before anything is retrieved or asked: over a limit gets `429 rate_limit_error` with `retry-after`. Defaults: session 1/s burst 15, visitor 0.1/s burst 5 (`--limit-session PER_SECOND:BURST`, `--limit-visitor`), half the PII service's, because each question makes two calls to it. Buckets are per replica. A refusal of the model path is passed on with its status (`429` with `retry-after`, `400`, `413`, `529`); anything else on the model path is `502 api_error`. Every other path is `404`.
 
 For each question:
 

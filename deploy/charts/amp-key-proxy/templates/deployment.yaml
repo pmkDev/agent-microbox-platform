@@ -34,6 +34,10 @@ spec:
             # which re-reads the credential when it changes.
             - {name: credential, mountPath: /run/secrets/model-credential, readOnly: true}
             {{- end }}
+            {{- if .Values.killSwitch.enabled }}
+            # A directory mount too, so that amp kill reaches the running proxy.
+            - {name: kill-switch, mountPath: /run/amp/kill-switch, readOnly: true}
+            {{- end }}
       volumes:
         - name: config
           configMap:
@@ -45,4 +49,9 @@ spec:
             defaultMode: 0440
             items:
               - {key: {{ .Values.credential.secretKey }}, path: {{ .Values.credential.secretKey }}}
+        {{- end }}
+        {{- if .Values.killSwitch.enabled }}
+        - name: kill-switch
+          configMap:
+            name: {{ .Release.Name }}-kill-switch
         {{- end }}

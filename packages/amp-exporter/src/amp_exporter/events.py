@@ -18,10 +18,12 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import NoReturn, cast
 
+from amp_common.ids import RUN_ID
+
 ACCEPTED_SCHEMA_VERSIONS = frozenset({1})
 
 # <UTC start time>-<64 random bits>, as agent-microbox names runs.
-_RUN_ID = re.compile(r"\d{8}T\d{6}Z-[0-9a-f]{16}")
+_RUN_ID = RUN_ID
 _DENIAL_KINDS = frozenset({"dns", "tcp"})
 
 
@@ -220,3 +222,46 @@ def parse_run_summary(data: bytes) -> RunSummary:
     if type(exit_code) is not int:
         _reject(RejectReason.INVALID_RECORD, f"{where}: exit_code is not an integer")
     return RunSummary(cast(str, record["run_id"]), _str(record, "status", where), exit_code)
+
+
+#: Versions of AMP's run metadata (``run.json``, written by the sandbox service) accepted.
+ACCEPTED_METADATA_VERSIONS = frozenset({1})
+# As the sandbox service accepts it: a short lower-case name, safe as a label value.
+_SCENARIO = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
+
+
+@dataclass(frozen=True)
+class RunMetadata:
+    """What AMP records about a run beside agent-microbox's outputs."""
+
+    run_id: str
+    scenario: str | None
+
+
+def parse_run_metadata(data: bytes) -> RunMetadata:
+    """Parse AMP's run metadata (``run.json``), or raise :class:`RejectedFileError`.
+
+    It is AMP's own object, not agent-microbox's, so it has its own version field
+    (``amp_run_metadata``); fields the exporter does not use are ignored.
+    """
+    text = "\n".join(_decode_lines(data))
+    where = "run metadata"
+    try:
+        value: object = json.loads(text, parse_constant=_no_constant)
+    except (ValueError, RecursionError):
+        _reject(RejectReason.MALFORMED, f"{where} is not JSON")
+    if not isinstance(value, dict):
+        _reject(RejectReason.MALFORMED, f"{where} is not a JSON object")
+    record = cast(dict[str, object], value)
+    version = record.get("amp_run_metadata")
+    if type(version) is not int or version not in ACCEPTED_METADATA_VERSIONS:
+        _reject(RejectReason.UNKNOWN_SCHEMA_VERSION, f"{where} has an unknown version")
+    run_id = record.get("run_id")
+    if not isinstance(run_id, str) or not _RUN_ID.fullmatch(run_id):
+        _reject(RejectReason.INVALID_RECORD, f"{where} has no valid run_id")
+    scenario = record.get("scenario")
+    if scenario is not None and (
+        not isinstance(scenario, str) or not _SCENARIO.fullmatch(scenario)
+    ):
+        _reject(RejectReason.INVALID_RECORD, f"{where}: scenario is not a short lower-case name")
+    return RunMetadata(run_id, scenario)

@@ -84,6 +84,12 @@ fn an_invalid_configuration_fails_at_start() {
             "query",
             valid.replace("http://127.0.0.1:9", "http://127.0.0.1:9/?key=1"),
         ),
+        // Request paths are appended to the base: a path of its own would move the
+        // Messages API somewhere the allowlist does not name.
+        (
+            "path",
+            valid.replace("http://127.0.0.1:9", "http://127.0.0.1:9/elsewhere"),
+        ),
         (
             "missing upstream",
             valid.replace("[upstream]", "[elsewhere]"),

@@ -13,7 +13,7 @@ export type EventRecord = {
 
 /** agent-microbox's run statuses and exit codes that this backend can end with. */
 export const Status = {
-  success: 0,
+  succeeded: 0,
   internal_error: 1,
   limit_reached: 5,
   agent_failed: 7,
@@ -91,7 +91,7 @@ export function summarize(
     status = "agent_failed";
     error = `the agent exited with code ${outcome.exitCode}`;
   } else {
-    status = "success";
+    status = "succeeded";
     error = null;
   }
   const kinds = events.filter((record) => record.type === "denial").map((record) => record.kind);

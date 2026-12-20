@@ -35,6 +35,12 @@ credential:
   # x-api-key for an API key; authorization (Bearer) for a federated token.
   header: x-api-key
 
+# The kill switch (amp kill): a ConfigMap, <release>-kill-switch, that the proxy watches.
+# While its key `state` is `active`, the proxy refuses every call with 503 and forwards
+# nothing.
+killSwitch:
+  enabled: true
+
 # Who may call the key proxy: only the PII service (NetworkPolicy peers).
 callers:
   - podSelector:

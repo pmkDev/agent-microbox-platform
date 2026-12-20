@@ -1,48 +1,46 @@
-//! The proxy: refuses everything but the Messages API, swaps the caller's authentication
-//! for the proxy's credential, and passes the upstream's answer back as it arrives.
+//! The proxy: refuses everything while the kill switch is active, and everything but the
+//! Messages API always; swaps the caller's authentication for the proxy's credential, and
+//! passes the upstream's answer back as it arrives.
 
-use std::pin::Pin;
 use std::sync::Arc;
-use std::task::{Context, Poll};
 use std::time::Instant;
 
 use amp_hop::credential::CredentialFile;
-use amp_hop::log;
 use amp_hop::messages::{
-    self, HopBody, HopClient, Route, copy_request_headers, elapsed_ms, refuse, refuse_route,
-    strip_response_headers,
+    self, HopBody, HopClient, Refusal, Route, copy_request_headers, refuse, strip_response_headers,
 };
+use amp_hop::request::{Observe, Observed, Summary};
+use amp_hop::serve::Hop;
 use http_body_util::BodyExt;
-use hyper::body::{Body, Bytes, Frame, Incoming, SizeHint};
+use hyper::body::Incoming;
 use hyper::header;
 use hyper::{Method, Request, Response, StatusCode, Uri};
 
 use crate::config::Upstream;
+use crate::kill_switch::KillSwitch;
 use crate::usage::Usage;
 
 pub struct Proxy {
     upstream: Upstream,
     /// None when the upstream needs no credential: the request then carries none at all.
     credential: Option<CredentialFile>,
+    /// None when the proxy has no kill switch configured.
+    kill_switch: Option<KillSwitch>,
     client: HopClient,
 }
 
 impl Proxy {
-    pub fn new(upstream: Upstream, credential: Option<CredentialFile>, client: HopClient) -> Self {
+    pub fn new(
+        upstream: Upstream,
+        credential: Option<CredentialFile>,
+        kill_switch: Option<KillSwitch>,
+        client: HopClient,
+    ) -> Self {
         Self {
             upstream,
             credential,
+            kill_switch,
             client,
-        }
-    }
-
-    pub async fn handle(self: Arc<Self>, request: Request<Incoming>) -> Response<HopBody> {
-        let started = Instant::now();
-        let method = request.method().clone();
-        let path = request.uri().path().to_owned();
-        match messages::route(&method, &path, self.upstream.count_tokens) {
-            Route::Forward => self.forward(request, started).await,
-            refused => refuse_route(&refused, &method, &path, started, []),
         }
     }
 
@@ -50,10 +48,11 @@ impl Proxy {
         let (parts, body) = request.into_parts();
         let path = parts.uri.path().to_owned();
         let summary = Summary {
-            method: parts.method.to_string(),
+            method: parts.method.clone(),
             path: path.clone(),
             upstream: self.upstream.name.clone(),
             started,
+            fields: Vec::new(),
         };
         let path_and_query = parts
             .uri
@@ -65,7 +64,7 @@ impl Proxy {
                 "invalid_request_error",
                 "invalid request target",
             );
-            summary.log(response.status(), Usage::None.counts());
+            summary.log(response.status(), &Usage::None);
             return response;
         };
         let mut upstream_request = Request::new(body);
@@ -88,12 +87,7 @@ impl Proxy {
                     .and_then(|value| value.to_str().ok())
                     .unwrap_or_default();
                 let usage = Usage::for_response(&summary.path, parts.status.as_u16(), content_type);
-                let body = Observed {
-                    inner: body,
-                    usage,
-                    status: parts.status,
-                    summary: Some(summary),
-                };
+                let body = Observed::new(body, usage, parts.status, summary);
                 Response::from_parts(parts, body.boxed())
             }
             Err(_) => {
@@ -102,79 +96,42 @@ impl Proxy {
                     "api_error",
                     "the upstream is unreachable",
                 );
-                summary.log(response.status(), Usage::None.counts());
+                summary.log(response.status(), &Usage::None);
                 response
             }
         }
     }
 }
 
-/// What one forwarded request's log line says.
-struct Summary {
-    method: String,
-    path: String,
-    upstream: String,
-    started: Instant,
-}
-
-impl Summary {
-    fn log(&self, status: StatusCode, counts: crate::usage::Counts) {
-        log::event(
-            "request",
-            [
-                ("method", self.method.as_str().into()),
-                ("path", self.path.as_str().into()),
-                ("status", status.as_u16().into()),
-                ("latency_ms", elapsed_ms(self.started).into()),
-                ("upstream", self.upstream.as_str().into()),
-                ("input_tokens", counts.input_tokens.into()),
-                ("output_tokens", counts.output_tokens.into()),
-            ],
-        );
-    }
-}
-
-/// The upstream's response body, passed through frame by frame as it arrives. It reads
-/// token counts on the way and writes the request's log line when it ends or the caller
-/// goes away.
-struct Observed {
-    inner: Incoming,
-    usage: Usage,
-    status: StatusCode,
-    summary: Option<Summary>,
-}
-
-impl Body for Observed {
-    type Data = Bytes;
-    type Error = hyper::Error;
-
-    fn poll_frame(
-        self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-    ) -> Poll<Option<Result<Frame<Bytes>, hyper::Error>>> {
-        let this = self.get_mut();
-        let frame = Pin::new(&mut this.inner).poll_frame(cx);
-        if let Poll::Ready(Some(Ok(frame))) = &frame
-            && let Some(data) = frame.data_ref()
-        {
-            this.usage.feed(data);
+impl Hop for Proxy {
+    async fn handle(self: Arc<Self>, request: Request<Incoming>) -> Response<HopBody> {
+        let started = Instant::now();
+        let method = request.method().clone();
+        let path = request.uri().path().to_owned();
+        // Before anything else: while the switch is active, no request of any kind is
+        // forwarded.
+        if self.kill_switch.as_ref().is_some_and(KillSwitch::active) {
+            return Refusal::KillSwitch.answer(&method, &path, started, []);
         }
-        frame
-    }
-
-    fn is_end_stream(&self) -> bool {
-        self.inner.is_end_stream()
-    }
-
-    fn size_hint(&self) -> SizeHint {
-        self.inner.size_hint()
+        match messages::route(&method, &path, self.upstream.count_tokens) {
+            Route::Forward => self.forward(request, started).await,
+            Route::Refuse(refusal) => refusal.answer(&method, &path, started, []),
+        }
     }
 }
 
-impl Drop for Observed {
-    fn drop(&mut self) {
-        if let Some(summary) = self.summary.take() {
-            summary.log(self.status, self.usage.counts());
-        }
+/// The token counts go into the request's log line, `null` when the response did not
+/// report them.
+impl Observe for Usage {
+    fn feed(&mut self, data: &[u8]) {
+        Usage::feed(self, data);
+    }
+
+    fn fields(&self) -> Vec<(&'static str, serde_json::Value)> {
+        let counts = self.counts();
+        vec![
+            ("input_tokens", counts.input_tokens.into()),
+            ("output_tokens", counts.output_tokens.into()),
+        ]
     }
 }

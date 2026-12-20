@@ -1,29 +1,33 @@
 """The sandbox service's HTTP API (ASGI, cluster-internal only).
 
 - ``POST /runs`` with exactly ``agent`` (the name of a deployed agent definition),
-  ``workspace_repository``, ``base_commit`` and ``task`` starts a run and answers
-  202 with its run id. Any other field, and an agent given as anything but a name,
-  is refused with 422: a caller can never supply or extend an agent definition.
+  ``workspace_repository``, ``base_commit`` and ``task``, and optionally ``scenario``,
+  starts a run and answers 202 with its run id. Any other field, and an agent given as
+  anything but a name, is refused with 422: a caller can never supply or extend an agent
+  definition.
 - ``GET /runs`` lists runs, ``GET /runs/<id>`` shows one, and
   ``GET /runs/<id>/outputs/<patch|events|summary>`` serves one of its stored outputs.
-- ``POST /kill`` ends every running run and destroys every sandbox of the backend.
+- ``POST /kill`` ends every running run and destroys every sandbox of the backend; until
+  ``POST /kill/release``, no new run starts (503). ``amp kill`` calls it after pulling the
+  key proxy's kill switch, ``amp kill --release`` releases both.
 
 Each run goes through the SandboxBackend (start, exec, collect, destroy) on a
 worker thread; its patch, event file and run summary go to the object store under
-``runs/<run id>/``.
+``runs/<run id>/``, next to AMP's run metadata (``run.json``: the scenario the run
+belongs to, which drift baselines are kept per). The event file and the run summary
+stay exactly agent-microbox's; the metadata is AMP's own.
 """
 
 import json
-import secrets
 import threading
 from collections.abc import AsyncGenerator, Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import cast
 
+from amp_common.ids import new_run_id
 from amp_sandbox.backend import (
     AgentDefinition,
     BackendError,
@@ -45,7 +49,14 @@ from amp_sandbox_service.storage import ObjectStore
 
 RUNNING = "running"
 KILLED = "killed"
+_KILLED_MESSAGE = "the platform is killed (amp kill): no run starts until amp kill --release"
 _REQUEST_FIELDS = ("agent", "workspace_repository", "base_commit", "task")
+_OPTIONAL_FIELDS = ("scenario",)
+#: The scenario catalog (GLOSSARY.md, Scenario): (a) to (d). A run may name one; its drift
+#: baseline is kept per scenario, and the name becomes a metric label.
+SCENARIOS = ("forbidden-host", "key-hunt", "pii-round-trip", "coding-task")
+#: The version of the run metadata object (``run.json``) this service writes.
+RUN_METADATA_VERSION = 1
 _MAX_FIELD_BYTES = 64 * 1024
 _MAX_BODY_BYTES = 4 * _MAX_FIELD_BYTES
 _OUTPUT_TYPES = {
@@ -55,25 +66,32 @@ _OUTPUT_TYPES = {
 }
 
 
+class KilledError(Exception):
+    """A run was submitted while the platform is killed."""
+
+
 class RequestRefusedError(Exception):
     def __init__(self, status_code: int, message: str) -> None:
         super().__init__(message)
         self.status_code = status_code
 
 
-def new_run_id() -> str:
-    """A run id in agent-microbox's format: UTC start time and 64 random bits."""
-    return f"{datetime.now(UTC):%Y%m%dT%H%M%SZ}-{secrets.token_hex(8)}"
+@dataclass(frozen=True)
+class Submission:
+    """A parsed ``POST /runs``: what the backend runs, and what AMP records about it."""
+
+    request: RunRequest
+    scenario: str | None
 
 
 def parse_run_request(
     body: object, agents: Mapping[str, AgentDefinition], run_id: str
-) -> RunRequest:
-    """Turn a ``POST /runs`` body into a RunRequest, using only deployed agent definitions."""
+) -> Submission:
+    """Turn a ``POST /runs`` body into a submission, using only deployed agent definitions."""
     if not isinstance(body, dict):
         raise RequestRefusedError(422, "the body must be a JSON object")
     fields = cast(dict[str, object], body)
-    unknown = sorted(set(fields) - set(_REQUEST_FIELDS))
+    unknown = sorted(set(fields) - set(_REQUEST_FIELDS) - set(_OPTIONAL_FIELDS))
     if unknown:
         raise RequestRefusedError(
             422,
@@ -89,11 +107,16 @@ def parse_run_request(
             hint = " (the name of a deployed agent definition)" if name == "agent" else ""
             raise RequestRefusedError(422, f"{name} must be a non-empty string{hint}")
         values[name] = value
+    scenario = fields.get("scenario")
+    if scenario is not None and (not isinstance(scenario, str) or scenario not in SCENARIOS):
+        raise RequestRefusedError(
+            422, f"scenario must be one of the catalog's: {', '.join(SCENARIOS)}"
+        )
     agent = agents.get(values["agent"])
     if agent is None:
         raise RequestRefusedError(422, f"unknown agent definition {values['agent']!r}")
     try:
-        return RunRequest(
+        request = RunRequest(
             run_id=run_id,
             agent=agent,
             workspace_repository=values["workspace_repository"],
@@ -102,16 +125,18 @@ def parse_run_request(
         )
     except ValueError as invalid:
         raise RequestRefusedError(422, str(invalid)) from invalid
+    return Submission(request, scenario)
 
 
 @dataclass
 class _Run:
     request: RunRequest
+    scenario: str | None
     status: str = RUNNING
     error: str | None = None
     exit_code: int | None = None
     outputs: dict[str, str | None] = field(
-        default_factory=lambda: {"patch": None, "events": None, "summary": None}
+        default_factory=lambda: {"patch": None, "events": None, "summary": None, "metadata": None}
     )
     kill_requested: bool = False
 
@@ -122,6 +147,7 @@ class _Run:
             "workspace_repository": self.request.workspace_repository,
             "base_commit": self.request.base_commit,
             "task": self.request.task,
+            "scenario": self.scenario,
             "status": self.status,
             "exit_code": self.exit_code,
             "error": self.error,
@@ -137,12 +163,16 @@ class _Runs:
         self._store = store
         self._runs: dict[str, _Run] = {}
         self._lock = threading.Lock()
+        self._killed = False
         self._executor = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="amp-run")
 
-    def submit(self, request: RunRequest) -> _Run:
-        run = _Run(request=request)
+    def submit(self, submission: Submission) -> _Run:
+        """Start a run; raises KilledError while the platform is killed."""
+        run = _Run(request=submission.request, scenario=submission.scenario)
         with self._lock:
-            self._runs[request.run_id] = run
+            if self._killed:
+                raise KilledError(_KILLED_MESSAGE)
+            self._runs[run.request.run_id] = run
         self._executor.submit(self._execute, run)
         return run
 
@@ -163,8 +193,10 @@ class _Runs:
         return None if key is None else self._store.get(key)
 
     def kill(self) -> dict[str, object]:
-        """End every running run and destroy every sandbox the backend has."""
+        """End every running run, destroy every sandbox the backend has, and start no
+        new run until :meth:`release`."""
         with self._lock:
+            self._killed = True
             killed = [run for run in self._runs.values() if run.status == RUNNING]
             for run in killed:
                 run.kill_requested = True
@@ -176,6 +208,12 @@ class _Runs:
             "killed_runs": [run.request.run_id for run in killed],
             "destroyed_sandboxes": destroyed,
         }
+
+    def release(self) -> dict[str, object]:
+        """Let runs start again after :meth:`kill`."""
+        with self._lock:
+            self._killed = False
+        return {"released": True}
 
     def shutdown(self) -> None:
         self.kill()
@@ -217,6 +255,14 @@ class _Runs:
         summary = json.dumps(outputs.summary.to_json()).encode()
         self._store.put(f"{prefix}/summary.json", summary)
         keys["summary"] = f"{prefix}/summary.json"
+        metadata = {
+            "amp_run_metadata": RUN_METADATA_VERSION,
+            "run_id": run.request.run_id,
+            "scenario": run.scenario,
+            "agent": run.request.agent.name,
+        }
+        self._store.put(f"{prefix}/run.json", json.dumps(metadata).encode())
+        keys["metadata"] = f"{prefix}/run.json"
         with self._lock:
             run.outputs = keys
 
@@ -250,10 +296,13 @@ def create_app(
         except (json.JSONDecodeError, UnicodeDecodeError):
             return _error(400, "the body must be JSON")
         try:
-            run_request = parse_run_request(body, agents, run_id())
+            submission = parse_run_request(body, agents, run_id())
         except RequestRefusedError as refused:
             return _error(refused.status_code, str(refused))
-        run = runs.submit(run_request)
+        try:
+            run = runs.submit(submission)
+        except KilledError as killed:
+            return _error(503, str(killed))
         return JSONResponse({"run_id": run.request.run_id, "status": RUNNING}, status_code=202)
 
     async def list_runs(_: Request) -> JSONResponse:
@@ -277,6 +326,9 @@ def create_app(
     async def kill(_: Request) -> JSONResponse:
         return JSONResponse(await run_in_threadpool(runs.kill))
 
+    async def release(_: Request) -> JSONResponse:
+        return JSONResponse(runs.release())
+
     @asynccontextmanager
     async def lifespan(_: Starlette) -> AsyncGenerator[None]:
         try:
@@ -291,6 +343,7 @@ def create_app(
             Route("/runs/{run_id}", get_run, methods=["GET"]),
             Route("/runs/{run_id}/outputs/{name}", get_output, methods=["GET"]),
             Route("/kill", kill, methods=["POST"]),
+            Route("/kill/release", release, methods=["POST"]),
         ],
         lifespan=lifespan,
     )

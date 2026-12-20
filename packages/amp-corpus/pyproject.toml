@@ -8,6 +8,7 @@ dependencies = []
 
 [project.scripts]
 amp-corpus-generate = "amp_corpus.generate:main"
+amp-corpus-import-job-radar = "amp_corpus.job_radar:main"
 
 [build-system]
 requires = ["uv_build>=0.11.0,<0.15"]

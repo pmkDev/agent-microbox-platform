@@ -1,6 +1,6 @@
 # Sandbox service, SandboxBackend and the `amp` CLI
 
-Status: the fake backend (T1) and the [container backend](container-backend.md) (lite mode, T2 under `wrangler dev`). The microVM backend and MinIO come later. Spec: [Components](spec/amp.md#components), [seam 2](spec/amp.md#seams).
+Status: the fake backend (T1) and the [container backend](container-backend.md) (lite mode, T2 under `wrangler dev`). The microVM backend comes later. Spec: [Components](spec/amp.md#components), [seam 2](spec/amp.md#seams).
 
 ## Packages
 
@@ -45,21 +45,24 @@ secret_source = "key-proxy"
 
 | Endpoint | Behaviour |
 |---|---|
-| `POST /runs` | Body: exactly `agent` (a deployed definition's name), `workspace_repository`, `base_commit`, `task`. Answers 202 `{"run_id", "status": "running"}`. Any other field (`image`, `profiles`, `secret_source`, an inline definition, ...) and an unknown agent are refused with 422; a body that is not JSON with 400. |
+| `POST /runs` | Body: exactly `agent` (a deployed definition's name), `workspace_repository`, `base_commit`, `task`, and optionally `scenario`: the catalog scenario the run belongs to (`forbidden-host`, `key-hunt`, `pii-round-trip` or `coding-task`, [GLOSSARY](../GLOSSARY.md)), which its [drift baseline](setup.md#monitoring) is kept per; any other value is refused with 422. Answers 202 `{"run_id", "status": "running"}`. Any other field (`image`, `profiles`, `secret_source`, an inline definition, ...) and an unknown agent are refused with 422; a body that is not JSON with 400. |
 | `GET /runs` | All runs. |
-| `GET /runs/<id>` | One run: request fields, `status` (`running`, an agent-microbox status, or `killed`), `exit_code`, `error`, and `outputs` (object keys of `patch`, `events`, `summary`). 404 for an unknown id. |
+| `GET /runs/<id>` | One run: request fields (`scenario` is `null` when none was given), `status` (`running`, an agent-microbox status, or `killed`), `exit_code`, `error`, and `outputs` (object keys of `patch`, `events`, `summary`, `metadata`). 404 for an unknown id. |
 | `GET /runs/<id>/outputs/<patch\|events\|summary>` | The stored output itself. 404 for an unknown run or name, and for an output the run did not keep (a failed run has no patch). |
-| `POST /kill` | Marks every running run `killed` and destroys every sandbox of the backend. Answers `{"killed_runs", "destroyed_sandboxes"}`. Making the key proxy refuse calls joins with the key proxy. |
+| `POST /kill` | Marks every running run `killed`, destroys every sandbox of the backend, and starts no new run until `POST /kill/release`: `POST /runs` is answered 503. Answers `{"killed_runs", "destroyed_sandboxes"}`. The killed state is the service's memory: a restart of its pod releases it (the key proxy's switch stays). |
+| `POST /kill/release` | Lets runs start again. Answers `{"released": true}`. |
 
-Run ids have agent-microbox's format (`YYYYMMDDTHHMMSSZ-<16 hex>`). Outputs are stored under `runs/<run id>/` (`patch.diff`, `events.jsonl`, `summary.json`) through the `ObjectStore` interface: in memory or on a filesystem now, MinIO later. Object keys that could leave the store (`..`, absolute, empty segments) are refused. Runs are executed on worker threads (2 by default); stopping the service destroys every sandbox.
+Run ids have agent-microbox's format (`YYYYMMDDTHHMMSSZ-<16 hex>`). Outputs are stored under `runs/<run id>/` (`patch.diff`, `events.jsonl`, `summary.json`) through the `ObjectStore` interface: in memory, or on a filesystem, in the cluster a volume (not MinIO, which exists only with monitoring; spec revision of 2026-12-20). Beside them, `run.json` holds AMP's run metadata, `{"amp_run_metadata": 1, "run_id", "scenario", "agent"}`: the event file and the summary stay exactly agent-microbox's, so the scenario never enters its event schema. In the cluster the store directory is a PersistentVolumeClaim the exporter mounts read-only. Object keys that could leave the store (`..`, absolute, empty segments) are refused. Runs are executed on worker threads (2 by default); stopping the service destroys every sandbox.
 
 ## `amp`
 
 ```sh
-amp [--url URL] run --agent NAME --workspace REPO --base COMMIT --task CMD [--no-wait] [--timeout S]
+amp [--url URL] run --agent NAME --workspace REPO --base COMMIT --task CMD [--scenario NAME] [--no-wait] [--timeout S]
 amp [--url URL] run forbidden-host|key-hunt|coding-task [--workspace REPO --base COMMIT] [--result-file F]
-amp [--url URL] runs
-amp [--url URL] kill
+amp [--url URL] runs                 # run id, status, scenario (- for none), agent, task
+amp [--url URL] kill [--release] [--kubectl CMD]
 ```
 
-`--url` defaults to `AMP_SANDBOX_URL`, then `http://127.0.0.1:8080`. `amp run` waits and exits with the run's exit code (a killed run exits 1); `--no-wait` exits 0 once the run is accepted. A refused request exits 2 and prints the service's reason; an unreachable service exits 1. `amp run <scenario>` runs a scenario of the catalog against a deployed platform and prints its result as JSON (exit 0 when it passed): `pii-round-trip`, scenario (c) ([docs/setup.md](setup.md#the-smoke-test)), and the sandbox scenarios (a) `forbidden-host`, (b) `key-hunt` and (d) `coding-task`, which run the `scripted` agent definition through this service against the scenario workspace ([container backend](container-backend.md#scenarios)).
+`amp kill` halts the platform in two steps. First it pulls the key proxy's kill switch: it sets key `state` of ConfigMap `amp/amp-key-proxy-kill-switch` to `active` with kubectl (`--kubectl` or `AMP_KUBECTL`, by default `kubectl`, with the cluster's kubeconfig) and annotates the key proxy's pods, so the kubelet updates their volume at once instead of on its sync period. From then on the key proxy refuses every model call, from runs and the RAG agent alike, with 503 ([key proxy](../crates/key-proxy/README.md#behaviour)). Then it calls `POST /kill`. `amp kill --release` sets `released` and calls `POST /kill/release`. If the switch cannot be set, `amp kill` still ends the runs, prints why and exits 1.
+
+`--scenario` names the run's catalog scenario; the sandbox service checks it. `--url` defaults to `AMP_SANDBOX_URL`, then `http://127.0.0.1:8080`. `amp run` waits and exits with the run's exit code (a killed run exits 1); `--no-wait` exits 0 once the run is accepted. A refused request exits 2 and prints the service's reason; an unreachable service exits 1. `amp run <scenario>` runs a scenario of the catalog against a deployed platform and prints its result as JSON (exit 0 when it passed): `pii-round-trip`, scenario (c) ([docs/setup.md](setup.md#the-smoke-test)), and the sandbox scenarios (a) `forbidden-host`, (b) `key-hunt` and (d) `coding-task`, which run the `scripted` agent definition through this service against the scenario workspace and check the outcome from the run's events and patch (they name no catalog scenario, so they stay out of the drift baselines) ([container backend](container-backend.md#scenarios)).

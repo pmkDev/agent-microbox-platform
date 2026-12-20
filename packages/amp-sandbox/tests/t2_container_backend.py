@@ -319,7 +319,7 @@ def probed(
         f"echo {encoded} | base64 -d > /tmp/probe.py &&"
         f" python3 /tmp/probe.py {' '.join(probe_args(host_services))} > probe.json",
     )
-    assert outputs.summary.status is RunStatus.SUCCESS, outputs.summary
+    assert outputs.summary.status is RunStatus.SUCCEEDED, outputs.summary
     return cast(dict[str, object], json.loads("".join(_added(outputs.patch, "probe.json"))))
 
 
@@ -380,7 +380,7 @@ class TestEgress:
             " -d '{}' 2>/dev/null; echo $? > model-http.exit",
         )
 
-        assert outputs.summary.status is RunStatus.SUCCESS
+        assert outputs.summary.status is RunStatus.SUCCEEDED
         assert _added(outputs.patch, "model.exit") == ["0"]
         reply = json.loads("".join(_added(outputs.patch, "model.json")))
         assert reply["content"][0]["text"] == "upstream reached"
@@ -416,9 +416,9 @@ class TestEgress:
             ("tcp", "1.1.1.1"),
         }
         assert parsed.finished is not None
-        assert parsed.finished.status == "success"
+        assert parsed.finished.status == "succeeded"
         summary = parse_run_summary(json.dumps(outputs.summary.to_json()).encode())
-        assert (summary.status, summary.exit_code) == ("success", 0)
+        assert (summary.status, summary.exit_code) == ("succeeded", 0)
 
     def test_a_non_http_port_on_a_public_address_is_blocked(
         self, probed: dict[str, object]

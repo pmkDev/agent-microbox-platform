@@ -10,6 +10,7 @@ import argparse
 from pathlib import Path
 
 import uvicorn
+from amp_common.ids import DUMMY_CREDENTIAL
 from amp_sandbox.backend import SandboxBackend
 from amp_sandbox.container import ContainerBackend
 from amp_sandbox.fake import FakeBackend
@@ -19,7 +20,7 @@ from amp_sandbox_service.app import create_app
 from amp_sandbox_service.storage import FilesystemObjectStore
 
 #: The fake backend's stand-in for the credential its key proxy would hold.
-_FAKE_MODEL_CREDENTIAL = "dummy-secret-0000"
+_FAKE_MODEL_CREDENTIAL = DUMMY_CREDENTIAL
 
 
 def main(argv: list[str] | None = None) -> None:

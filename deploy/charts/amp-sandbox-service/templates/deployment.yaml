@@ -39,7 +39,7 @@ spec:
           resources: {{- toYaml .Values.resources | nindent 12 }}
           volumeMounts:
             - {name: agents, mountPath: /etc/amp-sandbox, readOnly: true}
-            # Run outputs; MinIO replaces this directory with the monitoring block.
+            # The run store, shared read-only with the exporter.
             - {name: runs, mountPath: /var/lib/amp-sandbox/runs}
             - {name: tmp, mountPath: /tmp}
             {{- if eq .Values.backend "container" }}
@@ -50,7 +50,8 @@ spec:
           configMap:
             name: {{ .Release.Name }}-agents
         - name: runs
-          emptyDir: {sizeLimit: 1Gi}
+          persistentVolumeClaim:
+            claimName: {{ .Release.Name }}-runs
         - name: tmp
           emptyDir: {sizeLimit: 64Mi}
         {{- if eq .Values.backend "container" }}

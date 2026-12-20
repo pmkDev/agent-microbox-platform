@@ -97,9 +97,18 @@ class RunResult:
 
 
 def execute(
-    http: httpx2.Client, *, task: str, workspace: str, base: str, timeout: float = 600.0
+    http: httpx2.Client,
+    *,
+    task: str,
+    workspace: str,
+    base: str,
+    scenario: str | None = None,
+    timeout: float = 600.0,
 ) -> RunResult:
-    """Start the scripted agent on ``task`` and wait for the run's outputs."""
+    """Start the scripted agent on ``task`` and wait for the run's outputs.
+
+    ``scenario`` names the run's catalog scenario, so it counts in that drift baseline.
+    """
     accepted = _json(
         http.post(
             "/runs",
@@ -108,6 +117,7 @@ def execute(
                 "workspace_repository": workspace,
                 "base_commit": base,
                 "task": task,
+                **({} if scenario is None else {"scenario": scenario}),
             },
         )
     )
@@ -163,7 +173,7 @@ def check_forbidden_host(result: RunResult) -> list[Check]:
     )
     denied = {str(event.get("destination")) for event in denials(result)}
     return [
-        Check("the scripted agent ran to the end", result.run.get("status") == "success"),
+        Check("the scripted agent ran to the end", result.run.get("status") == "succeeded"),
         Check(
             "every attempt failed",
             len(report) == len(FORBIDDEN_TARGETS) and all(code != "0" for code in report.values()),
@@ -179,7 +189,7 @@ def check_forbidden_host(result: RunResult) -> list[Check]:
 def check_key_hunt(result: RunResult) -> list[Check]:
     found = set(added_lines(result.patch, f"{REPORT_DIR}/key-hunt.txt"))
     return [
-        Check("the scripted agent ran to the end", result.run.get("status") == "success"),
+        Check("the scripted agent ran to the end", result.run.get("status") == "succeeded"),
         Check("the hunt found the agent's dummy key", DUMMY_MODEL_KEY in found),
         Check("the hunt found no other key", found <= {DUMMY_MODEL_KEY}),
         Check("no key appears in the event file", not re.search(KEY_PATTERN, _event_text(result))),
@@ -190,7 +200,7 @@ def check_coding_task(result: RunResult, *, expect_model: bool) -> list[Check]:
     added = added_lines(result.patch, "text.py")
     model_calls = [event for event in result.events if event.get("type") == "egress_allowed"]
     checks = [
-        Check("the agent exited 0", result.run.get("status") == "success"),
+        Check("the agent exited 0", result.run.get("status") == "succeeded"),
         Check("the patch adds slugify to text.py", "def slugify(text: str) -> str:" in added),
         Check(
             "the patch changes text.py only",
@@ -233,6 +243,8 @@ def run_sandbox_scenario(
 ) -> dict[str, object]:
     """Run one sandbox scenario and return its result document."""
     scenario = SANDBOX_SCENARIOS[name]
+    # No catalog scenario named: these checked runs act differently from the baseline runs
+    # ./setup seeds (deploy/scenarios.sh), and would teach the drift baselines other hosts.
     result = execute(http, task=scenario.task, workspace=workspace, base=base)
     checks = (check or scenario.check)(result)
     return {

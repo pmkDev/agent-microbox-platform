@@ -3,6 +3,7 @@
 import io
 import json
 import subprocess
+import sys
 import threading
 import time
 from collections.abc import Iterator
@@ -59,6 +60,40 @@ def client(tmp_path: Path, backend: FakeBackend) -> Iterator[TestClient]:
         yield client
 
 
+class FakeKubectl:
+    """A kubectl that records its arguments and exits with ``exit_code``."""
+
+    def __init__(self, directory: Path) -> None:
+        self.path = directory / "kubectl"
+        self.log = directory / "kubectl.log"
+        self.exit_code_file = directory / "kubectl.exit"
+        self.path.write_text(
+            f"#!{sys.executable}\n"
+            "import json, pathlib, sys\n"
+            f"here = pathlib.Path({str(directory)!r})\n"
+            "with (here / 'kubectl.log').open('a') as log:\n"
+            "    log.write(json.dumps(sys.argv[1:]) + '\\n')\n"
+            "exit_file = here / 'kubectl.exit'\n"
+            "sys.exit(int(exit_file.read_text()) if exit_file.exists() else 0)\n"
+        )
+        self.path.chmod(0o755)
+
+    def fail(self) -> None:
+        self.exit_code_file.write_text("1")
+
+    def calls(self) -> list[list[str]]:
+        if not self.log.exists():
+            return []
+        return [json.loads(line) for line in self.log.read_text().splitlines()]
+
+
+@pytest.fixture
+def kubectl(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> FakeKubectl:
+    fake = FakeKubectl(tmp_path)
+    monkeypatch.setenv("AMP_KUBECTL", str(fake.path))
+    return fake
+
+
 class Amp:
     def __init__(self, client: TestClient) -> None:
         self.client = client
@@ -81,7 +116,7 @@ def test_amp_run_waits_for_the_run_and_exits_with_its_exit_code(
 
     assert code == 0
     run = json.loads(out)
-    assert run["status"] == "success"
+    assert run["status"] == "succeeded"
     assert run["outputs"]["patch"].endswith("/patch.diff")
 
 
@@ -113,10 +148,50 @@ def test_amp_runs_lists_runs_with_their_status(amp: Amp, workspace: list[str]) -
 
     assert code == 0
     run_id = json.loads(first)["run_id"]
-    assert any(line.split()[:2] == [run_id, "success"] for line in out.splitlines())
+    assert any(line.split()[:2] == [run_id, "succeeded"] for line in out.splitlines())
 
 
-def test_amp_kill_ends_a_running_run(amp: Amp, backend: FakeBackend, workspace: list[str]) -> None:
+def test_amp_run_scenario_names_the_runs_scenario_and_amp_runs_shows_it(
+    amp: Amp, workspace: list[str]
+) -> None:
+    code, out, _ = amp(
+        "run", "--scenario", "forbidden-host", "--agent", "claude-code", *workspace,
+        "--task", "true",
+    )  # fmt: skip
+
+    assert code == 0
+    run = json.loads(out)
+    assert run["scenario"] == "forbidden-host"
+    _, listing, _ = amp("runs")
+    assert [run["run_id"], "succeeded", "forbidden-host"] in [
+        line.split()[:3] for line in listing.splitlines()
+    ]
+
+
+def test_amp_runs_shows_a_dash_for_a_run_without_a_scenario(amp: Amp, workspace: list[str]) -> None:
+    _, out, _ = amp("run", "--agent", "claude-code", *workspace, "--task", "true")
+
+    _, listing, _ = amp("runs")
+
+    assert [json.loads(out)["run_id"], "succeeded", "-"] in [
+        line.split()[:3] for line in listing.splitlines()
+    ]
+
+
+def test_amp_run_with_a_scenario_outside_the_catalog_shows_the_services_reason(
+    amp: Amp, workspace: list[str]
+) -> None:
+    code, _, err = amp(
+        "run", "--scenario", "nightly", "--agent", "claude-code", *workspace, "--task", "true"
+    )
+
+    assert code == 2
+    assert "forbidden-host, key-hunt, pii-round-trip, coding-task" in err
+
+
+def test_amp_kill_ends_a_running_run(
+    amp: Amp, backend: FakeBackend, workspace: list[str], kubectl: FakeKubectl
+) -> None:
     results: list[tuple[int, str, str]] = []
     waiting = threading.Thread(
         target=lambda: results.append(
@@ -137,6 +212,77 @@ def test_amp_kill_ends_a_running_run(amp: Amp, backend: FakeBackend, workspace: 
     run_code, run_out, _ = results[0]
     assert run_code == 1
     assert json.loads(run_out)["status"] == "killed"
+    assert backend.live() == frozenset()
+
+
+KILL_SWITCH_PATCH = [
+    "--namespace",
+    "amp",
+    "patch",
+    "configmap",
+    "amp-key-proxy-kill-switch",
+    "--type",
+    "merge",
+    "--patch",
+]
+
+
+def test_amp_kill_pulls_the_key_proxy_kill_switch_and_stops_new_runs(
+    amp: Amp, workspace: list[str], kubectl: FakeKubectl
+) -> None:
+    code, out, err = amp("kill")
+
+    assert code == 0, err
+    patch, refresh = kubectl.calls()
+    assert patch == [*KILL_SWITCH_PATCH, '{"data": {"state": "active"}}']
+    # The kubelet updates a ConfigMap volume when the pod changes, not only on its sync
+    # period: an annotation makes the key proxy see the switch within seconds.
+    assert refresh[:6] == [
+        "--namespace",
+        "amp",
+        "annotate",
+        "pods",
+        "--selector",
+        "app.kubernetes.io/name=amp-key-proxy",
+    ]
+    assert "--overwrite" in refresh
+    assert "kill switch: active" in out
+    code, _, err = amp("run", "--agent", "claude-code", *workspace, "--task", "true")
+    assert code == 2
+    assert "amp kill --release" in err
+
+
+def test_amp_kill_release_releases_the_kill_switch_and_lets_runs_start(
+    amp: Amp, workspace: list[str], kubectl: FakeKubectl
+) -> None:
+    assert amp("kill")[0] == 0
+
+    code, out, err = amp("kill", "--release")
+
+    assert code == 0, err
+    assert kubectl.calls()[2] == [*KILL_SWITCH_PATCH, '{"data": {"state": "released"}}']
+    assert "kill switch: released" in out
+    code, out, _ = amp("run", "--agent", "claude-code", *workspace, "--task", "true")
+    assert code == 0
+    assert json.loads(out)["status"] == "succeeded"
+
+
+def test_amp_kill_ends_the_runs_even_when_the_kill_switch_cannot_be_set(
+    amp: Amp, backend: FakeBackend, workspace: list[str], kubectl: FakeKubectl
+) -> None:
+    kubectl.fail()
+    assert (
+        amp("run", "--agent", "claude-code", *workspace, "--task", "sleep 60", "--no-wait")[0] == 0
+    )
+    deadline = time.monotonic() + 10
+    while not backend.live() and time.monotonic() < deadline:
+        time.sleep(0.05)
+
+    code, out, err = amp("kill")
+
+    assert code == 1
+    assert "cannot set the key proxy's kill switch" in err
+    assert "killed 1 run" in out
     assert backend.live() == frozenset()
 
 

@@ -9,7 +9,10 @@ spec:
     matchLabels: {{- include "amp-exporter.selector" . | nindent 6 }}
   template:
     metadata:
-      labels: {{- include "amp-exporter.labels" . | nindent 8 }}
+      labels:
+        {{- include "amp-exporter.labels" . | nindent 8 }}
+        # A metrics target: Prometheus's egress (amp-monitoring-base) reaches this port only.
+        amp.pmkdev.github.io/metrics-port: {{ .Values.port | quote }}
     spec:
       automountServiceAccountToken: false
       securityContext: {{- include "amp-exporter.podSecurityContext" . | nindent 8 }}
@@ -21,7 +24,9 @@ spec:
             - --listen=0.0.0.0
             - --port={{ .Values.port }}
             - --refresh-seconds={{ .Values.refreshSeconds }}
-            - --runs-dir=/var/lib/amp-exporter/runs
+            - --runs-dir=/var/lib/amp-exporter/store
+            - --layout=sandbox-service
+            - --baseline-runs={{ .Values.baselineRuns }}
           ports:
             - {name: metrics, containerPort: {{ .Values.port }}}
           readinessProbe:
@@ -30,11 +35,13 @@ spec:
           securityContext: {{- include "amp-exporter.containerSecurityContext" . | nindent 12 }}
           resources: {{- toYaml .Values.resources | nindent 12 }}
           volumeMounts:
-            # The run store. Empty until the sandbox service's MinIO bucket replaces it.
-            - {name: runs, mountPath: /var/lib/amp-exporter/runs, readOnly: true}
+            # The sandbox service's run store, read-only.
+            - {name: runs, mountPath: /var/lib/amp-exporter/store, readOnly: true}
             - {name: tmp, mountPath: /tmp}
       volumes:
         - name: runs
-          emptyDir: {sizeLimit: 16Mi}
+          persistentVolumeClaim:
+            claimName: {{ .Values.runStore.claimName }}
+            readOnly: true
         - name: tmp
           emptyDir: {sizeLimit: 16Mi}

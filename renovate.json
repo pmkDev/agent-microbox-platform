@@ -19,7 +19,8 @@
         "/\\.sh$/",
         "/\\.ya?ml$/",
         "/(^|/)Dockerfile[^/]*$/",
-        "/(^|/)[^/]*\\.env$/"
+        "/(^|/)[^/]*\\.env$/",
+        "/(^|/)rust-toolchain\\.toml$/"
       ],
       "matchStrings": [
         "#\\s*renovate:\\s*datasource=(?<datasource>\\S+)\\s+depName=(?<depName>\\S+)(?:\\s+versioning=(?<versioning>\\S+))?\\s*\\n[^\\n]*?[:=]\\s*\"?(?<currentValue>[^\"\\s]+)\"?"
@@ -43,6 +44,12 @@
       "matchPackageNames": ["ruff", "pyright", "pytest", "/^pytest-/"],
       "matchUpdateTypes": ["minor", "patch", "pin", "digest"],
       "automerge": true
+    },
+    {
+      "description": "The Rust toolchain moves as one: rust-toolchain.toml and the Dockerfiles' rust image (CI checks that they agree).",
+      "matchPackageNames": ["rust-lang/rust", "docker.io/library/rust"],
+      "groupName": "Rust toolchain",
+      "automerge": false
     },
     {
       "description": "Credential path: never automerge Rust dependencies, nor anything in the key proxy or forwarder crates.",

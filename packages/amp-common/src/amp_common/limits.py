@@ -7,6 +7,7 @@ one from each. A refused request takes nothing. The buckets live in process memo
 limit holds per replica.
 """
 
+import argparse
 import threading
 import time
 from collections import OrderedDict
@@ -28,6 +29,17 @@ class Limit:
             raise ValueError("per_second must be positive")
         if self.burst < 1:
             raise ValueError("burst must be at least 1")
+
+
+def limit_argument(text: str) -> Limit:
+    """``PER_SECOND:BURST`` (for example ``2:30``) as a :class:`Limit`: an argparse type."""
+    rate, _, burst = text.partition(":")
+    try:
+        return Limit(per_second=float(rate), burst=int(burst))
+    except ValueError as problem:
+        raise argparse.ArgumentTypeError(
+            f"{text!r}: expected PER_SECOND:BURST ({problem})"
+        ) from None
 
 
 @dataclass(frozen=True)

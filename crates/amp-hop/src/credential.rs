@@ -1,8 +1,6 @@
 //! A credential read from a mounted file, held as a [`Secret`], re-read when the file
 //! changes so whoever rotates it (a token refresher, the kubelet) needs no restart.
 
-use std::fs::Metadata;
-use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
@@ -12,6 +10,7 @@ use serde::Deserialize;
 use zeroize::Zeroizing;
 
 use crate::log;
+use crate::watch::Stamp;
 
 /// How the credential is sent on.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
@@ -24,43 +23,26 @@ pub enum CredentialHeader {
     Bearer,
 }
 
-/// Why a credential file cannot be used. Never carries the file's content.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Why a credential file cannot be used. Never carries the file's content; its message is
+/// the reason a log line names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum CredentialError {
+    #[error("unreadable")]
     Unreadable,
+    #[error("empty")]
     Empty,
     /// Not a single token of visible ASCII characters.
+    #[error("malformed")]
     Malformed,
 }
 
 impl CredentialError {
+    /// The reason in a log line: `unreadable`, `empty` or `malformed`.
     pub fn reason(self) -> &'static str {
         match self {
             Self::Unreadable => "unreadable",
             Self::Empty => "empty",
             Self::Malformed => "malformed",
-        }
-    }
-}
-
-/// What identifies a version of the file: a rotation changes at least one of these.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Stamp {
-    dev: u64,
-    ino: u64,
-    len: u64,
-    mtime: (i64, i64),
-    ctime: (i64, i64),
-}
-
-impl Stamp {
-    fn of(metadata: &Metadata) -> Self {
-        Self {
-            dev: metadata.dev(),
-            ino: metadata.ino(),
-            len: metadata.len(),
-            mtime: (metadata.mtime(), metadata.mtime_nsec()),
-            ctime: (metadata.ctime(), metadata.ctime_nsec()),
         }
     }
 }
@@ -120,7 +102,11 @@ impl CredentialFile {
         match self.header {
             CredentialHeader::ApiKey => (HeaderName::from_static("x-api-key"), sensitive(secret)),
             CredentialHeader::Bearer => {
-                let bearer = Zeroizing::new(format!("Bearer {secret}"));
+                // Pre-sized, so building it never reallocates and leaves no unwiped copy.
+                const PREFIX: &str = "Bearer ";
+                let mut bearer = Zeroizing::new(String::with_capacity(PREFIX.len() + secret.len()));
+                bearer.push_str(PREFIX);
+                bearer.push_str(secret);
                 (AUTHORIZATION, sensitive(&bearer))
             }
         }
@@ -129,11 +115,14 @@ impl CredentialFile {
 
 fn read(path: &PathBuf) -> Result<Loaded, CredentialError> {
     let file = std::fs::File::open(path).map_err(|_| CredentialError::Unreadable)?;
-    let stamp = file
-        .metadata()
-        .map(|m| Stamp::of(&m))
+    let metadata = file.metadata().map_err(|_| CredentialError::Unreadable)?;
+    let stamp = Stamp::of(&metadata);
+    // Pre-sized to the file, plus one byte so that reading to the end needs no probe:
+    // the buffer is not reallocated (which would leave an unwiped copy behind) unless the
+    // file grows while it is read.
+    let capacity = usize::try_from(metadata.len().saturating_add(1))
         .map_err(|_| CredentialError::Unreadable)?;
-    let mut bytes = Zeroizing::new(Vec::new());
+    let mut bytes = Zeroizing::new(Vec::with_capacity(capacity));
     std::io::Read::read_to_end(&mut &file, &mut bytes).map_err(|_| CredentialError::Unreadable)?;
     let token = bytes.trim_ascii();
     if token.is_empty() {
@@ -142,10 +131,9 @@ fn read(path: &PathBuf) -> Result<Loaded, CredentialError> {
     if !token.iter().all(|byte| byte.is_ascii_graphic()) {
         return Err(CredentialError::Malformed);
     }
-    let value = token
-        .iter()
-        .map(|&byte| char::from(byte))
-        .collect::<String>();
+    // Pre-sized: visible ASCII is one byte per char, so pushing never reallocates.
+    let mut value = String::with_capacity(token.len());
+    value.extend(token.iter().map(|&byte| char::from(byte)));
     Ok(Loaded {
         stamp,
         value: Secret::new(value),

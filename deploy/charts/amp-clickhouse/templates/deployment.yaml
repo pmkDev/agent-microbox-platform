@@ -1,0 +1,70 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}
+  labels: {{- include "amp-clickhouse.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  # One writer on its data directory at a time.
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {{- include "amp-clickhouse.selector" . | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "amp-clickhouse.labels" . | nindent 8 }}
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+    spec:
+      automountServiceAccountToken: false
+      # The image's clickhouse user.
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 101
+        runAsGroup: 101
+        fsGroup: 101
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: clickhouse
+          image: {{ .Values.image.repository }}:{{ .Values.image.tag }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          # The server itself, not the image's entrypoint script, which writes into /etc.
+          command: ["/usr/bin/clickhouse-server", "--config-file=/etc/clickhouse-server/config.xml"]
+          env:
+            - name: CLICKHOUSE_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.passwordSecret.name }}
+                  key: {{ .Values.passwordSecret.key }}
+          ports:
+            - {name: http, containerPort: {{ .Values.httpPort }}}
+            - {name: native, containerPort: {{ .Values.nativePort }}}
+          startupProbe:
+            httpGet: {path: /ping, port: http}
+            periodSeconds: 5
+            failureThreshold: 60
+          readinessProbe:
+            httpGet: {path: /ping, port: http}
+            periodSeconds: 10
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            privileged: false
+            capabilities:
+              drop: ["ALL"]
+          resources: {{- toYaml .Values.resources | nindent 12 }}
+          volumeMounts:
+            - {name: config, mountPath: /etc/clickhouse-server/config.d/amp.xml, subPath: amp.xml, readOnly: true}
+            - {name: config, mountPath: /etc/clickhouse-server/users.d/amp.xml, subPath: users.xml, readOnly: true}
+            - {name: data, mountPath: /var/lib/clickhouse}
+            - {name: logs, mountPath: /var/log/clickhouse-server}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - name: config
+          configMap:
+            name: {{ .Release.Name }}
+        - name: data
+          emptyDir: {sizeLimit: {{ .Values.dataSizeLimit }}}
+        - name: logs
+          emptyDir: {sizeLimit: 64Mi}
+        - name: tmp
+          emptyDir: {sizeLimit: 256Mi}

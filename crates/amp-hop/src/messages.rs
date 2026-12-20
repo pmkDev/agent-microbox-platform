@@ -67,10 +67,19 @@ pub fn client() -> std::io::Result<HopClient> {
 /// What a hop does with a request.
 pub enum Route {
     Forward,
-    /// A Messages API path, but not `POST`: answered by [`refuse_route`] with `405`.
+    /// Answered by the hop itself, never forwarded.
+    Refuse(Refusal),
+}
+
+/// Why a hop answers a request itself instead of forwarding it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refusal {
+    /// A Messages API path, but not `POST`: `405 invalid_request_error`.
     WrongMethod,
-    /// Not a Messages API path: answered by [`refuse_route`] with `404`.
+    /// Not a Messages API path: `404 not_found_error`.
     NotFound,
+    /// The kill switch is active (`amp kill`): `503 api_error`, whatever the request.
+    KillSwitch,
 }
 
 /// `POST /v1/messages`, and `POST /v1/messages/count_tokens` if `count_tokens`, are
@@ -79,54 +88,62 @@ pub fn route(method: &Method, path: &str, count_tokens: bool) -> Route {
     let known = path == MESSAGES || (path == COUNT_TOKENS && count_tokens);
     match (known, method == Method::POST) {
         (true, true) => Route::Forward,
-        (true, false) => Route::WrongMethod,
-        (false, _) => Route::NotFound,
+        (true, false) => Route::Refuse(Refusal::WrongMethod),
+        (false, _) => Route::Refuse(Refusal::NotFound),
     }
 }
 
-/// The answer to a request [`route`] did not forward, logged as a `request` line with
-/// `upstream: null`.
-pub fn refuse_route(
-    route: &Route,
-    method: &Method,
-    path: &str,
-    started: Instant,
-    extra: impl IntoIterator<Item = (&'static str, Value)>,
-) -> Response<HopBody> {
-    let response = match route {
-        Route::WrongMethod => {
-            let mut response = refuse(
-                StatusCode::METHOD_NOT_ALLOWED,
-                "invalid_request_error",
-                "only POST is allowed",
-            );
-            response
-                .headers_mut()
-                .insert(header::ALLOW, HeaderValue::from_static("POST"));
-            response
+impl Refusal {
+    /// The answer to a request that is not forwarded, logged as a `request` line with
+    /// `upstream: null`, the hop's `extra` fields after it.
+    pub fn answer(
+        self,
+        method: &Method,
+        path: &str,
+        started: Instant,
+        extra: impl IntoIterator<Item = (&'static str, Value)>,
+    ) -> Response<HopBody> {
+        let response = match self {
+            Self::WrongMethod => {
+                let mut response = refuse(
+                    StatusCode::METHOD_NOT_ALLOWED,
+                    "invalid_request_error",
+                    "only POST is allowed",
+                );
+                response
+                    .headers_mut()
+                    .insert(header::ALLOW, HeaderValue::from_static("POST"));
+                response
+            }
+            Self::NotFound => refuse(
+                StatusCode::NOT_FOUND,
+                "not_found_error",
+                "not a Messages API path",
+            ),
+            Self::KillSwitch => refuse(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "api_error",
+                "the platform's kill switch is active (amp kill): no model call is forwarded \
+                 until it is released (amp kill --release)",
+            ),
+        };
+        let mut end = path.len().min(MAX_LOGGED_PATH);
+        while !path.is_char_boundary(end) {
+            end -= 1;
         }
-        Route::NotFound | Route::Forward => refuse(
-            StatusCode::NOT_FOUND,
-            "not_found_error",
-            "not a Messages API path",
-        ),
-    };
-    let mut end = path.len().min(MAX_LOGGED_PATH);
-    while !path.is_char_boundary(end) {
-        end -= 1;
+        let fields: Vec<(&'static str, Value)> = [
+            ("method", method.as_str().into()),
+            ("path", path[..end].into()),
+            ("status", response.status().as_u16().into()),
+            ("latency_ms", elapsed_ms(started).into()),
+            ("upstream", Value::Null),
+        ]
+        .into_iter()
+        .chain(extra)
+        .collect();
+        log::event("request", fields);
+        response
     }
-    let fields: Vec<(&'static str, Value)> = [
-        ("method", method.as_str().into()),
-        ("path", path[..end].into()),
-        ("status", response.status().as_u16().into()),
-        ("latency_ms", elapsed_ms(started).into()),
-        ("upstream", Value::Null),
-    ]
-    .into_iter()
-    .chain(extra)
-    .collect();
-    log::event("request", fields);
-    response
 }
 
 /// Copies the headers a hop passes on from `from` to `to`.

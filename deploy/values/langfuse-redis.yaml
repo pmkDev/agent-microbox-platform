@@ -1,0 +1,20 @@
+# Redis for Langfuse's queues and cache (cloudpirates/redis, the official image). One
+# instance, no persistence, no password: the only way in is the NetworkPolicy in
+# amp-monitoring-base, which admits Langfuse alone. Langfuse needs noeviction: its queue
+# entries must not be dropped under memory pressure.
+architecture: standalone
+auth:
+  enabled: false
+persistence:
+  enabled: false
+image:
+  pullPolicy: IfNotPresent
+config:
+  content: |
+    bind * -::*
+    protected-mode no
+    maxmemory 128mb
+    maxmemory-policy noeviction
+resources:
+  requests: {cpu: 50m, memory: 64Mi}
+  limits: {memory: 256Mi}

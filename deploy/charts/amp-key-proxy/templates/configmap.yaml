@@ -17,3 +17,8 @@ data:
     file = "/run/secrets/model-credential/{{ .Values.credential.secretKey }}"
     header = {{ .Values.credential.header | quote }}
     {{- end }}
+    {{- if .Values.killSwitch.enabled }}
+
+    [kill_switch]
+    file = "/run/amp/kill-switch/state"
+    {{- end }}

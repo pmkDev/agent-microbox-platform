@@ -9,6 +9,12 @@ image:
 
 port: 9464
 refreshSeconds: 30
+# Runs before a scenario's newest in its drift baseline (ADR-0007).
+baselineRuns: 50
+
+# The sandbox service's run store (its chart's PersistentVolumeClaim), mounted read-only.
+runStore:
+  claimName: amp-sandbox-service-runs
 
 # Who may scrape /metrics (Prometheus joins with the monitoring block).
 metricsScrapers: []

@@ -35,7 +35,7 @@ describe("the summary", () => {
 
   it("counts the denials the handlers recorded", () => {
     const summary = summarize(runId, events, { exitCode: 0, limitReached: false }, 1234.4, 1000);
-    assert.equal(summary.status, "success");
+    assert.equal(summary.status, "succeeded");
     assert.equal(summary.exit_code, 0);
     assert.equal(summary.error, null);
     assert.equal(summary.duration_ms, 1234);

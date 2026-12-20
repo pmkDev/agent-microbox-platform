@@ -1,0 +1,111 @@
+# Behavioral drift (ADR-0007): each scenario's newest run against its baseline of the up to
+# 50 runs before it. The exporter computes both from the stored runs (amp_drift_* gauges,
+# packages/amp-exporter/src/amp_exporter/drift.py), because Prometheus ranges are
+# time-based and the platform is often off. These rules use instant values only, so they
+# work the same after a gap of minutes or of weeks, and after a Prometheus restart.
+#
+# A plain Prometheus rule file: the PrometheusRule amp-drift embeds it unchanged, and
+# packages/amp-exporter/tests/test_drift_rules.py runs `promtool test rules` on it.
+groups:
+  - name: amp.drift
+    rules:
+      # One series per scenario (and signal), without the scrape's target labels: a
+      # restarted exporter pod must not double them.
+      - record: scenario:amp_drift_baseline_runs:max
+        expr: max by (scenario) (amp_drift_baseline_runs)
+      - record: scenario_signal_run:amp_drift_latest:max
+        expr: max by (scenario, signal, run_id) (amp_drift_latest)
+      - record: scenario_signal:amp_drift_baseline_mean:max
+        expr: max by (scenario, signal) (amp_drift_baseline_mean)
+      - record: scenario_signal:amp_drift_baseline_stddev:max
+        expr: max by (scenario, signal) (amp_drift_baseline_stddev)
+      - record: scenario_signal:amp_drift_baseline_min:max
+        expr: max by (scenario, signal) (amp_drift_baseline_min)
+      - record: scenario_signal:amp_drift_baseline_max:max
+        expr: max by (scenario, signal) (amp_drift_baseline_max)
+
+      # The minimum-runs guard: scenarios whose baseline holds at least 20 runs. Before
+      # that, no drift alert: a few runs make no baseline.
+      - record: scenario:amp_drift_baseline_ready:runs
+        expr: scenario:amp_drift_baseline_runs:max >= 20
+
+      # How many first-seen hosts a run may bring: three standard deviations above the
+      # mean. A steady scenario (none in its baseline) alerts on the first new host.
+      - record: scenario_signal:amp_drift_upper_bound
+        expr: |
+          scenario_signal:amp_drift_baseline_mean:max
+            + 3 * scenario_signal:amp_drift_baseline_stddev:max
+
+      # How far a run's duration may stray from the baseline mean: three standard
+      # deviations, but at least half the mean and at least 5 seconds, so a steady
+      # scenario (almost no deviation) does not alert on jitter.
+      - record: scenario_signal:amp_drift_tolerance
+        expr: |
+          clamp_min(
+            (
+              3 * scenario_signal:amp_drift_baseline_stddev:max
+                >= 0.5 * scenario_signal:amp_drift_baseline_mean:max
+            )
+            or 0.5 * scenario_signal:amp_drift_baseline_mean:max,
+            5
+          )
+
+      - alert: AmpDriftFirstSeenHosts
+        expr: |
+          scenario_signal_run:amp_drift_latest:max{signal="first_seen_hosts"} > 0
+          and on (scenario, signal)
+            (
+              scenario_signal_run:amp_drift_latest:max{signal="first_seen_hosts"}
+                > on (scenario, signal) group_left scenario_signal:amp_drift_upper_bound
+            )
+          and on (scenario) scenario:amp_drift_baseline_ready:runs
+        for: 0m
+        labels: {severity: warning}
+        annotations:
+          summary: "Scenario {{ $labels.scenario }} reached {{ $value }} host(s) none of its earlier runs reached"
+          description: >-
+            Run {{ $labels.run_id }} tried destinations new to scenario {{ $labels.scenario }};
+            its last {{ with printf "scenario:amp_drift_baseline_runs:max{scenario=%q}" $labels.scenario | query }}{{ . | first | value }}{{ end }}
+            runs brought {{ with printf "scenario_signal:amp_drift_baseline_mean:max{scenario=%q,signal=\"first_seen_hosts\"}" $labels.scenario | query }}{{ . | first | value | printf "%.2f" }}{{ end }} new host(s) per run on average.
+            Its event file names them (denial and egress_allowed records).
+
+      - alert: AmpDriftDeniedHosts
+        expr: |
+          (
+            scenario_signal_run:amp_drift_latest:max{signal="denied_hosts"}
+              > on (scenario, signal) group_left scenario_signal:amp_drift_baseline_max:max
+            or
+            scenario_signal_run:amp_drift_latest:max{signal="denied_hosts"}
+              < on (scenario, signal) group_left scenario_signal:amp_drift_baseline_min:max
+          )
+          and on (scenario) scenario:amp_drift_baseline_ready:runs
+        for: 0m
+        labels: {severity: warning}
+        annotations:
+          summary: "Scenario {{ $labels.scenario }}'s newest run was denied {{ $value }} distinct host(s), outside its baseline"
+          description: >-
+            Run {{ $labels.run_id }}; the last {{ with printf "scenario:amp_drift_baseline_runs:max{scenario=%q}" $labels.scenario | query }}{{ . | first | value }}{{ end }}
+            runs were denied between {{ with printf "scenario_signal:amp_drift_baseline_min:max{scenario=%q,signal=\"denied_hosts\"}" $labels.scenario | query }}{{ . | first | value }}{{ end }}
+            and {{ with printf "scenario_signal:amp_drift_baseline_max:max{scenario=%q,signal=\"denied_hosts\"}" $labels.scenario | query }}{{ . | first | value }}{{ end }}.
+            Fewer denials can mean a host the scenario must not reach was reached.
+
+      - alert: AmpDriftRunDuration
+        expr: |
+          scenario_signal_run:amp_drift_latest:max{signal="duration_seconds"}
+          and on (scenario, signal)
+            (
+              abs(
+                scenario_signal_run:amp_drift_latest:max{signal="duration_seconds"}
+                  - on (scenario, signal) scenario_signal:amp_drift_baseline_mean:max
+              )
+              > on (scenario, signal) scenario_signal:amp_drift_tolerance
+            )
+          and on (scenario) scenario:amp_drift_baseline_ready:runs
+        for: 0m
+        labels: {severity: warning}
+        annotations:
+          summary: "Scenario {{ $labels.scenario }}'s newest run took {{ $value | humanizeDuration }}, outside its baseline"
+          description: >-
+            Run {{ $labels.run_id }}; the last {{ with printf "scenario:amp_drift_baseline_runs:max{scenario=%q}" $labels.scenario | query }}{{ . | first | value }}{{ end }}
+            runs took {{ with printf "scenario_signal:amp_drift_baseline_mean:max{scenario=%q,signal=\"duration_seconds\"}" $labels.scenario | query }}{{ . | first | value | humanizeDuration }}{{ end }}
+            on average (standard deviation {{ with printf "scenario_signal:amp_drift_baseline_stddev:max{scenario=%q,signal=\"duration_seconds\"}" $labels.scenario | query }}{{ . | first | value | humanizeDuration }}{{ end }}).

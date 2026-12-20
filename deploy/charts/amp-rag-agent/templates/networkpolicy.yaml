@@ -1,5 +1,6 @@
-# The RAG agent reaches the PII service (its only way to a model) and its Postgres, and
-# nothing else; only listed callers may ask it.
+# The RAG agent reaches the PII service (its only way to a model), its Postgres and, with
+# monitoring, Langfuse, and nothing else; only listed callers may ask it, and only listed
+# scrapers read its metrics.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -15,6 +16,11 @@ spec:
       ports:
         - {port: {{ $.Values.port }}, protocol: TCP}
     {{- end }}
+    {{- with .Values.metricsScrapers }}
+    - from: {{- toYaml . | nindent 8 }}
+      ports:
+        - {port: {{ $.Values.metricsPort }}, protocol: TCP}
+    {{- end }}
   egress:
     - to:
         - podSelector: {{- toYaml .Values.piiService.podSelector | nindent 12 }}
@@ -24,6 +30,12 @@ spec:
         - podSelector: {{- toYaml .Values.postgres.podSelector | nindent 12 }}
       ports:
         - {port: {{ .Values.postgres.port }}, protocol: TCP}
+    {{- if .Values.langfuse.enabled }}
+    - to:
+        - {{- toYaml .Values.langfuse.peer | nindent 10 }}
+      ports:
+        - {port: {{ .Values.langfuse.port }}, protocol: TCP}
+    {{- end }}
 ---
 # Its Postgres takes connections from the RAG agent only and makes none.
 apiVersion: networking.k8s.io/v1

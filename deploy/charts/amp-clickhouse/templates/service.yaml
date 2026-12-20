@@ -1,0 +1,10 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Release.Name }}
+  labels: {{- include "amp-clickhouse.labels" . | nindent 4 }}
+spec:
+  selector: {{- include "amp-clickhouse.selector" . | nindent 4 }}
+  ports:
+    - {name: http, port: {{ .Values.httpPort }}, targetPort: http}
+    - {name: native, port: {{ .Values.nativePort }}, targetPort: native}

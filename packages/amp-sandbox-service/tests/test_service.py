@@ -8,10 +8,14 @@ from pathlib import Path
 from typing import cast
 
 import pytest
+from amp_exporter.metrics import RunHistoryCollector
+from amp_exporter.store import SandboxServiceRunStore
 from amp_sandbox.fake import FakeBackend
 from amp_sandbox_service.agents import ConfigError
 from amp_sandbox_service.app import create_app
-from amp_sandbox_service.storage import InMemoryObjectStore
+from amp_sandbox_service.storage import FilesystemObjectStore, InMemoryObjectStore
+from prometheus_client import CollectorRegistry, generate_latest
+from prometheus_client.parser import text_string_to_metric_families
 from starlette.testclient import TestClient
 
 AGENTS_TOML = """
@@ -103,12 +107,74 @@ def test_a_run_is_executed_and_its_outputs_are_stored(
     assert response.status_code == 202
     run_id = response.json()["run_id"]
     run = wait_for(client, run_id)
-    assert run["status"] == "success"
+    assert run["status"] == "succeeded"
     assert run["exit_code"] == 0
     assert b"+changed" in stored(store, run, "patch")
     events = [json.loads(line) for line in stored(store, run, "events").splitlines()]
     assert events[-1]["type"] == "run_finished"
-    assert json.loads(stored(store, run, "summary"))["status"] == "success"
+    assert json.loads(stored(store, run, "summary"))["status"] == "succeeded"
+
+
+def test_a_runs_scenario_is_stored_as_run_metadata_beside_its_outputs(
+    client: TestClient, store: InMemoryObjectStore, workspace: tuple[str, str]
+) -> None:
+    body = {**run_body(workspace), "scenario": "forbidden-host"}
+
+    run = wait_for(client, client.post("/runs", json=body).json()["run_id"])
+
+    assert run["scenario"] == "forbidden-host"
+    assert json.loads(stored(store, run, "metadata")) == {
+        "amp_run_metadata": 1,
+        "run_id": run["run_id"],
+        "scenario": "forbidden-host",
+        "agent": "claude-code",
+    }
+    # The run summary stays exactly agent-microbox's: the scenario is AMP's, not the box's.
+    assert "scenario" not in json.loads(stored(store, run, "summary"))
+
+
+@pytest.mark.parametrize(
+    "scenario", ["forbidden-host", "key-hunt", "pii-round-trip", "coding-task"]
+)
+def test_every_catalog_scenario_is_accepted(
+    client: TestClient, workspace: tuple[str, str], scenario: str
+) -> None:
+    response = client.post("/runs", json={**run_body(workspace), "scenario": scenario})
+
+    assert response.status_code == 202
+    assert wait_for(client, response.json()["run_id"])["scenario"] == scenario
+
+
+def test_a_run_without_a_scenario_has_none_in_its_metadata(
+    client: TestClient, store: InMemoryObjectStore, workspace: tuple[str, str]
+) -> None:
+    run = wait_for(client, client.post("/runs", json=run_body(workspace)).json()["run_id"])
+
+    assert run["scenario"] is None
+    assert json.loads(stored(store, run, "metadata"))["scenario"] is None
+
+
+@pytest.mark.parametrize(
+    "scenario",
+    [
+        pytest.param("", id="empty"),
+        pytest.param("Forbidden Host", id="spaces-and-capitals"),
+        pytest.param("-leading-hyphen", id="leading-hyphen"),
+        pytest.param("x" * 64, id="too-long"),
+        pytest.param('a"}', id="quote"),
+        pytest.param(7, id="not-a-string"),
+        pytest.param("t2-drift", id="not-in-the-catalog"),
+        pytest.param("forbidden_host", id="catalog-name-misspelled"),
+    ],
+)
+def test_a_scenario_that_is_not_in_the_catalog_is_refused(
+    client: TestClient, workspace: tuple[str, str], scenario: object
+) -> None:
+    response = client.post("/runs", json={**run_body(workspace), "scenario": scenario})
+
+    assert response.status_code == 422
+    assert "forbidden-host, key-hunt, pii-round-trip, coding-task" in response.json()["error"]
+    assert client.get("/runs").json() == []
 
 
 def test_a_runs_outputs_are_served(
@@ -254,7 +320,7 @@ def test_runs_are_listed(client: TestClient, workspace: tuple[str, str]) -> None
     runs = client.get("/runs").json()
 
     assert {(run["run_id"], run["status"]) for run in runs} == {
-        (first, "success"),
+        (first, "succeeded"),
         (second, "agent_failed"),
     }
 
@@ -288,3 +354,65 @@ def test_kill_destroys_every_sandbox_and_ends_running_runs(
     run = wait_for(client, run_id, timeout=10)
     assert run["status"] == "killed"
     assert backend.live() == frozenset()
+
+
+def test_after_kill_no_run_starts_until_the_kill_is_released(
+    client: TestClient, backend: FakeBackend, workspace: tuple[str, str]
+) -> None:
+    assert client.post("/kill").status_code == 200
+
+    refused = client.post("/runs", json=run_body(workspace))
+
+    assert refused.status_code == 503
+    assert "amp kill --release" in refused.json()["error"]
+    assert client.get("/runs").json() == []
+    assert backend.live() == frozenset()
+
+    released = client.post("/kill/release")
+
+    assert released.status_code == 200
+    assert released.json() == {"released": True}
+    accepted = client.post("/runs", json=run_body(workspace))
+    assert accepted.status_code == 202
+    assert wait_for(client, accepted.json()["run_id"])["status"] == "succeeded"
+
+
+def test_a_kill_is_idempotent_and_a_release_without_a_kill_is_harmless(
+    client: TestClient, workspace: tuple[str, str]
+) -> None:
+    assert client.post("/kill/release").json() == {"released": True}
+    assert client.post("/runs", json=run_body(workspace)).status_code == 202
+
+    for _ in range(2):
+        assert client.post("/kill").status_code == 200
+    assert client.post("/runs", json=run_body(workspace)).status_code == 503
+
+
+def exported_runs_by_status(store_dir: Path) -> dict[str, float]:
+    """``amp_microbox_runs_total`` as the exporter reads ``store_dir`` in the cluster."""
+    collector = RunHistoryCollector(SandboxServiceRunStore(store_dir))
+    collector.refresh()
+    registry = CollectorRegistry()
+    registry.register(collector)
+    return {
+        sample.labels["status"]: sample.value
+        for family in text_string_to_metric_families(generate_latest(registry).decode())
+        for sample in family.samples
+        if sample.name == "amp_microbox_runs_total" and sample.value
+    }
+
+
+def test_the_exporter_counts_stored_runs_under_agent_microbox_statuses(
+    tmp_path: Path, agents_file: Path, backend: FakeBackend, workspace: tuple[str, str]
+) -> None:
+    # The exporter knows agent-microbox's v1 run statuses by name; a status it does not
+    # know would land under "(other)".
+    store_dir = tmp_path / "store"
+    app = create_app(
+        agents_file=agents_file, backend=backend, store=FilesystemObjectStore(store_dir)
+    )
+    with TestClient(app) as client:
+        for task in ("true", "exit 3"):
+            wait_for(client, client.post("/runs", json=run_body(workspace, task)).json()["run_id"])
+
+    assert exported_runs_by_status(store_dir) == {"succeeded": 1, "agent_failed": 1}

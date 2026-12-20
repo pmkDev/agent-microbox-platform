@@ -13,6 +13,12 @@ port: 8080
 backend: fake
 wallClockLimitSeconds: 1800
 
+# The run store's volume (templates/persistentvolumeclaim.yaml). An empty class is the
+# cluster's default: local-path in k3s, which does not enforce the size.
+runStore:
+  size: 1Gi
+  storageClassName: ""
+
 # The container backend's Worker. ./setup --mode lite sets these (deploy/lite.sh).
 worker:
   # The node address the Worker listens on (k3s's cni0 bridge, reachable only from pods).

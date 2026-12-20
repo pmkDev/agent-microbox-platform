@@ -18,7 +18,7 @@ AMP_BUILT_IMAGES="$AMP_STATE_DIR/built-images"
 # Where k3s writes its kubeconfig (root-only). Overridable for a k3s started by hand.
 AMP_K3S_KUBECONFIG="${AMP_K3S_KUBECONFIG:-/etc/rancher/k3s/k3s.yaml}"
 AMP_HELMFILE="$AMP_ROOT/deploy/helmfile.yaml"
-AMP_NAMESPACES=(amp amp-runs)
+AMP_NAMESPACES=(amp amp-runs amp-monitoring)
 # The only value a credential in the cluster may have locally (AGENTS.md).
 AMP_DUMMY_CREDENTIAL="dummy-secret-0000"
 
@@ -86,6 +86,24 @@ amp_kubectl() { k3s kubectl "$@"; }
 amp_cluster_reachable() {
   command -v k3s >/dev/null 2>&1 && [ -s "$AMP_KUBECONFIG" ] &&
     amp_kubectl get --raw /readyz >/dev/null 2>&1
+}
+
+# amp_secret_apply <namespace> <secret> <key> <value> [<key> <value>...]: create or
+# replace an Opaque Secret, its values passed on stdin, never on a command line (and not
+# with `kubectl apply`, which would keep a second copy in an annotation).
+amp_secret_apply() {
+  local namespace=$1 name=$2 verb=create
+  shift 2
+  amp_kubectl get secret --namespace "$namespace" "$name" >/dev/null 2>&1 && verb=replace
+  {
+    printf 'apiVersion: v1\nkind: Secret\ntype: Opaque\nmetadata:\n'
+    printf '  name: %s\n  namespace: %s\n' "$name" "$namespace"
+    printf '  labels:\n    app.kubernetes.io/part-of: amp\ndata:\n'
+    while [ $# -gt 1 ]; do
+      printf '  %s: %s\n' "$1" "$(printf '%s' "$2" | base64 -w0)"
+      shift 2
+    done
+  } | amp_kubectl "$verb" --filename - >/dev/null
 }
 
 amp_k3s_version() { k3s --version 2>/dev/null | awk 'NR == 1 { print $3 }'; }

@@ -1,0 +1,121 @@
+# The monitoring namespace (deploy/namespaces.yaml). Every pod in it starts with no
+# ingress and no egress; the policies here allow exactly what each component needs.
+# Pods are selected by the labels their charts give them (kube-prometheus-stack, the
+# Langfuse chart, cloudpirates' Postgres, Redis and MinIO, amp-clickhouse, amp-monitoring).
+namespace: amp-monitoring
+
+# Cluster DNS, the one egress every pod gets.
+dns:
+  namespace: kube-system
+  podSelector:
+    matchLabels:
+      k8s-app: kube-dns
+
+# The API server as a NetworkPolicy sees it (./setup passes kubeApiServer.endpoints).
+# The Prometheus operator and Prometheus's service discovery need it.
+kubeApiServer:
+  endpoints: []
+
+# AMP's platform namespace: Prometheus scrapes its metrics targets, and the RAG agent sends
+# traces to Langfuse. A metrics target is a pod labelled metricsTargetLabel with its
+# metrics port (the PII service, the RAG agent, the exporter); Prometheus reaches each
+# such pod on that port only.
+platform:
+  namespace: amp
+  metricsTargetLabel: amp.pmkdev.github.io/metrics-port
+  metricsPorts: [9090, 9464]
+  ragAgent:
+    podSelector:
+      matchLabels:
+        app.kubernetes.io/name: amp-rag-agent
+
+operator:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: prometheus-operator
+
+prometheus:
+  port: 9090
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: prometheus
+
+alertmanager:
+  port: 9093
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: alertmanager
+  # The Slack webhook: HTTPS to an address outside the cluster and the private ranges.
+  # NetworkPolicies cannot name a host, so this allows any public HTTPS host.
+  internetPort: 443
+  notPublic:
+    - 10.0.0.0/8
+    - 100.64.0.0/10
+    - 169.254.0.0/16
+    - 172.16.0.0/12
+    - 192.168.0.0/16
+  # A receiver inside this namespace that opts in with this label, for example the T2
+  # workflow's webhook stub.
+  localReceivers:
+    podSelector:
+      matchLabels:
+        amp.pmkdev.github.io/alert-receiver: "true"
+    # The ports such a receiver listens on (the webhook stub: 8080).
+    ports: [8080]
+
+grafana:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: grafana
+
+# `amp alert test` pods (amp-monitoring's Helm test).
+alertTest:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: alert-test
+
+langfuse:
+  webPort: 3000
+  web:
+    podSelector:
+      matchLabels:
+        app.kubernetes.io/instance: amp-langfuse
+        app.kubernetes.io/component: web
+  worker:
+    podSelector:
+      matchLabels:
+        app.kubernetes.io/instance: amp-langfuse
+        app.kubernetes.io/component: worker
+  # Its stores: each takes connections from Langfuse only and makes none.
+  stores:
+    postgres:
+      ports: [5432]
+      podSelector:
+        matchLabels:
+          app.kubernetes.io/instance: amp-langfuse-postgres
+    redis:
+      ports: [6379]
+      podSelector:
+        matchLabels:
+          app.kubernetes.io/instance: amp-langfuse-redis
+    clickhouse:
+      ports: [8123, 9000]
+      podSelector:
+        matchLabels:
+          app.kubernetes.io/instance: amp-langfuse-clickhouse
+    minio:
+      ports: [9000]
+      podSelector:
+        matchLabels:
+          app.kubernetes.io/instance: amp-langfuse-minio
+  # MinIO's bucket-init Job creates the bucket once, through MinIO's API.
+  bucketInit:
+    podSelector:
+      matchLabels:
+        app.kubernetes.io/instance: amp-langfuse-minio
+        app.kubernetes.io/component: bucket-init
+
+# The ConfigMap Grafana mounts its AMP dashboards from (values/prometheus-stack.yaml,
+# grafana.dashboardsConfigMaps).
+dashboards:
+  configMapName: amp-grafana-dashboards

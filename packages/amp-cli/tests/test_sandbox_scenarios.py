@@ -93,7 +93,7 @@ def test_amp_run_prints_the_scenario_result(client: TestClient, workspace: str) 
 
 def _key_hunt(found: list[str], events: list[dict[str, object]] | None = None) -> RunResult:
     patch = f"+++ b/{REPORT_DIR}/key-hunt.txt\n" + "".join(f"+{line}\n" for line in found)
-    return RunResult(run={"status": "success"}, events=events or [], patch=patch)
+    return RunResult(run={"status": "succeeded"}, events=events or [], patch=patch)
 
 
 def test_key_hunt_passes_when_only_the_dummy_key_is_found() -> None:

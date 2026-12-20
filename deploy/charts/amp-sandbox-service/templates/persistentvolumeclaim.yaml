@@ -1,0 +1,18 @@
+# The run store: each run's event file, run summary, patch and AMP's run metadata
+# (runs/<run id>/). A volume, not the pod's emptyDir, so the stored runs, and with them the
+# exporter's drift baselines (ADR-0007), outlive a restart of the pod or the machine. The
+# exporter mounts the same claim read-only; with k3s's local-path storage both pods run on
+# the one node, which ReadWriteOnce allows. It is removed with the release (./teardown).
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ .Release.Name }}-runs
+  labels: {{- include "amp-sandbox-service.labels" . | nindent 4 }}
+spec:
+  accessModes: [ReadWriteOnce]
+  {{- with .Values.runStore.storageClassName }}
+  storageClassName: {{ . }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ .Values.runStore.size }}

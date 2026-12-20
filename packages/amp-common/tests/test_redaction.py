@@ -49,3 +49,51 @@ def test_nested_mappings_and_lists_are_redacted_without_changing_the_input() -> 
     }
     assert DUMMY not in repr(redacted)
     assert record["upstreams"] == [{"name": "mock", "api_key": DUMMY}]
+
+
+def test_credential_words_are_redacted_anywhere_in_a_field_name() -> None:
+    fields = {
+        "key": DUMMY,
+        "signing_key": DUMMY,
+        "apiKey": DUMMY,
+        "x-apikey": DUMMY,
+        "API_KEY": DUMMY,
+        "aws_credentials": DUMMY,
+        "credential_file": DUMMY,
+        "secretValue": DUMMY,
+        "token": DUMMY,
+        "bearerToken": DUMMY,
+        "token_value": DUMMY,
+        "db.password": DUMMY,
+        "passwd": DUMMY,
+        "Proxy-Authorization": DUMMY,
+        "session_cookie": DUMMY,
+        "session": DUMMY,
+        "sessionId": DUMMY,
+    }
+
+    assert redact(fields) == dict.fromkeys(fields, REDACTED)
+
+
+def test_words_that_only_contain_a_credential_word_are_kept() -> None:
+    fields = {
+        "monkey": "a",
+        "keyboard": "b",
+        "turkey_count": 3,
+        "secretary": "c",
+        "tokenizer": "d",
+        "passwordless": "e",
+        "obsession": "f",
+    }
+
+    assert redact(fields) == fields
+
+
+def test_token_counts_and_session_digests_are_kept() -> None:
+    fields = {
+        "cache_creation_input_tokens": 5,
+        "token_count": 7,
+        "session_digest": "4f1c2a9b0d3e5f67",
+    }
+
+    assert redact(fields) == fields

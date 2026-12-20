@@ -1,0 +1,72 @@
+{
+  "fetchedAt": "2026-12-18T09:30:00.000Z",
+  "sources": [
+    {"source": "greenhouse", "label": "Greenhouse", "state": "ok", "jobs": 2, "bytes": 2048, "pages": {"loaded": 1, "unchanged": 0, "cache": 0, "old": 0}, "errors": []},
+    {"source": "personio", "label": "Personio", "state": "partial", "jobs": 2, "bytes": 1024, "pages": {"loaded": 1, "unchanged": 0, "cache": 0, "old": 0}, "errors": []}
+  ],
+  "jobs": [
+    {
+      "id": "greenhouse:4100001",
+      "source": "greenhouse",
+      "company": "Lichtfeld Robotik GmbH",
+      "title": "Senior Backend Engineer (m/w/d)",
+      "department": "Plattform",
+      "employmentType": "Vollzeit",
+      "locations": ["Nebelstadt", "Remote (Deutschland)"],
+      "workModel": "hybrid",
+      "remote": false,
+      "postedOn": "2026-12-01",
+      "url": "https://boards.example.com/lichtfeld/jobs/4100001",
+      "compensation": "68.000 bis 82.000 € pro Jahr",
+      "board": "lichtfeld"
+    },
+    {
+      "id": "greenhouse:4100002",
+      "source": "greenhouse",
+      "company": "Lichtfeld Robotik GmbH",
+      "title": "Data Analyst",
+      "team": "Insights",
+      "locations": [],
+      "workModel": "remote",
+      "remote": true,
+      "url": "https://boards.example.com/lichtfeld/jobs/4100002",
+      "descriptionText": "We are looking for a data analyst who enjoys working with the product team and writes clear reports."
+    },
+    {
+      "id": "personio:77",
+      "source": "personio",
+      "company": "Wiesengrund Pflege eG",
+      "title": "Pflegefachkraft für die Tagespflege",
+      "locations": ["Birkenau am See"],
+      "workModel": "on-site",
+      "remote": false,
+      "postedOn": "2026-11-20",
+      "url": "https://wiesengrund.jobs.example.org/job/77"
+    },
+    {
+      "id": "personio:78",
+      "source": "personio",
+      "company": "Wiesengrund Pflege eG",
+      "title": "Werkstudent:in Verwaltung",
+      "locations": ["Birkenau am See"],
+      "workModel": "unknown",
+      "remote": false,
+      "url": "https://wiesengrund.jobs.example.org/job/78"
+    },
+    {"id": "personio:79", "source": "personio", "title": "A job without a company", "locations": [], "workModel": "unknown", "remote": false, "url": "https://wiesengrund.jobs.example.org/job/79"},
+    "not a job",
+    {
+      "id": "personio:77",
+      "source": "personio",
+      "company": "Wiesengrund Pflege eG",
+      "title": "Pflegefachkraft für die Tagespflege",
+      "locations": ["Birkenau am See"],
+      "workModel": "on-site",
+      "remote": false,
+      "url": "https://wiesengrund.jobs.example.org/job/77"
+    }
+  ],
+  "credits": [
+    {"source": "greenhouse", "name": "Greenhouse", "site": "https://www.example.com/greenhouse"}
+  ]
+}

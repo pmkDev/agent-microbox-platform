@@ -8,6 +8,7 @@ image:
   pullPolicy: Never
 
 port: 8080
+metricsPort: 9090
 model: claude-haiku-5-5
 k: 5
 
@@ -20,6 +21,16 @@ piiService:
     matchLabels:
       app.kubernetes.io/name: amp-pii-service
   port: 8080
+
+# An imported corpus (./setup --corpus job-radar=...): the ConfigMap ./setup creates with
+# the gzip-compressed postings, so none passes through Helm. Empty: the invented corpus in
+# the image. Its vectors go to their own table, so the two corpora never mix.
+corpus:
+  configMap: ""
+  key: postings.jsonl.gz
+  vectorTable: rag_posting_vectors_job_radar
+  # The import's SHA-256, as a pod annotation: a new import restarts the agent.
+  digest: ""
 
 # Postgres with pgvector (helmfile release amp-rag-postgres). The password comes from a
 # Secret that ./setup creates with a dummy; the DSN is put together in the pod, so it is
@@ -36,6 +47,25 @@ postgres:
     matchLabels:
       app.kubernetes.io/instance: amp-rag-postgres
       app.kubernetes.io/name: postgres
+
+# Langfuse, where the agent sends its traces (helmfile release amp-langfuse). The keys
+# come from a Secret ./setup generates; without Langfuse the agent traces nothing.
+langfuse:
+  enabled: false
+  baseUrl: http://amp-langfuse-web.amp-monitoring.svc:3000
+  keysSecret: amp-langfuse-keys
+  peer:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: amp-monitoring
+    podSelector:
+      matchLabels:
+        app.kubernetes.io/instance: amp-langfuse
+        app.kubernetes.io/component: web
+  port: 3000
+
+# Who may scrape /metrics (NetworkPolicy peers): Prometheus, when monitoring is deployed.
+metricsScrapers: []
 
 # Who may ask the RAG agent (NetworkPolicy peers). Nobody in the cluster yet; the CLI
 # and a browser come through a port-forward.
