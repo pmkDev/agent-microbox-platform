@@ -27,7 +27,8 @@ declare -A generated=(
   [amp/amp-langfuse-keys/public-key]="^pk-lf-$uuid\$"
   [amp/amp-langfuse-keys/secret-key]="^sk-lf-$uuid\$"
 )
-real_key='sk-ant-[A-Za-z0-9_-]{16,}'
+# amp_common.keys.ANTHROPIC_KEY_SHAPE (packages/amp-common/tests/test_keys.py keeps them equal).
+real_key='sk-ant-[A-Za-z0-9_-]{8,}'
 problems=0
 
 # 1. AMP's Secrets hold dummies only. Each line is <secret>/<key>=<value>; a value with a

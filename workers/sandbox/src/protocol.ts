@@ -2,6 +2,8 @@
 // Pure: no Workers runtime APIs, so the node tests check it directly.
 
 export const SANDBOX_ID = /^ctr-[0-9a-f]{32}$/;
+/** The model key every agent sees (amp_common.ids.DUMMY_CREDENTIAL): never a real one. */
+export const DUMMY_MODEL_KEY = "dummy-secret-0000";
 // Run ids as the sandbox service makes them (agent-microbox's format), and the contract
 // suite's plain names.
 const RUN_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;

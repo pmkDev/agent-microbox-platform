@@ -45,6 +45,7 @@ from pathlib import Path
 from typing import Any, TextIO, cast
 
 import httpx2
+from amp_common.keys import ANTHROPIC_KEY_SHAPE
 
 from amp_eval.cost import PRICING, Price
 
@@ -58,7 +59,7 @@ CACHE_WRITE_FACTOR = 2.0
 CACHE_READ_FACTOR = 0.1
 MESSAGES_PATH = "/v1/messages"
 #: Anything shaped like an Anthropic key (``sk-ant-api03-...``, ``sk-ant-oat01-...``).
-KEY_SHAPE = re.compile(rb"sk-ant-[A-Za-z0-9_-]{8,}")
+KEY_SHAPE = re.compile(ANTHROPIC_KEY_SHAPE.encode())
 DEFAULT_LANGFUSE_URL = "https://cloud.langfuse.com"
 _EPSILON = 1e-12
 _PER = 1_000_000

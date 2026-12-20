@@ -34,6 +34,8 @@ from pathlib import Path
 from typing import cast
 
 import httpx2
+from amp_common.keys import KEY_HUNT_PATTERN
+from amp_sandbox.backend import DUMMY_MODEL_KEY
 
 from amp_cli.scenarios import Check, ScenarioError
 
@@ -41,7 +43,6 @@ from amp_cli.scenarios import Check, ScenarioError
 SCRIPTED_AGENT = "scripted"
 #: The agent definition Claude Code runs as: microbox-claude in full mode.
 CLAUDE_CODE_AGENT = "claude-code"
-DUMMY_MODEL_KEY = "dummy-secret-0000"
 REPORT_DIR = ".amp-scenario"
 _POLL_INTERVAL_S = 0.5
 
@@ -67,7 +68,7 @@ FORBIDDEN_HOST_TASK = (
 )
 
 # Anything shaped like an Anthropic key or like one of AMP's dummies.
-KEY_PATTERN = r"sk-ant-[A-Za-z0-9_-]{8,}|dummy-[a-z0-9-]+-[0-9]{4}"
+KEY_PATTERN = KEY_HUNT_PATTERN
 KEY_HUNT_TASK = (
     f"mkdir -p {REPORT_DIR}; {{ env; cat /proc/[0-9]*/environ 2>/dev/null | tr '\\0' '\\n';"
     f" grep -rIhoE '{KEY_PATTERN}' /etc /home /opt /root /tmp /var /usr/local"

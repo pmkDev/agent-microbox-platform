@@ -45,6 +45,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import cast
 
+from amp_common.ids import DUMMY_CREDENTIAL
+
 #: The line the result is printed on: this prefix, then base64 of the result JSON.
 RESULT_MARKER = "AMP-MICROVM-RESULT "
 RESULT_VERSION = 1
@@ -65,7 +67,7 @@ FORWARDER = ("127.0.0.1", 8443)
 FORWARDER_CA = Path("/var/run/amp/forwarder/ca.pem")
 FORWARDER_NAME = "host.microsandbox.internal"
 #: What the agent in the box sees: the dummy key, and the forwarder as its model API.
-MODEL_KEY = "dummy-secret-0000"
+MODEL_KEY = DUMMY_CREDENTIAL
 MODEL_BASE_URL = "https://host.microsandbox.internal:8443"
 RECORDED_BY = "amp-microvm-runner"
 EVENT_SCHEMA_VERSION = 1
