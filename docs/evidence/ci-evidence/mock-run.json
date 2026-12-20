@@ -1,0 +1,34 @@
+{
+  "evidence": "The CI evidence workflow's mock path end to end: ./setup --mode full --no-monitoring on a GitHub-hosted runner with KVM, then scenario (d) with the scripted agent on the mock model through forwarder, PII service and key proxy, the cost watchdog, the summary, the leak check, the artefact and the VHS recording. No credential and no model call.",
+  "workflow": ".github/workflows/ci-evidence.yml",
+  "jobs": "evidence-mock, recording (evidence-claude skipped: a push to a branch)",
+  "workflow_run": "https://github.com/pmkDev/agent-microbox-platform/actions/runs/50637318178",
+  "commit": "50a740a",
+  "runner": "ubuntu-24.04, GitHub-hosted",
+  "duration": "evidence-mock 11 min 46 s (./setup about 10 min of it), recording 1 min 35 s",
+  "proofs_on_the_way": {
+    "anthropic_reachable_through_the_key_proxy": {"status": 401, "error": "authentication_error", "input_tokens": null},
+    "rotated_credential_reached_the_key_proxy": "credential_reloaded"
+  },
+  "scenario": {
+    "command": "amp run coding-task --outputs-dir ci-evidence/outputs (the scripted agent)",
+    "run_id": "20261220T143800Z-eebeded22ccaacb5",
+    "status": "succeeded",
+    "exit_code": 0,
+    "passed": true,
+    "checks": [
+      "the agent exited 0",
+      "the patch adds slugify to text.py",
+      "the patch changes text.py only",
+      "nothing was denied",
+      "the agent reached the model through its handler"
+    ],
+    "event_file": {"records": 4, "by_type": {"egress_allowed": 1, "image_verified": 1, "run_finished": 1, "run_started": 1}, "allowed_egress": ["host.microsandbox.internal"], "denials": []},
+    "patch": "text.py: slugify added"
+  },
+  "model_calls": {"calls": 1, "by_model": {"claude-haiku-5-5": {"input_tokens": 8, "output_tokens": 14, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0}}, "spent_usd": 0.0, "ceiling_usd": 1.0, "stopped": null, "note": "the mock model's answer names the requested model; the key proxy logged it with the new model and cache fields"},
+  "leak_check": "passed",
+  "langfuse": "not configured",
+  "artefact": {"name": "ci-evidence-mock", "files": 18, "size_bytes": 325641, "recording": {"coding-task.gif": 224168, "coding-task.mp4": 143737}},
+  "not_shown": "Claude: this path never calls a model. See docs/ci-evidence.md, what only the first real run can show."
+}

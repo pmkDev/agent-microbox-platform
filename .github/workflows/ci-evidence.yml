@@ -42,7 +42,7 @@ on:
     paths:
       - ".github/workflows/ci-evidence.yml"
       - ".github/ci-evidence/**"
-      - "docs/evidence/ci-evidence/**"
+      - "docs/evidence/ci-evidence/*.tape"
       - "packages/amp-eval/src/amp_eval/evidence.py"
       - "packages/amp-eval/src/amp_eval/federation.py"
       - "packages/amp-cli/src/amp_cli/sandbox_scenarios.py"
@@ -51,7 +51,7 @@ on:
     paths:
       - ".github/workflows/ci-evidence.yml"
       - ".github/ci-evidence/**"
-      - "docs/evidence/ci-evidence/**"
+      - "docs/evidence/ci-evidence/*.tape"
       - "packages/amp-eval/src/amp_eval/evidence.py"
       - "packages/amp-eval/src/amp_eval/federation.py"
       - "packages/amp-cli/src/amp_cli/sandbox_scenarios.py"

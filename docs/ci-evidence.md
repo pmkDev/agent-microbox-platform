@@ -2,7 +2,7 @@
 
 The strongest claim AMP makes, a real coding agent working in a microVM through the whole model path with no real credential anywhere but the key proxy, is reproduced by CI, not recorded once (spec: [Evidence](spec/amp.md#evidence), user story 76; [ADR-0006](adr/0006-no-real-credential-on-developer-machine.md), [ADR-0013](adr/0013-ci-evidence-federates-in-its-own-environment.md); ticket #23).
 
-Status: implemented. The mock-model path has run end to end on CI; the real-Claude run needs the owner's one-time setup below, and nothing in this document about Claude's behaviour in a run has been observed yet ([what only the first real run can show](#what-only-the-first-real-run-can-show)).
+Status: implemented. The mock path ran end to end on CI on 2026-12-20 ([run](https://github.com/pmkDev/agent-microbox-platform/actions/runs/50637318178): setup, both proofs, scenario (d), the watchdog, the leak check, the artefact with the recording; [evidence](evidence/ci-evidence/mock-run.json)). The real-Claude run needs the owner's one-time setup below, and nothing in this document about Claude's behaviour in a run has been observed yet ([what only the first real run can show](#what-only-the-first-real-run-can-show)).
 
 | | |
 |---|---|
