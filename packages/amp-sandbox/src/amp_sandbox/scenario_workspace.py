@@ -5,11 +5,21 @@ id is a constant: the sandbox service image builds it at ``/opt/amp/scenario-wor
 and ``amp run <scenario>`` names :data:`SCENARIO_BASE_COMMIT` without asking anyone.
 
     python -m amp_sandbox.scenario_workspace <directory>
+
+The live demo's Worker has no sandbox service to hand it the workspace, so it carries the
+git bundle itself (``workers/sandbox/src/demo/scenario-workspace.ts``), written by
+
+    python -m amp_sandbox.scenario_workspace --demo-bundle <file>
 """
 
+import base64
 import subprocess
 import sys
+import tempfile
+import textwrap
 from pathlib import Path
+
+from amp_sandbox.container import workspace_bundle
 
 #: Where the sandbox service image holds the workspace.
 SCENARIO_WORKSPACE = "file:///opt/amp/scenario-workspace"
@@ -75,10 +85,39 @@ def _git(cwd: Path, *args: str) -> str:
     return done.stdout
 
 
+def demo_bundle_module() -> str:
+    """The TypeScript module holding the workspace as a base64 git bundle (refs/amp/base)."""
+    with tempfile.TemporaryDirectory(prefix="amp-scenario-") as scratch:
+        directory = Path(scratch) / "workspace"
+        commit = build(directory)
+        bundle = workspace_bundle(directory.as_uri(), commit)
+    encoded = "\n".join(
+        textwrap.wrap(base64.b64encode(bundle).decode("ascii"), 100, break_on_hyphens=False)
+    )
+    return (
+        "// The scenario workspace as a git bundle holding its commit as refs/amp/base: what the\n"
+        "// live demo hands a sandbox at start, where lite mode's sandbox service sends one.\n"
+        "// Generated; do not edit. `uv run python -m amp_sandbox.scenario_workspace\n"
+        "// --demo-bundle workers/sandbox/src/demo/scenario-workspace.ts` writes it, and\n"
+        "// packages/amp-sandbox/tests/test_scenario_workspace.py checks it.\n\n"
+        f'export const SCENARIO_BASE_COMMIT = "{commit}";\n\n'
+        f'export const SCENARIO_BUNDLE_BASE64 = `\n{encoded}\n`.replace(/\\s+/g, "");\n'
+    )
+
+
+USAGE = (
+    "usage: python -m amp_sandbox.scenario_workspace <directory>\n"
+    "       python -m amp_sandbox.scenario_workspace --demo-bundle <file>"
+)
+
+
 def main(argv: list[str] | None = None) -> None:
     arguments = sys.argv[1:] if argv is None else argv
+    if len(arguments) == 2 and arguments[0] == "--demo-bundle":
+        Path(arguments[1]).write_text(demo_bundle_module(), encoding="utf-8")
+        return
     if len(arguments) != 1:
-        raise SystemExit("usage: python -m amp_sandbox.scenario_workspace <directory>")
+        raise SystemExit(USAGE)
     commit = build(Path(arguments[0]))
     if commit != SCENARIO_BASE_COMMIT:
         raise SystemExit(f"built {commit}, expected {SCENARIO_BASE_COMMIT}")

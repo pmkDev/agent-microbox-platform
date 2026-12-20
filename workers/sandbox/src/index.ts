@@ -53,6 +53,8 @@ export interface Env {
   MODEL_UPSTREAM: string;
   /** JSON: agent definition image name -> container image (a key of `containers.images`). */
   AGENT_IMAGES: string;
+  /** The sandboxes' instance type (the live demo sets it); the runtime's default otherwise. */
+  SANDBOX_INSTANCE?: "lite" | "basic" | "standard-1";
 }
 
 interface SandboxProps {
@@ -104,7 +106,7 @@ export class DeniedOutbound extends WorkerEntrypoint<Env, SandboxProps> {
 // A handler can only answer with an HTTP response, and a client treats a 403 as a
 // completed request. The answer is cut short instead: the client reads the reason, then
 // the transfer fails (curl exits 18), so no tool mistakes it for the host's answer.
-function blocked(host: string): Response {
+export function blocked(host: string): Response {
   const reason = new TextEncoder().encode(`amp: ${host} is blocked: it has no outbound handler\n`);
   const { readable, writable } = new FixedLengthStream(reason.length + 1);
   const writer = writable.getWriter();
@@ -179,6 +181,7 @@ export class RunSandbox extends DurableObject<Env> {
         image,
         enableInternet: false,
         labels: { "amp-sandbox": sandbox },
+        ...(this.env.SANDBOX_INSTANCE === undefined ? {} : { instance: this.env.SANDBOX_INSTANCE }),
       });
       // Before any command runs: one handler per allowed host, then everything else.
       const props = { props: { sandbox } };

@@ -1,0 +1,72 @@
+// The public live demo (docs/live-demo.md; spec, Live demo): lite mode on Cloudflare, the
+// container backend's Worker plus the scenario catalog page, its limits, the kill switch,
+// the PII service's container and the alerts. Deployed only by .github/workflows/live-demo.yml
+// (deploy/live-demo.sh), never from a developer machine. Secrets (MODEL_CREDENTIAL,
+// API_TOKEN, TURNSTILE_SECRET_KEY, LANGFUSE_PUBLIC_KEY, LANGFUSE_SECRET_KEY,
+// SLACK_WEBHOOK_URL) are never in this file: the deploy job uploads them from the GitHub
+// environment `live-demo`.
+{
+  "name": "amp-live-demo",
+  "main": "src/demo/index.ts",
+  "compatibility_date": "2026-09-15",
+  "workers_dev": true,
+  "preview_urls": false,
+  "observability": {
+    "enabled": true,
+    // The Worker's own log lines only (they never hold visitor text, the canary test
+    // checks it); no per-request invocation logs, no query strings.
+    "redact_query_string": true,
+    "logs": { "enabled": true, "invocation_logs": false }
+  },
+  "vars": {
+    "MODEL_HOST": "api.anthropic.com",
+    "MODEL_UPSTREAM": "https://api.anthropic.com",
+    "AGENT_IMAGES": "{\"scripted\": \"agent\"}",
+    // The sandboxes' instance type: 1/16 vCPU, 256 MiB, 2 GB disk.
+    "SANDBOX_INSTANCE": "lite",
+    // Public: the Turnstile widget `amp-live-demo` (Managed mode).
+    "TURNSTILE_SITE_KEY": "0x4AAAAAAG4tEnD29y75lLI4",
+    // Langfuse Cloud, EU region; the project's keys are secrets. Unset keys: no tracing.
+    "LANGFUSE_HOST": "https://cloud.langfuse.com"
+  },
+  // The kill switch. No id: wrangler creates the namespace (amp-live-demo-demo-flags) on
+  // the first deploy and finds it again on later ones.
+  "kv_namespaces": [{ "binding": "DEMO_FLAGS" }],
+  "durable_objects": {
+    "bindings": [
+      { "name": "SANDBOX", "class_name": "RunSandbox" },
+      { "name": "REGISTRY", "class_name": "Registry" },
+      { "name": "GATE", "class_name": "DemoGate" },
+      { "name": "RUNS", "class_name": "DemoRun" },
+      { "name": "PII", "class_name": "PiiContainer" }
+    ]
+  },
+  "containers": [
+    {
+      "class_name": "RunSandbox",
+      "scheduling_policy": "durable_object",
+      // Instance types are chosen at start (SANDBOX_INSTANCE, and standard-1 for the PII
+      // service in src/demo/index.ts): Durable Object-managed containers take neither an
+      // instance_type nor a max_instances here. The gate allows two sandboxes at once.
+      "images": {
+        "agent": { "dockerfile": "./container/Dockerfile" }
+      }
+    },
+    {
+      "class_name": "PiiContainer",
+      "scheduling_policy": "durable_object",
+      "images": {
+        "pii": { "dockerfile": "../../packages/amp-pii-service/Dockerfile", "build_context": "../.." }
+      }
+    }
+  ],
+  "exports": {
+    "RunSandbox": { "type": "durable-object", "storage": "sqlite" },
+    "Registry": { "type": "durable-object", "storage": "sqlite" },
+    "DemoGate": { "type": "durable-object", "storage": "sqlite" },
+    "DemoRun": { "type": "durable-object", "storage": "sqlite" },
+    "PiiContainer": { "type": "durable-object", "storage": "sqlite" }
+  },
+  // The alerts (src/demo/alerts.ts): every 15 minutes.
+  "triggers": { "crons": ["*/15 * * * *"] }
+}

@@ -12,6 +12,7 @@
     "erasableSyntaxOnly": true,
     "verbatimModuleSyntax": true,
     "skipLibCheck": true,
+    "resolveJsonModule": true,
     "types": ["@cloudflare/workers-types/experimental"]
   },
   "include": ["src/**/*.ts"]
