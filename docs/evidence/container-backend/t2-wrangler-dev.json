@@ -1,0 +1,100 @@
+{
+  "evidence": "T2: the SandboxBackend contract suite and the egress test against the container backend under local wrangler dev (Docker 29.9.3, wrangler 4.173.1, Linux x86_64), behind lite mode's host firewall",
+  "command": "deploy/lite-firewall.sh install && uv run --locked pytest -v packages/amp-sandbox/tests/t2_container_backend.py",
+  "recorded_at": "2026-12-20T08:08:37Z",
+  "passed": 19,
+  "failed": 0,
+  "firewall_rules": [
+    "-A INPUT -s 172.17.0.0/16 -i docker0 -m comment --comment amp-lite -j AMP-LITE-INPUT",
+    "-A AMP-LITE-FORWARD -m conntrack --ctstate RELATED,ESTABLISHED -m comment --comment amp-lite -j RETURN",
+    "-A AMP-LITE-FORWARD -d 10.0.0.0/8 -m comment --comment amp-lite -j DROP",
+    "-A AMP-LITE-FORWARD -d 172.16.0.0/12 -m comment --comment amp-lite -j DROP",
+    "-A AMP-LITE-FORWARD -d 192.168.0.0/16 -m comment --comment amp-lite -j DROP",
+    "-A AMP-LITE-FORWARD -d 169.254.0.0/16 -m comment --comment amp-lite -j DROP",
+    "-A AMP-LITE-FORWARD -d 100.64.0.0/10 -m comment --comment amp-lite -j DROP",
+    "-A AMP-LITE-FORWARD -p udp -m udp --dport 53 -m comment --comment amp-lite -j RETURN",
+    "-A AMP-LITE-FORWARD -p udp -m comment --comment amp-lite -j DROP",
+    "-A AMP-LITE-INPUT -m conntrack --ctstate RELATED,ESTABLISHED -m comment --comment amp-lite -j RETURN",
+    "-A AMP-LITE-INPUT -d 172.17.0.1/32 -p tcp -m socket -m comment --comment amp-lite -j RETURN",
+    "-A AMP-LITE-INPUT -m comment --comment amp-lite -j DROP",
+    "-A DOCKER-USER -s 172.17.0.0/16 -i docker0 -m comment --comment amp-lite -j AMP-LITE-FORWARD"
+  ],
+  "tests": [
+    {
+      "test": "TestContainerBackend::test_the_event_file_comes_back",
+      "result": "passed"
+    },
+    {
+      "test": "TestContainerBackend::test_the_output_is_a_patch_against_the_base_commit",
+      "result": "passed"
+    },
+    {
+      "test": "TestContainerBackend::test_a_forbidden_host_is_blocked_and_reported_as_a_denial_event",
+      "result": "passed"
+    },
+    {
+      "test": "TestContainerBackend::test_the_agent_sees_only_a_dummy_key",
+      "result": "passed"
+    },
+    {
+      "test": "TestContainerBackend::test_the_sandbox_is_destroyed_after_the_run_ends[succeeded]",
+      "result": "passed"
+    },
+    {
+      "test": "TestContainerBackend::test_the_sandbox_is_destroyed_after_the_run_ends[failure]",
+      "result": "passed"
+    },
+    {
+      "test": "TestContainerBackend::test_a_failed_agent_keeps_no_patch_and_reports_its_exit_code",
+      "result": "passed"
+    },
+    {
+      "test": "TestContainerBackend::test_the_sandbox_is_destroyed_after_a_limit",
+      "result": "passed"
+    },
+    {
+      "test": "TestContainerBackend::test_the_sandbox_is_destroyed_after_an_exception",
+      "result": "passed"
+    },
+    {
+      "test": "TestContainerBackend::test_a_start_that_fails_leaves_no_sandbox",
+      "result": "passed"
+    },
+    {
+      "test": "TestContainerBackend::test_destroy_during_exec_ends_the_task",
+      "result": "passed"
+    },
+    {
+      "test": "TestEgress::test_a_forbidden_host_is_blocked_over_http_and_https",
+      "result": "passed"
+    },
+    {
+      "test": "TestEgress::test_the_allowed_host_works_and_carries_only_the_worker_credential",
+      "result": "passed"
+    },
+    {
+      "test": "TestEgress::test_the_exporter_reads_the_event_file_and_summary",
+      "result": "passed"
+    },
+    {
+      "test": "TestEgress::test_a_non_http_port_on_a_public_address_is_blocked",
+      "result": "passed"
+    },
+    {
+      "test": "TestEgress::test_dns_answers_no_real_address",
+      "result": "passed"
+    },
+    {
+      "test": "TestEgress::test_services_on_the_docker_host_are_not_reachable",
+      "result": "passed"
+    },
+    {
+      "test": "TestEgress::test_ipv6_is_off_in_the_sandbox",
+      "result": "passed"
+    },
+    {
+      "test": "TestEgress::test_udp_does_not_leave_the_sandbox",
+      "result": "passed"
+    }
+  ]
+}

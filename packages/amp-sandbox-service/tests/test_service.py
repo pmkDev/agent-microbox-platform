@@ -177,6 +177,32 @@ def test_a_scenario_that_is_not_in_the_catalog_is_refused(
     assert client.get("/runs").json() == []
 
 
+def test_a_runs_outputs_are_served(
+    client: TestClient, store: InMemoryObjectStore, workspace: tuple[str, str]
+) -> None:
+    run_id = client.post("/runs", json=run_body(workspace, "echo changed > README.md")).json()[
+        "run_id"
+    ]
+    run = wait_for(client, run_id)
+
+    for output in ("patch", "events", "summary"):
+        response = client.get(f"/runs/{run_id}/outputs/{output}")
+        assert response.status_code == 200
+        assert response.content == stored(store, run, output)
+    assert client.get(f"/runs/{run_id}/outputs/secrets").status_code == 404
+    assert client.get("/runs/no-such-run/outputs/events").status_code == 404
+
+
+def test_an_output_a_run_did_not_keep_is_not_found(
+    client: TestClient, workspace: tuple[str, str]
+) -> None:
+    run_id = client.post("/runs", json=run_body(workspace, "exit 3")).json()["run_id"]
+    wait_for(client, run_id)
+
+    assert client.get(f"/runs/{run_id}/outputs/patch").status_code == 404
+    assert client.get(f"/runs/{run_id}/outputs/events").status_code == 200
+
+
 def test_the_run_uses_the_deployed_agent_definition(
     client: TestClient, store: InMemoryObjectStore, workspace: tuple[str, str]
 ) -> None:

@@ -26,6 +26,9 @@ environments:
           endpoints: []
         monitoring:
           enabled: true
+        sandbox:
+          backend: fake
+          workerAddress: ""
         # The key proxy's upstream (./setup --upstream): mock, or Ollama on the host at the
         # gateway address of k3s's pod-network bridge. ./setup passes it as a state values
         # file.
@@ -104,6 +107,7 @@ releases:
     needs: [amp/amp-base]
     values:
       - values/images.yaml.gotmpl
+      - values/sandbox-service.yaml.gotmpl
 
   # Reads the sandbox service's run store (its PersistentVolumeClaim), read-only.
   - name: amp-exporter

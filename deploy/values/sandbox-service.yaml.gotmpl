@@ -1,0 +1,6 @@
+# The sandbox service's backend, from ./setup's state values: the container backend in
+# lite mode (the Worker on the node, deploy/lite.sh), the fake one otherwise until the
+# microVM backend lands.
+backend: {{ .Values.sandbox.backend | quote }}
+worker:
+  address: {{ .Values.sandbox.workerAddress | quote }}

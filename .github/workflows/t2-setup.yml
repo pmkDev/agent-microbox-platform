@@ -56,8 +56,14 @@ jobs:
       - name: Rust toolchain pin
         run: .github/check-rust-toolchain.sh
 
+      # Lite mode runs the container backend's Worker under wrangler dev, which needs Node 22.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: workers/sandbox/.node-version
+
       # Lite mode: the hosted runner's /dev/kvm is not open to the runner user, and full
-      # mode deploys the same stack until the microVM backend lands. The runner is smaller
+      # mode has no microVM backend yet. Lite mode deploys the container backend and its
+      # smoke test adds scenarios (a), (b) and (d). The runner is smaller
       # than AMP's proposed minimum, which this stack does not need yet.
       - name: ./setup
         run: ./setup --non-interactive --mode lite --allow-undersized 2>&1 | tee "$RUNNER_TEMP/setup-1.log"
@@ -65,6 +71,9 @@ jobs:
       - name: Smoke test and alert test evidence
         run: |
           cat docs/evidence/setup/smoke-pii-round-trip.json
+          # Lite mode: the checked runs of scenarios (a), (b) and (d) with the container backend.
+          cat docs/evidence/setup/smoke-forbidden-host.json docs/evidence/setup/smoke-key-hunt.json \
+            docs/evidence/setup/smoke-coding-task.json
           # No webhook yet: the alert is routed to the Slack receiver and not delivered.
           cat docs/evidence/setup/alert-test.json
           grep -q '"webhook": "placeholder"' docs/evidence/setup/alert-test.json
@@ -102,6 +111,7 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/amp-state-logs"
           cp "$AMP_STATE_DIR"/*.log "$RUNNER_TEMP/amp-state-logs/" 2>/dev/null || true
+          cp "$AMP_STATE_DIR"/lite/*.log "$RUNNER_TEMP/amp-state-logs/" 2>/dev/null || true
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
@@ -205,6 +215,15 @@ jobs:
           done
           if systemctl list-unit-files k3s.service | grep -q k3s; then
             echo "::error::left behind: the k3s unit"; left=1
+          fi
+          if sudo iptables -S | grep -F amp-lite; then
+            echo "::error::left behind: lite mode's firewall rules"; left=1
+          fi
+          if pgrep -f 'workers/sandbox/node_modules/.bin/wrangler dev'; then
+            echo "::error::left behind: wrangler dev"; left=1
+          fi
+          if [ -n "$(docker ps --all --quiet --filter name=-amp-sandbox-RunSandbox- --filter name=amp-lite-model)" ]; then
+            echo "::error::left behind: lite mode's containers"; left=1
           fi
           if [ -n "$(docker image ls --quiet 'localhost/amp/*')" ]; then
             echo "::error::left behind: AMP images in docker"; left=1

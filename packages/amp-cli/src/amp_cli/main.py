@@ -5,6 +5,8 @@
     amp [--url URL] run --agent NAME --workspace REPO --base COMMIT --task CMD
         [--scenario NAME] [--no-wait]
     amp run pii-round-trip [--pii-url URL] [--token-file FILE] [--run-id ID] [--result-file F]
+    amp [--url URL] run forbidden-host|key-hunt|coding-task [--workspace REPO --base COMMIT]
+        [--result-file F]
     amp [--url URL] runs
     amp [--url URL] kill [--release] [--kubectl CMD]
     amp eval <dataset> [options]
@@ -49,8 +51,10 @@ from pathlib import Path
 from typing import TextIO, cast
 
 import httpx2
+from amp_sandbox.scenario_workspace import SCENARIO_BASE_COMMIT, SCENARIO_WORKSPACE
 
 from amp_cli.alerts import AlertmanagerError, alert_test, new_test_id
+from amp_cli.sandbox_scenarios import SANDBOX_SCENARIOS, run_sandbox_scenario
 from amp_cli.scenarios import SCENARIOS, ScenarioError
 
 DEFAULT_URL = "http://127.0.0.1:8080"
@@ -88,7 +92,10 @@ def _parser() -> argparse.ArgumentParser:
     commands = parser.add_subparsers(dest="command", required=True)
     run = commands.add_parser("run", help="start a run and wait for it, or run a scenario")
     run.add_argument(
-        "scenario", nargs="?", choices=sorted(SCENARIOS), help="a scenario of the catalog"
+        "scenario",
+        nargs="?",
+        choices=sorted([*SCENARIOS, *SANDBOX_SCENARIOS]),
+        help="a scenario of the catalog",
     )
     run.add_argument("--agent", help="name of a deployed agent definition")
     run.add_argument(
@@ -166,6 +173,10 @@ def main(
         return _eval([*unknown, *cast(list[str], args.arguments)], out, err)
     if unknown:
         parser.error(f"unrecognized arguments: {' '.join(unknown)}")
+    if args.command == "run" and args.scenario in SANDBOX_SCENARIOS:
+        if args.agent is not None or args.task is not None:
+            parser.error("a sandbox scenario takes no --agent or --task")
+        return _sandbox_scenario(args, client, out, err)
     if args.command == "run" and args.scenario is not None:
         if any(getattr(args, option) is not None for option in (*_RUN_OPTIONS, "run_scenario")):
             parser.error("a scenario takes no --agent, --workspace, --base, --task or --scenario")
@@ -215,6 +226,34 @@ def _scenario(
     except ScenarioError as error:
         print(f"amp: scenario {args.scenario}: {error}", file=err)
         return _EXIT_SCENARIO_FAILED
+    finally:
+        if own_client:
+            http.close()
+    line = json.dumps(result, ensure_ascii=False)
+    print(line, file=out)
+    if args.result_file:
+        Path(args.result_file).write_text(line + "\n", encoding="utf-8")
+    return 0 if result["passed"] else _EXIT_SCENARIO_FAILED
+
+
+def _sandbox_scenario(
+    args: argparse.Namespace, client: httpx2.Client | None, out: TextIO, err: TextIO
+) -> int:
+    own_client = client is None
+    http = client if client is not None else httpx2.Client(base_url=args.url, timeout=60.0)
+    try:
+        result = run_sandbox_scenario(
+            http,
+            args.scenario,
+            workspace=args.workspace or SCENARIO_WORKSPACE,
+            base=args.base or SCENARIO_BASE_COMMIT,
+        )
+    except ScenarioError as error:
+        print(f"amp: scenario {args.scenario}: {error}", file=err)
+        return _EXIT_SCENARIO_FAILED
+    except httpx2.TransportError as error:
+        print(f"amp: cannot reach the sandbox service at {args.url}: {error}", file=err)
+        return _EXIT_UNREACHABLE
     finally:
         if own_client:
             http.close()

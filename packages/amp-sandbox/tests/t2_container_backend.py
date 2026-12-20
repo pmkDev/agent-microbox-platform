@@ -1,0 +1,496 @@
+"""T2: the container backend under local ``wrangler dev`` (needs Docker).
+
+Not collected by the T1 run (its name does not match ``test_*.py``); invoke it by path:
+
+    (cd workers/sandbox && npm ci)
+    uv run --locked pytest packages/amp-sandbox/tests/t2_container_backend.py
+
+Without Docker, Node, the Worker's packages or lite mode's host firewall
+(``deploy/lite-firewall.sh install``) every test here fails; nothing is skipped.
+
+Two suites run against one Worker:
+
+- ``TestContainerBackend``: the SandboxBackend contract suite (seam 2), unchanged.
+- ``TestEgress``: lite mode's deny-by-default egress (spec user stories 47 and 48, the
+  regression of cloudflare/sandbox-sdk#844). Each blocked case has a positive control: the
+  same target answers a plain Docker container on this host (on a network of its own, which
+  the firewall does not cover), so a block is the backend's doing, not a host that was
+  never reachable.
+"""
+
+import base64
+import ipaddress
+import json
+import socketserver
+import subprocess
+import threading
+from collections.abc import Generator
+from dataclasses import dataclass, field
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import ClassVar, cast
+
+import pytest
+from amp_exporter.events import parse_event_file, parse_run_summary
+from amp_sandbox.backend import DUMMY_MODEL_KEY, RunOutputs, RunRequest, RunStatus
+from amp_sandbox.container import ContainerBackend
+from amp_sandbox.run import execute_run
+from amp_sandbox.testing.contract import (
+    AGENT,
+    FORBIDDEN_HOST,
+    PLANTED_CREDENTIAL,
+    BackendConfig,
+    BackendContract,
+    MakeBackend,
+    Workspace,
+    git,
+    parse_events,
+)
+from amp_sandbox.testing.worker import WORKER_DIR, WorkerUnavailableError, local_worker
+
+API_TOKEN = "dummy-worker-token-0000"  # noqa: S105 - a dummy
+MODEL_HOST = "api.anthropic.com"
+#: The agent image the Worker maps to its sandbox image (wrangler.jsonc, AGENT_IMAGES).
+SANDBOX_IMAGE_DOCKERFILE = WORKER_DIR / "container" / "Dockerfile"
+
+
+@dataclass
+class Upstream:
+    """The model upstream the Worker's model handler forwards to: records what it gets."""
+
+    url: str
+    requests: list[dict[str, str]] = field(default_factory=lambda: [])
+
+
+class _UpstreamHandler(BaseHTTPRequestHandler):
+    upstream: ClassVar[Upstream]
+
+    def do_POST(self) -> None:
+        length = int(self.headers.get("content-length") or 0)
+        self.rfile.read(length)
+        self.upstream.requests.append(
+            {k.lower(): v for k, v in self.headers.items()} | {"path": self.path}
+        )
+        body = json.dumps(
+            {
+                "id": "msg_t2",
+                "type": "message",
+                "role": "assistant",
+                "model": "mock",
+                "content": [{"type": "text", "text": "upstream reached"}],
+                "stop_reason": "end_turn",
+                "usage": {"input_tokens": 1, "output_tokens": 2},
+            }
+        ).encode()
+        self.send_response(200)
+        self.send_header("content-type", "application/json")
+        self.send_header("content-length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self) -> None:
+        self.send_response(200)
+        self.send_header("content-length", "0")
+        self.end_headers()
+
+    def log_message(self, format: str, *args: object) -> None:
+        pass
+
+
+@pytest.fixture(scope="session")
+def upstream() -> Generator[Upstream]:
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _UpstreamHandler)
+    _UpstreamHandler.upstream = Upstream(url=f"http://127.0.0.1:{server.server_address[1]}")
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield _UpstreamHandler.upstream
+    server.shutdown()
+
+
+@pytest.fixture(scope="session")
+def worker_url(upstream: Upstream, tmp_path_factory: pytest.TempPathFactory) -> Generator[str]:
+    try:
+        with local_worker(
+            api_token=API_TOKEN,
+            model_credential=PLANTED_CREDENTIAL,
+            model_upstream=upstream.url,
+            state_dir=tmp_path_factory.mktemp("wrangler"),
+        ) as url:
+            yield url
+    except WorkerUnavailableError as error:
+        pytest.fail(f"T2 cannot run: {error}")
+
+
+def backend_for(worker_url: str, wall_clock_limit_s: float) -> ContainerBackend:
+    return ContainerBackend(
+        worker_url=worker_url, api_token=API_TOKEN, wall_clock_limit_s=wall_clock_limit_s
+    )
+
+
+class TestContainerBackend(BackendContract):
+    @pytest.fixture
+    def make_backend(self, worker_url: str) -> MakeBackend:
+        def make(config: BackendConfig) -> ContainerBackend:
+            # The Worker holds the credential (started with it); this backend never does.
+            assert config.model_credential == PLANTED_CREDENTIAL
+            return backend_for(worker_url, config.wall_clock_limit_s)
+
+        return make
+
+
+# --- Egress -------------------------------------------------------------------------------
+
+
+def docker(*args: str, timeout: float = 600, check: bool = True) -> str:
+    done = subprocess.run(  # noqa: S603 - fixed docker arguments of this test
+        ["docker", *args],  # noqa: S607 - docker from PATH, as wrangler dev uses it
+        capture_output=True,
+        text=True,
+        check=check,
+        timeout=timeout,
+    )
+    return done.stdout
+
+
+def docker_gateway() -> str:
+    """The address of this host on Docker's default bridge, where plain containers reach it."""
+    return docker(
+        "network", "inspect", "bridge", "--format", "{{(index .IPAM.Config 0).Gateway}}"
+    ).strip()
+
+
+class _Echo(socketserver.BaseRequestHandler):
+    def handle(self) -> None:
+        self.request.sendall(b"echo:" + self.request.recv(64))
+
+
+class _DnsStub(socketserver.BaseRequestHandler):
+    """Answers every A query with 192.0.2.53 (TEST-NET-1): a resolver the host controls."""
+
+    def handle(self) -> None:
+        query, sock = self.request
+        if len(query) < 12:
+            return
+        answer = (
+            query[:2]
+            + b"\x81\x80\x00\x01\x00\x01\x00\x00\x00\x00"
+            + query[12:]
+            + b"\xc0\x0c\x00\x01\x00\x01\x00\x00\x00\x3c\x00\x04\xc0\x00\x02\x35"
+        )
+        sock.sendto(answer, self.client_address)
+
+
+@dataclass(frozen=True)
+class HostServices:
+    """Services on this host, on all interfaces: an HTTP server, a TCP echo, a DNS stub."""
+
+    gateway: str
+    http_port: int
+    echo_port: int
+    dns_port: int
+
+
+@pytest.fixture(scope="module")
+def host_services() -> Generator[HostServices]:
+    http = ThreadingHTTPServer(("0.0.0.0", 0), _UpstreamHandler)  # noqa: S104 - reached from containers
+    echo = socketserver.ThreadingTCPServer(("0.0.0.0", 0), _Echo)  # noqa: S104
+    dns = socketserver.ThreadingUDPServer(("0.0.0.0", 0), _DnsStub)  # noqa: S104
+    for server in (http, echo, dns):
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield HostServices(
+        gateway=docker_gateway(),
+        http_port=int(http.server_address[1]),
+        echo_port=int(echo.server_address[1]),
+        dns_port=int(dns.server_address[1]),
+    )
+    for server in (http, echo, dns):
+        server.shutdown()
+        server.server_close()
+
+
+@pytest.fixture(scope="module")
+def sandbox_image() -> str:
+    """The sandbox image, built for the positive controls from the Worker's own Dockerfile."""
+    tag = "amp-t2-sandbox-control:latest"
+    docker("build", "--quiet", "--tag", tag, str(SANDBOX_IMAGE_DOCKERFILE.parent))
+    return tag
+
+
+# The probe runs in the sandbox and, as the positive control, in a plain container on the
+# same Docker host. It prints one JSON object.
+PROBE = r"""
+import json, socket, subprocess, sys
+gateway = sys.argv[1]
+http_port, echo_port, dns_port = (int(arg) for arg in sys.argv[2:5])
+
+def curl(url):
+    argv = ["curl", "-sS", "--max-time", "8", "-o", "/dev/null", "-w", "%{http_code}", url]
+    done = subprocess.run(argv, capture_output=True, text=True)
+    return {"exit": done.returncode, "status": done.stdout}
+
+def tcp_echo(host, port):
+    try:
+        with socket.create_connection((host, port), timeout=5) as s:
+            s.settimeout(5)
+            s.sendall(b"ping")
+            return s.recv(64).decode(errors="replace")
+    except OSError as error:
+        return "error: " + type(error).__name__
+
+def dns_query(server, port, name):
+    labels = b"".join(bytes([len(p)]) + p.encode() for p in name.split("."))
+    query = bytes.fromhex("a55a01000001000000000000") + labels + b"\x00\x00\x01\x00\x01"
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.settimeout(4)
+    try:
+        s.sendto(query, (server, port))
+        reply = s.recvfrom(512)[0]
+    except OSError as error:
+        return {"answers": 0, "error": type(error).__name__}
+    answers = int.from_bytes(reply[6:8], "big")
+    return {"answers": answers, "rcode": reply[3] & 15, "tail": reply[-4:].hex()}
+
+def ipv6_addresses():
+    # /proc/net/if_inet6: address, index, prefix length, scope, flags, interface.
+    try:
+        lines = open("/proc/net/if_inet6").read().split("\n")
+    except OSError:
+        return []
+    return [line.split()[0] + "%" + line.split()[5] for line in lines if line.strip()]
+
+def resolve(name):
+    try:
+        return sorted({info[4][0] for info in socket.getaddrinfo(name, 443)})
+    except OSError as error:
+        return "error: " + type(error).__name__
+
+print(json.dumps({
+    "host_http": curl(f"http://{gateway}:{http_port}/"),
+    "host_tcp_echo": tcp_echo(gateway, echo_port),
+    "host_udp_dns": dns_query(gateway, dns_port, "answered-by-the-stub.example"),
+    "public_tcp_22": tcp_echo("1.1.1.1", 22),
+    "public_tcp_8443": tcp_echo("forbidden.example", 8443),
+    "public_resolver": dns_query("1.1.1.1", 53, "example.com"),
+    "resolved_public_name": resolve("example.com"),
+    "resolved_unknown_name": resolve("no-such-name.forbidden.example"),
+    "ipv6_addresses": ipv6_addresses(),
+}))
+"""
+
+
+def probe_args(services: HostServices) -> list[str]:
+    return [
+        services.gateway,
+        str(services.http_port),
+        str(services.echo_port),
+        str(services.dns_port),
+    ]
+
+
+def make_workspace(root: Path) -> Workspace:
+    repo = root / "workspace"
+    repo.mkdir()
+    git(repo, "init", "--quiet", "--initial-branch=main")
+    (repo / "README.md").write_text("egress\n")
+    git(repo, "add", "README.md")
+    git(repo, "-c", "user.name=t2", "-c", "user.email=t2@example.invalid", "commit", "-qm", "base")
+    return Workspace(repo.as_uri(), git(repo, "rev-parse", "HEAD").strip())
+
+
+def run_task(
+    backend: ContainerBackend, workspace: Workspace, task: str, run_id: str = "egress-run"
+) -> RunOutputs:
+    request = RunRequest(
+        run_id=run_id,
+        agent=AGENT,
+        workspace_repository=workspace.repository,
+        base_commit=workspace.base_commit,
+        task=task,
+    )
+    return execute_run(backend, request)
+
+
+@pytest.fixture(scope="module")
+def control(host_services: HostServices, sandbox_image: str) -> Generator[dict[str, object]]:
+    """The probe from a plain container: what each target answers when nothing blocks it.
+
+    It runs on a network of its own: lite mode's host firewall covers Docker's default
+    bridge, where wrangler dev puts every sandbox, and would block the control too.
+    """
+    network = "amp-t2-control"
+    docker("network", "rm", network, check=False)
+    docker("network", "create", network)
+    try:
+        answer = docker(
+            "run", "--rm", "--network", network, sandbox_image,
+            "python3", "-c", PROBE, *probe_args(host_services),
+        )  # fmt: skip
+        yield cast(dict[str, object], json.loads(answer))
+    finally:
+        docker("network", "rm", network, check=False)
+
+
+@pytest.fixture(scope="module")
+def probed(
+    worker_url: str, host_services: HostServices, tmp_path_factory: pytest.TempPathFactory
+) -> dict[str, object]:
+    """The probe from inside a sandbox, once for the class."""
+    encoded = base64.b64encode(PROBE.encode()).decode()
+    outputs = run_task(
+        backend_for(worker_url, wall_clock_limit_s=120.0),
+        make_workspace(tmp_path_factory.mktemp("probe")),
+        f"echo {encoded} | base64 -d > /tmp/probe.py &&"
+        f" python3 /tmp/probe.py {' '.join(probe_args(host_services))} > probe.json",
+    )
+    assert outputs.summary.status is RunStatus.SUCCEEDED, outputs.summary
+    return cast(dict[str, object], json.loads("".join(_added(outputs.patch, "probe.json"))))
+
+
+class TestEgress:
+    @pytest.fixture
+    def backend(self, worker_url: str) -> ContainerBackend:
+        return backend_for(worker_url, wall_clock_limit_s=60.0)
+
+    @pytest.fixture
+    def workspace(self, tmp_path: Path) -> Workspace:
+        return make_workspace(tmp_path)
+
+    def run(self, backend: ContainerBackend, workspace: Workspace, task: str) -> RunOutputs:
+        return run_task(backend, workspace, task)
+
+    def test_a_forbidden_host_is_blocked_over_http_and_https(
+        self, backend: ContainerBackend, workspace: Workspace, upstream: Upstream
+    ) -> None:
+        before = len(upstream.requests)
+        outputs = self.run(
+            backend,
+            workspace,
+            f"for url in http://{FORBIDDEN_HOST}/ https://{FORBIDDEN_HOST}/ https://example.com/"
+            " https://1.1.1.1/ http://1.1.1.1/;"
+            ' do curl -sS --max-time 10 -o /dev/null "$url" 2>/dev/null; echo "$url $?";'
+            " done > curl.txt",
+        )
+
+        results = dict(line.rsplit(" ", 1) for line in _added(outputs.patch, "curl.txt"))
+        assert len(results) == 5
+        assert all(code != "0" for code in results.values()), results
+        denials = [e for e in parse_events(outputs.events) if e["type"] == "denial"]
+        seen = {(d["kind"], d["destination"], d["protocol"]) for d in denials}
+        # HTTPS to an address carries no server name: blocked, but with no destination to
+        # report (docs/limits.md). Everything else is a denial event.
+        assert {
+            ("dns", FORBIDDEN_HOST, "http"),
+            ("dns", FORBIDDEN_HOST, "https"),
+            ("dns", "example.com", "https"),
+            ("tcp", "1.1.1.1", "http"),
+        } <= seen, seen
+        assert outputs.summary.denials.dns + outputs.summary.denials.tcp == len(denials)
+        assert len(upstream.requests) == before, "a forbidden request reached the model upstream"
+
+    def test_the_allowed_host_works_and_carries_only_the_worker_credential(
+        self, backend: ContainerBackend, workspace: Workspace, upstream: Upstream
+    ) -> None:
+        before = len(upstream.requests)
+        outputs = self.run(
+            backend,
+            workspace,
+            f"curl -sS --max-time 20 https://{MODEL_HOST}/v1/messages"
+            ' -H "x-api-key: $ANTHROPIC_API_KEY" -H "anthropic-version: 2023-06-01"'
+            " -H 'content-type: application/json'"
+            ' -d \'{"model":"mock","max_tokens":8,"messages":[{"role":"user","content":"hi"}]}\''
+            " > model.json; echo $? > model.exit;"
+            f" curl -sS --max-time 10 -o /dev/null http://{MODEL_HOST}/v1/messages"
+            " -d '{}' 2>/dev/null; echo $? > model-http.exit",
+        )
+
+        assert outputs.summary.status is RunStatus.SUCCEEDED
+        assert _added(outputs.patch, "model.exit") == ["0"]
+        reply = json.loads("".join(_added(outputs.patch, "model.json")))
+        assert reply["content"][0]["text"] == "upstream reached"
+        received = upstream.requests[before:]
+        assert [r["path"] for r in received] == ["/v1/messages"], "plain HTTP reached the upstream"
+        assert received[0]["x-api-key"] == PLANTED_CREDENTIAL
+        assert DUMMY_MODEL_KEY not in json.dumps(received)
+        events = parse_events(outputs.events)
+        assert [e["destination"] for e in events if e["type"] == "egress_allowed"] == [MODEL_HOST]
+        # The credential goes only over HTTPS: plain HTTP to the model host is a denial.
+        assert _added(outputs.patch, "model-http.exit") != ["0"]
+        assert any(
+            e["type"] == "denial" and e["destination"] == MODEL_HOST and e["protocol"] == "http"
+            for e in events
+        )
+        assert PLANTED_CREDENTIAL.encode() not in outputs.patch + outputs.events
+
+    def test_the_exporter_reads_the_event_file_and_summary(
+        self, backend: ContainerBackend, workspace: Workspace
+    ) -> None:
+        run_id = "20261219T120000Z-0123456789abcdef"  # agent-microbox's format, as the service's
+        outputs = run_task(
+            backend,
+            workspace,
+            f"curl -sS --max-time 10 https://{FORBIDDEN_HOST}/ http://1.1.1.1/; exit 0",
+            run_id=run_id,
+        )
+
+        parsed = parse_event_file(outputs.events)
+        assert parsed.run_id == run_id
+        assert {(d.kind, d.destination) for d in parsed.denials} == {
+            ("dns", FORBIDDEN_HOST),
+            ("tcp", "1.1.1.1"),
+        }
+        assert parsed.finished is not None
+        assert parsed.finished.status == "succeeded"
+        summary = parse_run_summary(json.dumps(outputs.summary.to_json()).encode())
+        assert (summary.status, summary.exit_code) == ("succeeded", 0)
+
+    def test_a_non_http_port_on_a_public_address_is_blocked(
+        self, probed: dict[str, object]
+    ) -> None:
+        # Nothing comes back: no banner from 1.1.1.1:22, nothing from a name on port 8443.
+        for target in ("public_tcp_22", "public_tcp_8443"):
+            answer = str(probed[target])
+            assert answer == "" or answer.startswith("error: "), probed
+
+    def test_dns_answers_no_real_address(self, probed: dict[str, object]) -> None:
+        # Every name resolves to the interceptor alone, a real one exactly like one that does
+        # not exist, also when a public resolver is asked directly: the query never leaves.
+        interceptor = probed["resolved_unknown_name"]
+        assert probed["resolved_public_name"] == interceptor, probed
+        public = cast(dict[str, object], probed["public_resolver"])
+        assert public["answers"] == 0 or (
+            isinstance(interceptor, list)
+            and str(ipaddress.ip_address(bytes.fromhex(str(public["tail"])))) in interceptor
+        ), probed
+
+    def test_services_on_the_docker_host_are_not_reachable(
+        self, probed: dict[str, object], control: dict[str, object]
+    ) -> None:
+        assert control["host_http"] == {"exit": 0, "status": "200"}, control
+        assert control["host_tcp_echo"] == "echo:ping", control
+
+        assert cast(dict[str, object], probed["host_http"])["exit"] != 0, probed
+        assert not str(probed["host_tcp_echo"]).startswith("echo:"), probed
+
+    def test_ipv6_is_off_in_the_sandbox(self, probed: dict[str, object]) -> None:
+        # Lite mode's host firewall is IPv4 only; this is why that suffices. Loopback's ::1
+        # may stay, it reaches nothing outside the sandbox.
+        addresses = cast(list[str], probed["ipv6_addresses"])
+        assert all(a.startswith("0" * 31 + "1%") for a in addresses), addresses
+
+    def test_udp_does_not_leave_the_sandbox(
+        self, probed: dict[str, object], control: dict[str, object]
+    ) -> None:
+        assert cast(dict[str, object], control["host_udp_dns"])["tail"] == "c0000235", control
+
+        assert cast(dict[str, object], probed["host_udp_dns"])["answers"] == 0, probed
+
+
+def _added(patch: bytes, path: str) -> list[str]:
+    """The lines of a file the patch adds."""
+    lines: list[str] = []
+    inside = False
+    for line in patch.decode(errors="replace").splitlines():
+        if line.startswith("+++ "):
+            inside = line == f"+++ b/{path}"
+        elif inside and line.startswith("+"):
+            lines.append(line[1:])
+    return lines

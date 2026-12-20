@@ -6,8 +6,8 @@
 # through a port-forward to the sandbox service (it admits no in-cluster caller), and
 # waits for it. The runs are stored like any other, so the exporter's drift baselines
 # (ADR-0007, "Seeded smoke-test runs fill the baseline") grow by one run per scenario and
-# setup run. The sandbox backend is still the fake one (#18, #21): the tasks act out
-# their scenario inside it, and none calls the model.
+# setup run. The backend is the fake one, or in lite mode the container backend (#21);
+# the tasks act out their scenario in it, and none calls the model.
 
 AMP_SCENARIO_EVIDENCE="$AMP_ROOT/docs/evidence/setup/smoke-scenarios.json"
 # The catalog, as the sandbox service checks it (amp_sandbox_service.app.SCENARIOS).
@@ -39,9 +39,10 @@ amp_docker_image() {
   grep -qxF "$ref" "$AMP_BUILT_IMAGES" 2>/dev/null || printf '%s\n' "$ref" >>"$AMP_BUILT_IMAGES"
 }
 
-# amp_scenario_runs <mode> <image tag>: one run of every scenario, and their evidence.
+# amp_scenario_runs <mode> <image tag> [<backend>]: one run of every scenario, and their
+# evidence. The backend (fake, or container in lite mode) only names the evidence.
 amp_scenario_runs() {
-  local mode=$1 image_tag=$2 log="$AMP_STATE_DIR/scenario-runs.log" forward port base
+  local mode=$1 image_tag=$2 backend=${3:-fake} log="$AMP_STATE_DIR/scenario-runs.log" forward port base
   local scenario output status runs=() index
   amp_docker_image cli "$image_tag"
   : >"$log"
@@ -83,10 +84,10 @@ amp_scenario_runs() {
   mkdir -p "$(dirname "$AMP_SCENARIO_EVIDENCE")"
   {
     printf '{\n'
-    printf '  "evidence": "./setup smoke test: one run of every catalog scenario through the sandbox service (fake backend); the stored runs fill the drift baselines",\n'
+    printf '  "evidence": "./setup smoke test: one run of every catalog scenario through the sandbox service (%s backend); the stored runs fill the drift baselines",\n' "$backend"
     printf '  "command": "amp run --scenario <scenario> --agent claude-code (through a port-forward to the sandbox service)",\n'
     printf '  "recorded_at": "%s",\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-    printf '  "mode": "%s",\n  "backend": "fake",\n' "$mode"
+    printf '  "mode": "%s",\n  "backend": "%s",\n' "$mode" "$backend"
     printf '  "k3s": "%s",\n  "images": "%s",\n  "runs": [\n' "$(amp_k3s_version)" "$image_tag"
     for index in "${!runs[@]}"; do
       [ "$index" = 0 ] || printf ',\n'

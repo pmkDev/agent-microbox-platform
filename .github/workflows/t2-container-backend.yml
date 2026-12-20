@@ -1,0 +1,85 @@
+# T2: lite mode's container backend under local `wrangler dev` on a GitHub-hosted runner
+# (spec seam 2, user stories 47 and 48; ADR-0003). The Worker's type check and its own
+# tests, then the SandboxBackend contract suite and the egress contract test against the
+# Worker, with the sandbox containers in the runner's Docker. No real model: the Worker
+# holds a dummy credential and forwards to a stub upstream.
+name: t2-container-backend
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: t2-container-backend-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # renovate: datasource=pypi depName=uv
+  UV_VERSION: "0.13.15"
+
+jobs:
+  container-backend:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: workers/sandbox/.node-version
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+
+      - name: Worker packages (pinned in package-lock.json)
+        working-directory: workers/sandbox
+        run: npm ci --no-audit --no-fund
+
+      - name: Worker type check
+        working-directory: workers/sandbox
+        run: npm run check
+
+      - name: Worker tests
+        working-directory: workers/sandbox
+        run: npm test
+
+      - name: Install
+        run: uv sync --locked --all-packages
+
+      # The rules ./setup --mode lite installs for the sandboxes' network; the egress test
+      # proves them and fails without them.
+      - name: Lite mode's host firewall
+        run: sudo env PATH="$PATH" deploy/lite-firewall.sh install
+
+      # Fails, never skips, without Docker, the Worker's packages or the firewall.
+      - name: Contract suite and egress test under wrangler dev
+        run: uv run --locked pytest -v packages/amp-sandbox/tests/t2_container_backend.py
+
+      - name: The firewall is removed, and exactly its rules
+        if: always()
+        run: |
+          sudo env PATH="$PATH" deploy/lite-firewall.sh remove
+          if sudo iptables -S | grep -F amp-lite; then
+            echo "::error::lite-mode firewall rules left behind"
+            exit 1
+          fi
+
+      - name: wrangler dev's containers are gone
+        if: always()
+        run: |
+          left=$(docker ps --all --quiet --filter name=-amp-sandbox-RunSandbox-)
+          if [ -n "$left" ]; then
+            docker ps --all --filter name=-amp-sandbox-RunSandbox-
+            echo "::error::wrangler dev left sandbox containers behind"
+            exit 1
+          fi
