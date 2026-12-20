@@ -42,6 +42,23 @@ if [ "$up" -lt 3 ] || [ "$calls" -lt 1 ]; then
   curl --silent localhost:9090/api/v1/targets?state=any |
     json '"\n".join(t["labels"].get("job", "?") + " " + t["health"] + " " + str(t.get("lastError")) for t in d["data"]["activeTargets"]) or "no active target"'
   curl --silent localhost:9090/api/v1/status/config | json 'd["data"]["yaml"]' | grep -E 'job_name|namespaces:|names:|- amp' | head -20
+  curl --silent localhost:9090/api/v1/targets?state=any |
+    json 'str(len(d["data"]["droppedTargets"])) + " dropped target(s); first: " + str(d["data"]["droppedTargets"][:1])'
+  for metric in prometheus_sd_discovered_targets prometheus_sd_kubernetes_failures_total \
+    prometheus_sd_kubernetes_events_total; do
+    query "sum by (config, role, event) ($metric)" | head -c 800
+    echo
+  done
+  curl --silent localhost:9090/api/v1/status/config | json 'd["data"]["yaml"]' |
+    sed -n '/job_name: serviceMonitor\/amp-monitoring\/amp-pii-service/,/job_name/p' | head -60
+  kubectl get endpointslices,endpoints,services --namespace amp --show-labels
+  kubectl auth can-i list endpointslices --namespace amp \
+    --as=system:serviceaccount:amp-monitoring:amp-prom-prometheus
+  kubectl auth can-i list endpoints --namespace amp \
+    --as=system:serviceaccount:amp-monitoring:amp-prom-prometheus
+  kubectl get pod --namespace amp-monitoring prometheus-amp-prom-0 --output jsonpath='{.spec.serviceAccountName}'
+  echo
+  kubectl logs --namespace amp-monitoring prometheus-amp-prom-0 --container prometheus | grep -iv 'level=INFO' | tail -20
   kubectl get servicemonitors,prometheusrules --all-namespaces
   kubectl get prometheus --namespace amp-monitoring --output yaml | grep -A4 -i 'selector:'
   kubectl logs --namespace amp-monitoring statefulset/prometheus-amp-prom --container prometheus --tail=30
