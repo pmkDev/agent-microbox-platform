@@ -3,10 +3,13 @@
 Forwarders present their pod's projected, audience-bound service-account token; the RAG
 agent presents its own in-cluster service-account token. In the cluster a
 :class:`TokenReviewVerifier` asks the Kubernetes API whether the token is valid for the
-PII service's audience and maps the service account to a caller kind. T1 tests use a
-:class:`StaticVerifier` with dummy tokens.
+PII service's audience and maps the service account to a caller kind. On Cloudflare
+Containers, in the live demo, there is no Kubernetes: a :class:`SharedTokenVerifier`
+accepts the one token the demo's Worker gave the container when it started it. T1 tests
+use a :class:`StaticVerifier` with dummy tokens.
 """
 
+import hmac
 import ssl
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -44,6 +47,28 @@ class StaticVerifier:
 
     async def verify(self, token: str) -> Caller | None:
         return self._callers.get(token)
+
+
+class SharedTokenVerifier:
+    """One caller, the live demo's Worker, known by a token it shares with this service.
+
+    The Worker makes a random token each time it starts the PII service's container and
+    passes it in the container's environment; the Worker is the only one that can reach
+    the container. It calls as the RAG agent does: a chat session per visitor run, and
+    ``/amp/v1/pseudonymize`` for what the model saw. Compared in constant time.
+    """
+
+    PRINCIPAL = "live-demo-worker"
+
+    def __init__(self, token: str) -> None:
+        if len(token) < 32:
+            raise ValueError("the shared token must be at least 32 characters")
+        self._token = token.encode()
+
+    async def verify(self, token: str) -> Caller | None:
+        if hmac.compare_digest(token.encode(), self._token):
+            return Caller(principal=self.PRINCIPAL, kind="rag-agent")
+        return None
 
 
 class TokenReviewVerifier:

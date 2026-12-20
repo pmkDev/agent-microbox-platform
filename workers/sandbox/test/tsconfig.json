@@ -4,5 +4,6 @@
     "lib": ["ES2023", "DOM"],
     "types": ["node"]
   },
-  "include": ["../src/protocol.ts", "../src/events.ts", "../src/model.ts", "./**/*.ts"]
+  "include": ["../src/protocol.ts", "../src/events.ts", "../src/model.ts", "../src/demo/*.ts", "./**/*.ts"],
+  "exclude": ["../src/demo/index.ts"]
 }

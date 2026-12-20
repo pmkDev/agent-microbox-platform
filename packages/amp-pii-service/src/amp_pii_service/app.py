@@ -24,7 +24,9 @@ type; nothing goes upstream.
 import hashlib
 import json
 import math
+import ssl
 from collections.abc import AsyncIterator
+from pathlib import Path
 from typing import Any, cast
 
 import httpx
@@ -111,6 +113,7 @@ def create_app(
     logger: JsonLogger | None = None,
     stream_mode: StreamMode = "true-streaming",
     allow_unscanned_media: bool = False,
+    upstream_ca_file: Path | None = None,
 ) -> Any:
     """The PII service in front of ``upstream_url``, as an ASGI app with request logging.
 
@@ -118,11 +121,18 @@ def create_app(
     ``registry`` (a fresh one by default); serve it with :mod:`amp_pii_service.server`.
     ``stream_mode`` is how a streamed answer is re-identified. Image blocks and documents
     without a text source are refused (``400``) unless ``allow_unscanned_media``, which
-    passes them to the upstream unscanned.
+    passes them to the upstream unscanned. ``upstream_ca_file`` is the only CA an HTTPS
+    upstream is trusted by (on Cloudflare Containers the one that re-signs intercepted
+    HTTPS); by default the public ones.
     """
     metrics = Metrics(registry if registry is not None else CollectorRegistry())
     # trust_env=False: no proxy or netrc from the environment; the upstream is reached directly.
-    http = httpx.AsyncClient(base_url=upstream_url, timeout=_UPSTREAM_TIMEOUT, trust_env=False)
+    verify: ssl.SSLContext | bool = (
+        ssl.create_default_context(cafile=str(upstream_ca_file)) if upstream_ca_file else True
+    )
+    http = httpx.AsyncClient(
+        base_url=upstream_url, timeout=_UPSTREAM_TIMEOUT, trust_env=False, verify=verify
+    )
 
     async def authenticate(request: Request) -> Caller | None:
         scheme, _, token = request.headers.get("authorization", "").partition(" ")

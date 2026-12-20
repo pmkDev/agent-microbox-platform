@@ -1,6 +1,6 @@
 # Container backend (lite mode)
 
-Status: runs under local `wrangler dev` with Docker (T2) and in `./setup --mode lite`. The deployed Worker for the live demo comes with [#22](https://github.com/pmkDev/agent-microbox-platform/issues/22). Spec: [Components](spec/amp.md#components), [seam 2](spec/amp.md#seams), user stories 47 and 48; [ADR-0003](adr/0003-two-sandbox-backends.md), [ADR-0009](adr/0009-typescript-for-the-container-backend-worker.md).
+Status: runs under local `wrangler dev` with Docker (T2) and in `./setup --mode lite`; the [live demo](live-demo.md) deploys the same Worker code to Cloudflare from CI (#22). Spec: [Components](spec/amp.md#components), [seam 2](spec/amp.md#seams), user stories 47 and 48; [ADR-0003](adr/0003-two-sandbox-backends.md), [ADR-0009](adr/0009-typescript-for-the-container-backend-worker.md).
 
 **Containers isolate less than microVMs.** Lite mode shares the host kernel with every sandbox, and locally its network isolation rests on a host firewall that `./setup` installs for `wrangler dev`'s gaps: see [limits](limits.md#lite-mode-limits).
 
@@ -43,7 +43,7 @@ Every request but `GET /healthz` needs `Authorization: Bearer <API_TOKEN>`. Bodi
 | `DELETE /v1/sandboxes/<id>` | 204, also for an unknown id |
 | `GET /v1/sandboxes` | 200 `{sandboxes: [...]}`: the ones whose container runs |
 
-Configuration (`wrangler.jsonc` vars): `MODEL_HOST`, `MODEL_UPSTREAM`, `AGENT_IMAGES` (agent definition image → container image; `microbox-claude` and `scripted` run in the sandbox image). Secrets: `API_TOKEN` and `MODEL_CREDENTIAL`; locally dummies passed with `--var`, in the live demo Cloudflare secrets.
+Configuration (`wrangler.jsonc` vars): `MODEL_HOST`, `MODEL_UPSTREAM`, `AGENT_IMAGES` (agent definition image → container image; `microbox-claude` and `scripted` run in the sandbox image), optionally `SANDBOX_INSTANCE` (the containers' instance type; the live demo sets `lite`). Secrets: `API_TOKEN` and `MODEL_CREDENTIAL`; locally dummies passed with `--var`, in the live demo Cloudflare secrets.
 
 ## Running it
 
@@ -71,7 +71,7 @@ The T2 module starts `wrangler dev` itself (`amp_sandbox.testing.worker.local_wo
 | `test_ipv6_is_off_in_the_sandbox` | a sandbox has no IPv6 address but loopback, so an IPv4 firewall suffices | pass |
 | `test_udp_does_not_leave_the_sandbox` | a UDP query to a resolver on the Docker host gets no answer, while a plain container gets one | pass (failed before the firewall) |
 
-Without the firewall the two host cases fail: `wrangler dev`'s sidecar exempts the Docker bridge network from interception and intercepts UDP only on port 53 ([limits](limits.md#lite-mode-limits)). The same tests must run against the deployed Worker (#22).
+Without the firewall the two host cases fail: `wrangler dev`'s sidecar exempts the Docker bridge network from interception and intercepts UDP only on port 53 ([limits](limits.md#lite-mode-limits)). Against the deployed Worker, `packages/amp-sandbox/tests/deployed_live_demo.py` runs the egress cases that do not need services on the Docker host, after every deploy ([live demo](live-demo.md#deployment)).
 
 ## Scenarios
 

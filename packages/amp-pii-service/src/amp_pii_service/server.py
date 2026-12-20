@@ -2,10 +2,14 @@
 
 In the cluster, callers are verified with the TokenReview API using the pod's own
 service-account token and CA, the mapping lives in Redis, and the upstream is the key
-proxy. ``--store memory`` is for local development only: it holds one replica's mapping.
+proxy. ``--store memory`` holds one replica's mapping: for local development, and for the
+live demo's single container on Cloudflare, where the one caller is the demo's Worker
+(``--worker-token-env``) and the upstream is the Worker's model handler, reached through
+Cloudflare's interception (``--upstream-ca-file``).
 """
 
 import argparse
+import os
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -18,7 +22,7 @@ from prometheus_client import CollectorRegistry, start_http_server
 from redis.asyncio import Redis
 
 from amp_pii_service.app import create_app
-from amp_pii_service.auth import CallerKind, TokenReviewVerifier
+from amp_pii_service.auth import CallerKind, SharedTokenVerifier, TokenReviewVerifier, Verifier
 from amp_pii_service.detection import PresidioDetector
 from amp_pii_service.mapping import InMemoryMappingStore, MappingStore, RedisMappingStore
 from amp_pii_service.streaming import STREAM_MODES
@@ -75,6 +79,17 @@ def parser() -> argparse.ArgumentParser:
         help="service-account user name of the RAG agent (repeatable)",
     )
     p.add_argument(
+        "--worker-token-env",
+        metavar="NAME",
+        help="the live demo: accept only the Worker's token, read from this environment "
+        "variable (never from the command line), instead of service-account tokens",
+    )
+    p.add_argument(
+        "--upstream-ca-file",
+        type=Path,
+        help="trust only this CA for an HTTPS upstream (Cloudflare Containers' CA in the demo)",
+    )
+    p.add_argument(
         "--stream-mode",
         choices=STREAM_MODES,
         default="true-streaming",
@@ -110,15 +125,26 @@ def build(argv: Sequence[str] | None = None) -> tuple[Any, argparse.Namespace, C
         **dict.fromkeys(args.forwarder_account, "forwarder"),
         **dict.fromkeys(args.rag_agent_account, "rag-agent"),
     }
-    if not callers:
+    verifier: Verifier
+    if args.worker_token_env is not None:
+        if callers:
+            p.error("--worker-token-env replaces the service accounts: name none with it")
+        try:
+            verifier = SharedTokenVerifier(os.environ.get(args.worker_token_env, ""))
+        except ValueError:
+            p.error(f"{args.worker_token_env} must hold a token of at least 32 characters")
+    elif not callers:
         p.error("name at least one --forwarder-account or --rag-agent-account")
-    verifier = TokenReviewVerifier(
-        api_server=args.api_server,
-        audience=args.audience,
-        callers=callers,
-        token_file=args.token_file,
-        ca_file=args.ca_file if args.ca_file.exists() else None,
-    )
+    else:
+        verifier = TokenReviewVerifier(
+            api_server=args.api_server,
+            audience=args.audience,
+            callers=callers,
+            token_file=args.token_file,
+            ca_file=args.ca_file if args.ca_file.exists() else None,
+        )
+    if args.upstream_ca_file is not None and not args.upstream_ca_file.is_file():
+        p.error(f"--upstream-ca-file {args.upstream_ca_file} does not exist")
     logger = JsonLogger(service="pii")
     if args.allow_unscanned_media:
         logger.event(
@@ -140,6 +166,7 @@ def build(argv: Sequence[str] | None = None) -> tuple[Any, argparse.Namespace, C
         logger=logger,
         stream_mode=args.stream_mode,
         allow_unscanned_media=args.allow_unscanned_media,
+        upstream_ca_file=args.upstream_ca_file,
     )
     return app, args, registry
 

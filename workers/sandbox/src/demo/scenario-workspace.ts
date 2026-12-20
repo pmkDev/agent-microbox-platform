@@ -1,0 +1,19 @@
+// The scenario workspace as a git bundle holding its commit as refs/amp/base: what the
+// live demo hands a sandbox at start, where lite mode's sandbox service sends one.
+// Generated; do not edit. `uv run python -m amp_sandbox.scenario_workspace --demo-bundle
+// workers/sandbox/src/demo/scenario-workspace.ts` writes it, and
+// packages/amp-sandbox/tests/test_scenario_workspace.py checks it.
+
+export const SCENARIO_BASE_COMMIT = "30e65ce43cc44d196627f55174470980fe94634f";
+
+export const SCENARIO_BUNDLE_BASE64 = `
+IyB2MiBnaXQgYnVuZGxlCjMwZTY1Y2U0M2NjNDRkMTk2NjI3ZjU1MTc0NDcwOTgwZmU5NDYzNGYgcmVmcy9hbXAvYmFzZQoKUEFD
+SwAAAAIAAAAFmQp4nJXLSwrCMBCA4X1OMXtBkubVgIgeQBA8wWQyxWDTlBgfx7dX8F98u783ZvBWR0lKO0smxSlYYpumwThUUZEa
+lQ12MEEKfPV7bXC+XOGAZT3xd3PmfV7eOOd0BOWDd3o0UsJObgmqpeTe+a9J3IgXbLnCp7bHc0Vi8QOiEjK2oAd4nDM0MDAzMVEI
+cnV08XXVy01heHQgdc+UpOcXl6R/+hS/LmHZ4cLgM4YQRSWpxSXxJakVJXoFlQwPWfNffXNOmyQ5rWbe3+MMb56otwjA1UGULFjo
+LvROwtpoj5wF556JOswnmSbFAQAiTC0fugR4nFNWCE5OzUssysxXKM8vyi4uSExO5eIKyUhVKEotyC/OLMkvqlRw9A1QL1YoTsxL
+ScqvUCiGaihWKCrNU0hMT8zMKy7R4wIA1qgaXrULeJxLK8rPVShJrShRyMwtyC8qUSjOKU3PTKvUUSjPL0op5uLiSklNAyooLokH
+C2hoKujaKfjl56VacSkAQWJxcSpQF0ROKVEhSUlTwdZWIVopUUlHQSlJKRbZBKjZOMyAySp5pObk5OsohOcX5aQoQsxTygCJ6ZaD
+hJS4AJxCOGO3BXicU1JSCs5NzMlRKEmtKFHISM0pSC0q1lNSUuLi4kpJTVMozy9KKdYASVopFJcUaSro2inkZBaXRAM5sVZcCkBQ
+lFpSWpQHNkCvuCAns0RDkwsAuCIbx8f5P/gx1pG8e5CkWQeh8W0iiTQs
+`.replace(/\s+/g, "");
