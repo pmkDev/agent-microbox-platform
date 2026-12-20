@@ -62,8 +62,8 @@ submit() {
 run_status() { curl --fail --silent "localhost:18081/runs/$1" | python3 -c 'import json, sys; print(json.load(sys.stdin)["status"])'; }
 
 lite=""
-if kubectl get deployment --namespace amp amp-sandbox-service --output jsonpath='{.spec.template.spec.containers[0].args}' |
-  grep -qF -- '--backend=container'; then
+if grep -qF -- '--backend=container' <<<"$(kubectl get deployment --namespace amp amp-sandbox-service \
+  --output jsonpath='{.spec.template.spec.containers[0].args}')"; then
   lite=1
   address=$(ip -4 -o addr show dev cni0 | awk '{ split($4, a, "/"); print a[1]; exit }')
   # The Worker's API token, from its Secret into this process's environment only.
@@ -128,7 +128,8 @@ if [ -n "$lite" ]; then
     diagnose
     exit 1
   fi
-  if ! kubectl logs --namespace amp deploy/amp-pii-service | grep -F '"run_id":"t2-kill-during"' | grep -qF '"upstream_status":503'; then
+  pii_log=$(kubectl logs --namespace amp deploy/amp-pii-service)
+  if ! grep -qE '"run_id":"t2-kill-during".*"upstream_status":503|"upstream_status":503.*"run_id":"t2-kill-during"' <<<"$pii_log"; then
     echo "::error::the PII service did not pass the lite sandbox's call to the key proxy, which refused it"
     exit 1
   fi

@@ -26,6 +26,7 @@ receives. The PII service and key proxy behind it are proven in ``t2-setup``
 import base64
 import ipaddress
 import json
+import socket
 import socketserver
 import subprocess
 import threading
@@ -519,18 +520,23 @@ def _published(container: str) -> list[tuple[str, str, int]]:
     return ports
 
 
-def _reach_from_another_network(image: str, targets: dict[str, str]) -> dict[str, str]:
+def _reach_from_another_network(
+    image: str, targets: dict[str, str], *, ipv6: bool = False
+) -> dict[str, str]:
     """GET each URL from a container on a network of its own: the HTTP status, or the error.
 
-    Its traffic to this machine's published ports is forwarded to Docker's bridge, as a LAN
-    neighbour's or a pod's is (it arrives on another interface than the bridge).
+    ``GATEWAY`` in a URL is this machine's address on that network (IPv6 with ``ipv6``).
+    Its traffic arrives on another interface than Docker's default bridge and than
+    loopback, as a LAN neighbour's or a pod's does.
     """
-    network = "amp-t2-sidecar-control"
+    network = "amp-t2-sidecar-control6" if ipv6 else "amp-t2-sidecar-control"
     docker("network", "rm", network, check=False)
-    docker("network", "create", network)
-    gateway = docker(
-        "network", "inspect", network, "--format", "{{(index .IPAM.Config 0).Gateway}}"
-    ).strip()
+    docker("network", "create", *(["--ipv6"] if ipv6 else []), network)
+    gateways = docker(
+        "network", "inspect", network, "--format", "{{range .IPAM.Config}}{{.Gateway}} {{end}}"
+    ).split()
+    [gateway] = [g for g in gateways if (":" in g) == ipv6]
+    gateway = f"[{gateway}]" if ipv6 else gateway
     script = (
         "import json, sys, urllib.request\n"
         "out = {}\n"
@@ -559,10 +565,12 @@ def test_the_sidecars_control_port_answers_this_machine_and_no_one_else(
     sidecars = _sidecars()
     assert sidecars, "wrangler dev started no egress sidecar"
     published = [(sidecar, *port) for sidecar in sidecars for port in _published(sidecar)]
-    # Exactly the control port, IPv4 only: if the pinned workerd moves it, the firewall's
-    # rule no longer covers it, and this fails.
+    # Exactly the control port: if the pinned workerd moves it, the firewall's rule no
+    # longer covers it, and this fails. Docker publishes it on IPv4 and, with IPv6 on this
+    # machine, on [::] through docker-proxy.
     assert {inside for _, inside, _, _ in published} == {f"{SIDECAR_CONTROL_PORT}/tcp"}, published
-    assert {address for _, _, address, _ in published} == {"0.0.0.0"}, published  # noqa: S104
+    addresses = {address for _, _, address, _ in published}
+    assert addresses <= {"0.0.0.0", "[::]"}, published  # noqa: S104
 
     # A plain container on Docker's bridge with a published port: the positive control.
     control = docker(
@@ -587,6 +595,36 @@ def test_the_sidecars_control_port_answers_this_machine_and_no_one_else(
             assert b"BEGIN CERTIFICATE" in answer.read()
     # Another network (a LAN neighbour, a pod) does not: no CA, no PUT /egress, no CONNECT
     # into the sandbox's network.
+    sidecar_answers = {name: answer for name, answer in reached.items() if name != "control"}
+    assert all(answer.startswith("error: ") for answer in sidecar_answers.values()), reached
+    if "[::]" in addresses:
+        _the_control_port_is_closed_over_ipv6(sandbox_image, published)
+
+
+class _IPv6Server(ThreadingHTTPServer):
+    address_family = socket.AF_INET6
+
+
+def _the_control_port_is_closed_over_ipv6(
+    image: str, published: list[tuple[str, str, str, int]]
+) -> None:
+    """Over IPv6, docker-proxy relays to the sidecar from this machine: the IPv4 rule cannot
+    see it, the IPv6 rule must (Docker's random ports, except over loopback)."""
+    # The positive control: a service on this machine on a fixed port below Docker's range.
+    server = _IPv6Server(("::", 18799), _UpstreamHandler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        targets = {"control": "http://GATEWAY:18799/"}
+        targets |= {
+            f"sidecar-{port}": f"http://GATEWAY:{port}/ca"
+            for _, _, address, port in published
+            if address == "[::]"
+        }
+        reached = _reach_from_another_network(image, targets, ipv6=True)
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert reached["control"] == "200", reached
     sidecar_answers = {name: answer for name, answer in reached.items() if name != "control"}
     assert all(answer.startswith("error: ") for answer in sidecar_answers.values()), reached
 

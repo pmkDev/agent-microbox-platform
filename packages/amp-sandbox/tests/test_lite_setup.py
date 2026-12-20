@@ -86,7 +86,10 @@ def test_the_tokens_are_generated_once_and_an_old_dummy_is_replaced(tmp_path: Pa
 
     first = bash(tmp_path, "amp_lite_tokens")
     assert first.returncode == 0, first.stderr
-    api, pii = secret(tmp_path, "amp-sandbox-worker-token"), secret(tmp_path, "amp-pii-worker-token")
+    api, pii = (
+        secret(tmp_path, "amp-sandbox-worker-token"),
+        secret(tmp_path, "amp-pii-worker-token"),
+    )
     assert TOKEN_SHAPE.fullmatch(api)
     assert TOKEN_SHAPE.fullmatch(pii)
     assert api != pii
@@ -112,7 +115,10 @@ def test_the_env_file_holds_both_tokens_for_this_user_only(tmp_path: Path) -> No
     assert first.returncode == 0, first.stderr
     env_file = tmp_path / "lite" / "worker.env"
     assert stat.S_IMODE(env_file.stat().st_mode) == 0o600
-    api, pii = secret(tmp_path, "amp-sandbox-worker-token"), secret(tmp_path, "amp-pii-worker-token")
+    api, pii = (
+        secret(tmp_path, "amp-sandbox-worker-token"),
+        secret(tmp_path, "amp-pii-worker-token"),
+    )
     assert env_file.read_text() == f"API_TOKEN={api}\nPII_SERVICE_TOKEN={pii}\n"
     assert "[done]" in first.stdout
     assert api not in first.stdout + first.stderr

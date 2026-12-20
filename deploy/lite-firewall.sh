@@ -27,6 +27,11 @@
 #       sandbox's egress, and `CONNECT` into the sandbox's network), which Docker publishes
 #       on every address of this machine. workerd reaches it from this machine itself, which
 #       is not forwarded traffic; a LAN neighbour, a pod or another Docker network is.
+#   and, with IPv6 on this machine (ip6tables, INPUT):
+#     - new TCP that does not come over loopback is dropped on the port range Docker
+#       publishes random ports from (the kernel's ip_local_port_range): Docker publishes the
+#       control port on [::] too, through docker-proxy, which relays IPv6 clients to the
+#       sidecar over IPv4 from this machine, past the rule above. workerd uses IPv4.
 #
 # The bridge is derived from Docker, never assumed; IPv6 must be off on it (it is unless
 # the daemon was configured otherwise) and the sidecar runs with --disable-ipv6. Every
@@ -87,6 +92,18 @@ amp_lite_fw_rules() {
 }
 
 amp_lite_fw_iptables() { amp_sudo iptables -w 10 "$@"; }
+amp_lite_fw_ip6tables() { amp_sudo ip6tables -w 10 "$@"; }
+
+# True when this machine has IPv6 (and so docker-proxy listens on [::] for published ports).
+amp_lite_fw_ipv6() { [ -e /proc/net/if_inet6 ]; }
+
+# The IPv6 rules, one per line as `<chain> <rule>`: Docker's random published ports, which
+# come from the kernel's local port range, only over loopback.
+amp_lite_fw6_rules() {
+  local tag="-m comment --comment $AMP_LITE_FW_TAG" low high
+  read -r low high </proc/sys/net/ipv4/ip_local_port_range
+  printf '%s\n' "INPUT ! -i lo -p tcp -m tcp --dport $low:$high -m conntrack --ctstate NEW $tag -j DROP"
+}
 
 # True when every rule is in place and the two chains hold nothing else.
 amp_lite_fw_present() {
@@ -97,6 +114,12 @@ amp_lite_fw_present() {
     [ "$chain" = "$AMP_LITE_FW_INPUT" ] && expected_input=$((expected_input + 1))
     [ "$chain" = "$AMP_LITE_FW_FORWARD" ] && expected_forward=$((expected_forward + 1))
   done < <(amp_lite_fw_rules)
+  if amp_lite_fw_ipv6; then
+    while read -r chain rule; do
+      # shellcheck disable=SC2086 # a rule is words
+      amp_lite_fw_ip6tables -C "$chain" $rule 2>/dev/null || return 1
+    done < <(amp_lite_fw6_rules)
+  fi
   # `-S <chain>` prints the chain's -N line, then one line per rule.
   [ "$(amp_lite_fw_iptables -S "$AMP_LITE_FW_INPUT" 2>/dev/null | wc -l)" = $((expected_input + 1)) ] &&
     [ "$(amp_lite_fw_iptables -S "$AMP_LITE_FW_FORWARD" 2>/dev/null | wc -l)" = $((expected_forward + 1)) ]
@@ -118,6 +141,12 @@ amp_lite_fw_delete() {
       removed=0
     fi
   done
+  if command -v ip6tables >/dev/null 2>&1; then
+    while IFS= read -r jump; do
+      # shellcheck disable=SC2086 # a rule is words
+      amp_lite_fw_ip6tables ${jump/#-A/-D} && removed=0
+    done < <(amp_lite_fw_ip6tables -S INPUT 2>/dev/null | grep -F -- "--comment $AMP_LITE_FW_TAG" || true)
+  fi
   return "$removed"
 }
 
@@ -144,6 +173,14 @@ amp_lite_fw_install() {
     # shellcheck disable=SC2086 # a rule is words
     amp_lite_fw_iptables "${where[@]}" $rule
   done < <(amp_lite_fw_rules)
+  if amp_lite_fw_ipv6; then
+    command -v ip6tables >/dev/null 2>&1 ||
+      amp_die "this machine has IPv6, and lite mode needs ip6tables for its host firewall, which is missing"
+    while read -r chain rule; do
+      # shellcheck disable=SC2086 # a rule is words
+      amp_lite_fw_ip6tables -I "$chain" 1 $rule
+    done < <(amp_lite_fw6_rules)
+  fi
   amp_lite_fw_present ||
     amp_die "the host firewall for lite mode did not take effect" "Look: sudo iptables -S | grep $AMP_LITE_FW_TAG"
   amp_did "host firewall for the sandboxes' network $AMP_LITE_FW_SUBNET ($AMP_LITE_FW_IF; rules tagged $AMP_LITE_FW_TAG)"
@@ -163,6 +200,9 @@ amp_lite_fw_remove() {
 amp_lite_fw_left() {
   command -v iptables >/dev/null 2>&1 || return 0
   amp_lite_fw_iptables -S 2>/dev/null | grep -F -- "$AMP_LITE_FW_TAG" || true
+  if command -v ip6tables >/dev/null 2>&1; then
+    amp_lite_fw_ip6tables -S 2>/dev/null | grep -F -- "$AMP_LITE_FW_TAG" || true
+  fi
 }
 
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then
