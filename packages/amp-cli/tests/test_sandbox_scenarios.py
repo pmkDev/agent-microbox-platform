@@ -169,6 +169,11 @@ PY
 echo '{"type": "result", "subtype": "success", "is_error": false, "num_turns": 3}'
 """
 
+_DENIED_CLAUDE = """#!/bin/sh
+echo '{"type": "result", "subtype": "success", "is_error": false, "num_turns": 3,
+"permission_denials": [{"tool_name": "Edit", "tool_use_id": "toolu_0", "tool_input": {}}]}'
+"""
+
 _FAILING_CLAUDE = """#!/bin/sh
 echo '{"type": "result", "subtype": "error_max_turns", "is_error": true, "num_turns": 12}'
 exit 1
@@ -221,6 +226,17 @@ def test_the_claude_coding_task_asks_claude_code_with_a_fixed_prompt_model_and_l
     assert f"ANTHROPIC_SMALL_FAST_MODEL={CLAUDE_MODEL}" in task
     assert "< /dev/null" in task
     assert not re.search(KEY_PATTERN, task)
+
+
+def test_claude_code_may_edit_files_without_a_prompt_but_runs_no_command() -> None:
+    # Headless Claude Code denies every edit unless a permission mode allows it: the first
+    # real run (2026-12-21) reported success with text.py unchanged. Edits are accepted;
+    # Bash stays out, as the prompt says Python is not installed.
+    task = CLAUDE_CODING_TASK
+
+    assert "--permission-mode acceptEdits" in task
+    assert "bypassPermissions" not in task
+    assert "--dangerously-skip-permissions" not in task
 
 
 def test_scenario_d_with_claude_code_returns_its_patch_and_report(
@@ -360,3 +376,19 @@ def test_only_the_coding_task_runs_with_claude_code(client: TestClient) -> None:
             out=io.StringIO(),
             err=io.StringIO(),
         )
+
+
+def test_a_claude_code_that_was_denied_a_tool_fails_the_check(
+    claude_client: TestClient,
+    workspace: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _stand_in_claude(tmp_path, monkeypatch, _DENIED_CLAUDE)
+
+    code, result = _claude_run(claude_client, workspace)
+
+    assert code == 1
+    failed = [c["name"] for c in result["checks"] if not c["passed"]]  # type: ignore[index]
+    assert "Claude Code was denied no tool" in failed
+    assert "Claude Code reported success" not in failed
