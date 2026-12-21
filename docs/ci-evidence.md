@@ -54,11 +54,11 @@ The eval's federation rules ([evals](evals.md#the-maintainers-one-time-setup)) a
 1. **Anthropic** (Claude Console, [Workload identity](https://platform.claude.com/keys/workload-identity)), the issuer `https://token.actions.githubusercontent.com` from the eval's setup:
    - A workspace for the evidence runs, e.g. `amp-evidence`, with a low spend limit (e.g. $5 a month: a weekly run costs cents, the ceiling is $1).
    - A service account, e.g. `amp-evidence`, organization role developer, member of that workspace only.
-   - A federation rule targeting that service account, enabled in that one workspace, `oauth_scope` `workspace:developer`, `token_lifetime_seconds` 600, matching only this workflow on `main` in the `evidence` environment. A job in an environment presents `sub` = `repo:<owner>/<repo>:environment:<name>`; `ref` and `workflow_ref` pin `main` and this file:
+   - A federation rule targeting that service account, enabled in that one workspace, `oauth_scope` `workspace:developer`, `token_lifetime_seconds` 600, matching only this workflow on `main` in the `evidence` environment. A job in an environment presents `sub` = `repo:<owner>@<owner id>/<repo>@<repository id>:environment:<name>` (GitHub's subject format with immutable IDs, which this repository's tokens carry; an Anthropic authentication event of 2026-12-21 shows it); `ref` and `workflow_ref` pin `main` and this file:
 
      ```json
      {
-       "subject_prefix": "repo:pmkDev/agent-microbox-platform:environment:evidence",
+       "subject_prefix": "repo:pmkDev@4198905/agent-microbox-platform@1503561815:environment:evidence",
        "audience": "https://api.anthropic.com",
        "claims": {
          "repository_owner": "pmkDev",

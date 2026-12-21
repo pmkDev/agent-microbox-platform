@@ -66,7 +66,7 @@ jobs:
 
   # The real eval: main, or a pull request whose head is in this repository (a fork's head
   # repository is the fork). Either way in the evals environment, so the OIDC subject is
-  # repo:pmkDev/agent-microbox-platform:environment:evals and a pull request's run waits
+  # repo:pmkDev@4198905/agent-microbox-platform@1503561815:environment:evals and a pull request's run waits
   # for the environment's required reviewer.
   eval:
     if: >-
