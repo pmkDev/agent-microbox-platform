@@ -10,7 +10,7 @@ ADR-0006 lets CI use real Claude only with a short-lived federated credential, t
 
 Options:
 
-1. **Its own protected environment `evidence` (branch `main` only, required reviewer `pmkDev`) and a third federation rule**, with the same claims as main's eval rule but the subject `repo:pmkDev/agent-microbox-platform:environment:evidence` and `workflow_ref` pinned to `ci-evidence.yml@refs/heads/main`, targeting a service account in a workspace of its own. Implemented.
+1. **Its own protected environment `evidence` (branch `main` only, required reviewer `pmkDev`) and a third federation rule**, with the same claims as main's eval rule but the subject `repo:pmkDev@4198905/agent-microbox-platform@1503561815:environment:evidence` and `workflow_ref` pinned to `ci-evidence.yml@refs/heads/main`, targeting a service account in a workspace of its own. Implemented.
 2. Run the evidence job in the `evals` environment and widen main's eval rule (drop `workflow_ref`, or add a second rule for the same subject). Fewer objects, but every workflow that may use `evals` then federates with the evals service account in the evals workspace, the two runs share one spend limit, and stopping one stops both.
 3. A long-lived, low-limit key as an environment secret (ADR-0006's fallback). Rejected while federation works.
 
@@ -27,4 +27,4 @@ Options:
 - The maintainer sets up a third rule, a service account, a workspace with its own spend limit and an environment (docs/ci-evidence.md). Disabling the evidence rule stops the evidence runs and nothing else.
 - With a required reviewer, every run, the weekly one included, waits for an approval; without one, the schedule runs unattended, still bound to this workflow on `main` by the rule. Which one is the maintainer's decision; the documented default is the reviewer.
 - Like the eval, the job runs code from `main` with a federated token: a change to `ci-evidence.yml`, `.github/ci-evidence/`, `amp_eval/federation.py`, `amp_eval/evidence.py` or `crates/key-proxy` needs the closest review. The rule's `workflow_ref` pins the file, not the code it runs.
-- `subject_prefix` is a prefix: an environment whose name starts with `evidence` (say `evidence-2`) would match it too. `ref` and `workflow_ref` still pin this workflow on `main`; the maintainer creates no such environment.
+- `subject_prefix` matches the whole `sub` exactly and case-sensitively, unless it ends in `*`; the rule's has none, so no other environment matches it. Its subject carries the owner's and the repository's immutable IDs (`repo:pmkDev@4198905/agent-microbox-platform@1503561815:...`), which is what GitHub issues for this repository: a rule with the plain `repo:pmkDev/agent-microbox-platform:...` subject failed with `match_subject_prefix` on 2026-12-21.

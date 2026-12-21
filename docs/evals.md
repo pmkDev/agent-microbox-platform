@@ -13,7 +13,7 @@ Two layers of RAG and PII evals (spec: [Evals and the CI gate](spec/amp.md#evals
 | Baseline | `packages/amp-eval/src/amp_eval/baselines/{pii,rag}.json` | `packages/amp-eval/src/amp_eval/baselines/rag-real.json` |
 | Cost | none | at most $1 per run |
 
-Pull requests that touch prompts, models or retrieval run the real eval too, approval-gated: the `eval` job runs in the protected `evals` environment, so GitHub holds it until a required reviewer approves (maintainer decision, 2026-12-20). A pull request from a fork never gets it: the job runs only when `github.event.pull_request.head.repo.full_name == github.repository`; a fork's run, and a dispatch on a ref other than `main`, only writes a notice (job `no-real-eval`) and calls no model. Main and pull-request runs present the same OIDC subject, `repo:pmkDev/agent-microbox-platform:environment:evals`; a pull request federates with its own rule ([setup](#the-maintainers-one-time-setup)).
+Pull requests that touch prompts, models or retrieval run the real eval too, approval-gated: the `eval` job runs in the protected `evals` environment, so GitHub holds it until a required reviewer approves (maintainer decision, 2026-12-20). A pull request from a fork never gets it: the job runs only when `github.event.pull_request.head.repo.full_name == github.repository`; a fork's run, and a dispatch on a ref other than `main`, only writes a notice (job `no-real-eval`) and calls no model. Main and pull-request runs present the same OIDC subject, `repo:pmkDev@4198905/agent-microbox-platform@1503561815:environment:evals`; a pull request federates with its own rule ([setup](#the-maintainers-one-time-setup)).
 
 ## The real-model eval in the job
 
@@ -54,11 +54,11 @@ With `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY` (project `amp-evals`; `LANG
 1. **Anthropic** (Claude Console, [Workload identity](https://platform.claude.com/keys/workload-identity), "Connect workload", GitHub Actions):
    - Issuer: `https://token.actions.githubusercontent.com`, JWKS discovery.
    - Service account, e.g. `amp-evals`, organization role developer, member of a dedicated workspace for the evals (so its rate and spend limits apply to nothing else).
-   - Federation rule for `main`, targeting that service account, enabled in that one workspace, `oauth_scope` `workspace:developer`, `token_lifetime_seconds` 600, matching only this repository's `main` in the `evals` environment. A job in an environment presents `sub` = `repo:<owner>/<repo>:environment:<name>`, so `main` is pinned by the `ref` claim:
+   - Federation rule for `main`, targeting that service account, enabled in that one workspace, `oauth_scope` `workspace:developer`, `token_lifetime_seconds` 600, matching only this repository's `main` in the `evals` environment. A job in an environment presents `sub` = `repo:<owner>@<owner id>/<repo>@<repository id>:environment:<name>` (GitHub's subject format with immutable IDs, which this repository's tokens carry; an Anthropic authentication event of 2026-12-21 shows it), so `main` is pinned by the `ref` claim:
 
      ```json
      {
-       "subject_prefix": "repo:pmkDev/agent-microbox-platform:environment:evals",
+       "subject_prefix": "repo:pmkDev@4198905/agent-microbox-platform@1503561815:environment:evals",
        "audience": "https://api.anthropic.com",
        "claims": {
          "repository_owner": "pmkDev",
@@ -72,7 +72,7 @@ With `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY` (project `amp-evals`; `LANG
 
      ```json
      {
-       "subject_prefix": "repo:pmkDev/agent-microbox-platform:environment:evals",
+       "subject_prefix": "repo:pmkDev@4198905/agent-microbox-platform@1503561815:environment:evals",
        "audience": "https://api.anthropic.com",
        "claims": {
          "repository_owner": "pmkDev",
@@ -93,7 +93,7 @@ With `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY` (project `amp-evals`; `LANG
 4. Leave `evals` out of the required status checks.
 5. Run `evals` once by dispatch on `main`, check `report.txt` in the `eval-report` artefact, and commit its `baseline-candidate.json` as `packages/amp-eval/src/amp_eval/baselines/rag-real.json` in a pull request.
 
-A denied exchange answers an opaque 401; the Console's authentication history names the reason (for example `match_subject_prefix`).
+A denied exchange answers an opaque 401; the Console's authentication events (Workload identity, Authentication events) name the reason and show every claim of the token, `sub` included. `match_subject_prefix` means the rule's subject is not exactly the token's `sub`: it is compared whole and case-sensitively, and this repository's tokens carry the subject with immutable IDs, `repo:pmkDev@4198905/agent-microbox-platform@1503561815:environment:<name>`.
 
 The CI evidence workflow federates with a third rule of its own, in the `evidence` environment ([docs/ci-evidence.md](ci-evidence.md#the-maintainers-one-time-setup), [ADR-0013](adr/0013-ci-evidence-federates-in-its-own-environment.md)); neither eval rule matches it.
 
