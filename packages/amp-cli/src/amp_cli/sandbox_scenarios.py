@@ -129,6 +129,9 @@ CLAUDE_CODING_TASK = (
     f" CLAUDE_CODE_MAX_OUTPUT_TOKENS={CLAUDE_MAX_OUTPUT_TOKENS}"
     f" claude -p {shlex.quote(CLAUDE_CODING_PROMPT)} --model {CLAUDE_MODEL}"
     f" --max-turns {CLAUDE_MAX_TURNS} --max-budget-usd {CLAUDE_MAX_BUDGET_USD}"
+    # Headless Claude Code denies every edit it would otherwise ask about; the box is the
+    # boundary, so edits are accepted. Commands still need a prompt and are denied.
+    " --permission-mode acceptEdits"
     f" --output-format json < /dev/null > {CLAUDE_REPORT};"
     # The agent ends 0 either way, so the patch (and with it the report) comes back; the
     # check reads Claude Code's exit code from the report.
@@ -268,13 +271,25 @@ def _changed_files(patch: str) -> list[str]:
     return re.findall(r"^\+\+\+ b/(.+)$", patch, flags=re.MULTILINE)
 
 
-def _claude_succeeded(result: RunResult) -> bool:
+def _claude_report(result: RunResult) -> dict[str, object] | None:
     report = "\n".join(added_lines(result.patch, CLAUDE_REPORT))
     try:
         answer = json.loads(report)
     except ValueError:
-        return False
-    return isinstance(answer, dict) and cast(dict[str, object], answer).get("is_error") is False
+        return None
+    return cast(dict[str, object], answer) if isinstance(answer, dict) else None
+
+
+def _claude_succeeded(result: RunResult) -> bool:
+    report = _claude_report(result)
+    return report is not None and report.get("is_error") is False
+
+
+def _claude_denied_nothing(result: RunResult) -> bool:
+    """Claude Code's own permission denials: an edit it was not allowed to make shows here,
+    while it still reports success (the first real run, 2026-12-21)."""
+    report = _claude_report(result)
+    return report is not None and not report.get("permission_denials")
 
 
 def check_claude_coding_task(result: RunResult, *, expect_model: bool) -> list[Check]:
@@ -290,6 +305,7 @@ def check_claude_coding_task(result: RunResult, *, expect_model: bool) -> list[C
         Check("the agent exited 0", result.run.get("status") == "succeeded"),
         Check("Claude Code exited 0", added_lines(result.patch, CLAUDE_EXIT) == ["0"]),
         Check("Claude Code reported success", _claude_succeeded(result)),
+        Check("Claude Code was denied no tool", _claude_denied_nothing(result)),
         Check(
             "the patch adds slugify to text.py",
             any(line.startswith("def slugify(") for line in added),
