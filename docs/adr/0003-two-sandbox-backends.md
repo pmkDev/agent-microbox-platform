@@ -1,6 +1,6 @@
 # ADR-0003: Two sandbox backends; lite mode isolates less
 
-- Status: accepted (owner decision)
+- Status: accepted (maintainer decision)
 - Date: 2026-12-19
 - Spec: [Modes, platforms and machine](../spec/amp.md#modes-platforms-and-machine), [Components](../spec/amp.md#components), [Live demo](../spec/amp.md#live-demo-lite-mode-on-cloudflare)
 

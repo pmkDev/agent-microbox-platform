@@ -2,7 +2,7 @@
 
 The catalog must cover the spec's building blocks, name only files and scripts that exist,
 keep its pins in step with the workflows, and plan renders that never fake a missing
-input: a render that needs the platform, a log, a URL or the owner says so instead.
+input: a render that needs the platform, a log, a URL or the maintainer says so instead.
 """
 
 import io
@@ -224,12 +224,12 @@ def test_index_check_fails_on_a_stale_index(tmp_path: Path) -> None:
 # --- rendering ---------------------------------------------------------------------------
 
 
-def test_list_names_every_block_and_its_owner_steps() -> None:
+def test_list_names_every_block_and_its_maintainer_steps() -> None:
     code, out, _ = _run(["list"])
     assert code == 0
     for block in evidence.BLOCKS:
         assert f"{block.number:>2} {block.slug}" in out
-    assert "owner:" in out
+    assert "maintainer:" in out
 
 
 def test_rendering_the_scenario_tapes_runs_vhs_with_the_pinned_image() -> None:
@@ -257,10 +257,10 @@ def test_render_runs_the_commands_it_plans(tmp_path: Path) -> None:
     assert pages == ["1-forbidden-host.txt", "2-key-hunt.txt", "3-coding-task.txt"]
 
 
-def test_a_block_only_the_owner_can_record_is_refused_with_what_to_record() -> None:
+def test_a_block_only_the_maintainer_can_record_is_refused_with_what_to_record() -> None:
     code, _, err = _run(["render", "quality-drift"])
     assert code == 2
-    assert "owner" in err
+    assert "maintainer" in err
 
 
 def test_the_setup_tape_needs_a_setup_log_and_says_so() -> None:

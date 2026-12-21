@@ -2,7 +2,7 @@
 
 The strongest claim AMP makes, a real coding agent working in a microVM through the whole model path with no real credential anywhere but the key proxy, is reproduced by CI, not recorded once (spec: [Evidence](spec/amp.md#evidence), user story 76; [ADR-0006](adr/0006-no-real-credential-on-developer-machine.md), [ADR-0013](adr/0013-ci-evidence-federates-in-its-own-environment.md); ticket #23).
 
-Status: implemented. The mock path ran end to end on CI on 2026-12-20 ([run](https://github.com/pmkDev/agent-microbox-platform/actions/runs/50637318178): setup, both proofs, scenario (d), the watchdog, the leak check, the artefact with the recording; [evidence](evidence/ci-evidence/mock-run.json)). The real-Claude run needs the owner's one-time setup below, and nothing in this document about Claude's behaviour in a run has been observed yet ([what only the first real run can show](#what-only-the-first-real-run-can-show)).
+Status: implemented. The mock path ran end to end on CI on 2026-12-20 ([run](https://github.com/pmkDev/agent-microbox-platform/actions/runs/50637318178): setup, both proofs, scenario (d), the watchdog, the leak check, the artefact with the recording; [evidence](evidence/ci-evidence/mock-run.json)). The real-Claude run needs the maintainer's one-time setup below, and nothing in this document about Claude's behaviour in a run has been observed yet ([what only the first real run can show](#what-only-the-first-real-run-can-show)).
 
 | | |
 |---|---|
@@ -39,7 +39,7 @@ Status: implemented. The mock path ran end to end on CI on 2026-12-20 ([run](htt
 
 `python -m amp_eval.evidence budget` runs on the runner, outside the box and the cluster, and reads what the key proxy, the only holder of the credential, logged for each call: the model and the token counts, cache writes and reads included (`crates/key-proxy`, [log lines](../crates/key-proxy/README.md#log-lines)). It prices each call at Anthropic's prices (`amp_eval.cost.PRICING`: Haiku 5.5 $0.10/$0.50 per million tokens, $0.50/$2.50 above 100K input tokens; a cache write at twice the input price, the one-hour price; a read at a tenth). When the spend plus a reserve of $0.25 for calls still in flight (two calls at Haiku's worst case: 200K input tokens at the long-context price and 8192 output tokens) reaches **$1**, it pulls the kill switch (`amp kill`): the key proxy refuses every call within seconds and the sandbox service ends the run. It also pulls it at once when a call names a model without a price (its cost cannot be bounded) and when its log stream ends early (later calls would go unseen: fail closed). A call whose answer names no model is priced as the dearest model with a price. Its state, `budget.json`, is part of the artefact.
 
-Layers below it, none of which the ceiling relies on: Claude Code's own `--max-budget-usd 0.50` and `--max-turns 12` (in the box, so not trusted), the sandbox service's wall-clock limit (30 minutes, image pull included), and the spend limit the owner sets on the evidence workspace at Anthropic.
+Layers below it, none of which the ceiling relies on: Claude Code's own `--max-budget-usd 0.50` and `--max-turns 12` (in the box, so not trusted), the sandbox service's wall-clock limit (30 minutes, image pull included), and the spend limit the maintainer sets on the evidence workspace at Anthropic.
 
 A run of scenario (d) on Haiku 5.5 should take a few calls and cost cents; that number is unmeasured until the first real run.
 
@@ -47,9 +47,9 @@ A run of scenario (d) on Haiku 5.5 should take a few calls and cost cents; that 
 
 With `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY` in the `evidence` environment (a Langfuse Cloud project, e.g. `amp-evidence`; `LANGFUSE_BASE_URL` optional, Langfuse Cloud EU by default), the run becomes one trace `ci-evidence coding-task`: the task as input, the patch as output, the checks, denials, run id and cost as metadata, and one generation per model call with the model, the token counts and the cost. The key proxy sees no content, so the generations carry none. Without the keys nothing is sent and the run succeeds; a refused upload is a warning, not a failure.
 
-## The owner's one-time setup
+## The maintainer's one-time setup
 
-The eval's federation rules ([evals](evals.md#the-owners-one-time-setup)) are bound to the `evals` environment and to `evals.yml` on `main`, so this workflow cannot use them, and should not: a rule of its own can be disabled on its own, and its runs spend in their own workspace ([ADR-0013](adr/0013-ci-evidence-federates-in-its-own-environment.md)).
+The eval's federation rules ([evals](evals.md#the-maintainers-one-time-setup)) are bound to the `evals` environment and to `evals.yml` on `main`, so this workflow cannot use them, and should not: a rule of its own can be disabled on its own, and its runs spend in their own workspace ([ADR-0013](adr/0013-ci-evidence-federates-in-its-own-environment.md)).
 
 1. **Anthropic** (Claude Console, [Workload identity](https://platform.claude.com/keys/workload-identity)), the issuer `https://token.actions.githubusercontent.com` from the eval's setup:
    - A workspace for the evidence runs, e.g. `amp-evidence`, with a low spend limit (e.g. $5 a month: a weekly run costs cents, the ceiling is $1).
@@ -71,7 +71,7 @@ The eval's federation rules ([evals](evals.md#the-owners-one-time-setup)) are bo
      A push, a pull request or a dispatch on another ref matches neither this rule nor the eval's (wrong subject, wrong `ref` or `workflow_ref`), whatever GitHub's environment settings say.
 2. **GitHub environment `evidence`** (Settings, Environments):
    - Deployment branches and tags: "Selected branches and tags", the branch rule `main` only.
-   - Required reviewers: `pmkDev`, leaving administrators unable to bypass. Each run, the weekly one included, then waits for an approval. Leaving the reviewer out lets the schedule run unattended; the rule's `ref` and `workflow_ref` still bind tokens to this workflow on `main` (owner decision, ADR-0013).
+   - Required reviewers: `pmkDev`, leaving administrators unable to bypass. Each run, the weekly one included, then waits for an approval. Leaving the reviewer out lets the schedule run unattended; the rule's `ref` and `workflow_ref` still bind tokens to this workflow on `main` (maintainer decision, ADR-0013).
    - Variables (IDs, not secrets): `ANTHROPIC_EVIDENCE_FEDERATION_RULE_ID` (`fdrl_...`, the rule above), `ANTHROPIC_ORGANIZATION_ID` (the organization UUID), `ANTHROPIC_WORKSPACE_ID` (`wrkspc_...`; required only if the rule covers more than one workspace), `ANTHROPIC_SERVICE_ACCOUNT_ID` (`svac_...`, optional), `LANGFUSE_BASE_URL` (optional).
    - Secrets (optional): `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY` of the Langfuse Cloud project for the evidence.
 3. Leave `ci-evidence` out of the required status checks.
@@ -96,7 +96,7 @@ A denied exchange answers an opaque 401; the Console's authentication history na
 
 ## What only the first real run can show
 
-The mock path proves the pipeline up to the token exchange and everything after it with a stand-in credential. What it cannot show, and what the owner's first run will:
+The mock path proves the pipeline up to the token exchange and everything after it with a stand-in credential. What it cannot show, and what the maintainer's first run will:
 
 - That the federation rule above, as written, matches this workflow's OIDC token (the claims are taken from GitHub's documentation and the eval's working rule, not from a token of this workflow).
 - That Claude Code in `microbox-claude` (2.1.331 is what agent-microbox's image Dockerfile pins; not checked against the v0.1.0 image AMP pins) works through the forwarder, the PII service and the key proxy: its TLS trust of the forwarder's CA (Node with `NODE_EXTRA_CA_CERTS`), its `?beta=true` requests and beta headers through every hop, its streaming through the PII service's re-identification, and that it tries no other host (a denial fails the check). T2 has run the scripted agent's curl through this path, never Claude Code.

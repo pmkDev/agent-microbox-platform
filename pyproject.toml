@@ -43,6 +43,6 @@ venv = ".venv"
 # run leaves them out, `-m reference_machine` runs them (docs/setup.md).
 addopts = ["--strict-markers", "--import-mode=importlib", "-m", "not reference_machine"]
 markers = [
-    "reference_machine: needs the owner's reference machine (./setup --upstream ollama on an NVIDIA GPU); fails, never skips, without it",
+    "reference_machine: needs the maintainer's reference machine (./setup --upstream ollama on an NVIDIA GPU); fails, never skips, without it",
 ]
 testpaths = ["packages", "crates"]

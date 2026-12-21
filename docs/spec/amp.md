@@ -4,7 +4,7 @@ Status: draft
 Date: 2026-12-19
 Revised: 2026-12-20 after the review of the integration branch: `POST /runs` takes an optional `scenario`; run outputs are stored on a volume the exporter reads read-only, not in MinIO (MinIO exists only with monitoring, for Langfuse); the PII service refuses image and non-text document blocks unless explicitly configured; behavioral drift baselines are computed by the exporter ([ADR-0007](../adr/0007-drift-split-by-data-location.md)); the PII service's internal `/amp/v1/pseudonymize` for the RAG agent's traces ([ADR-0002](../adr/0002-model-path-forwarder-pii-service-key-proxy.md)).
 
-The design comes from the grilling session of 2026-12-19 with the owner. It builds on [agent-microbox](https://github.com/pmkDev/agent-microbox): its `SECURITY_INVARIANTS.md`, ADR-0001 to ADR-0011 and its spec `docs/spec/poc.md`. Terms are as in [GLOSSARY.md](../../GLOSSARY.md), and agent-microbox terms keep their meaning.
+The design comes from the grilling session of 2026-12-19 with the maintainer. It builds on [agent-microbox](https://github.com/pmkDev/agent-microbox): its `SECURITY_INVARIANTS.md`, ADR-0001 to ADR-0011 and its spec `docs/spec/poc.md`. Terms are as in [GLOSSARY.md](../../GLOSSARY.md), and agent-microbox terms keep their meaning.
 
 ## Problem Statement
 
@@ -92,9 +92,9 @@ Every building block ships its evidence as code: VHS tapes, Playwright shots, ev
 
 35. As an operator, I want limits per key, per session and per visitor as reusable middleware, so that every service enforces them the same way.
 36. As an operator, I want a local kill switch that stops every run and makes the key proxy refuse all calls at once, so that I can halt the platform in seconds.
-37. As the live-demo owner, I want a daily spend cap computed from token usage, so that the demo stops calling the model with a friendly message once the cap is reached.
-38. As the live-demo owner, I want a kill switch flag that every demo request checks and that trips on its own after the daily cap is hit twice within 24 hours, so that runaway use stops even when I am not watching.
-39. As the live-demo owner, I want a separate demo key with a low monthly spend limit set at the model provider, so that a bug in my own limits still cannot cost more than that.
+37. As the live-demo operator, I want a daily spend cap computed from token usage, so that the demo stops calling the model with a friendly message once the cap is reached.
+38. As the live-demo operator, I want a kill switch flag that every demo request checks and that trips on its own after the daily cap is hit twice within 24 hours, so that runaway use stops even when I am not watching.
+39. As the live-demo operator, I want a separate demo key with a low monthly spend limit set at the model provider, so that a bug in my own limits still cannot cost more than that.
 
 ### Sandbox service and backends
 
@@ -129,7 +129,7 @@ Every building block ships its evidence as code: VHS tapes, Playwright shots, ev
 59. As an operator, I want an exporter that turns stored microbox event files into metrics (denials by destination and type, first-seen hosts, run duration, exit status, secret violations), so that sandbox behaviour shows up in Grafana.
 60. As an operator, I want behavioral drift (denied hosts, new hosts, run duration, PII detection rate) compared with a baseline of the last 50 runs per scenario, not calendar days, so that drift detection works on a platform that is not always on.
 61. As an operator, I want quality drift detected by the weekly eval in CI, opening a GitHub issue and posting to Slack, so that quality regressions surface even while my machine is off.
-62. As the live-demo owner, I want spend and kill-switch alerts from a scheduled Cloudflare Worker, so that I learn about demo problems at once.
+62. As the live-demo operator, I want spend and kill-switch alerts from a scheduled Cloudflare Worker, so that I learn about demo problems at once.
 63. As an operator, I want all alerts in one Slack channel, so that they reach my phone.
 
 ### Live demo
@@ -140,9 +140,9 @@ Every building block ships its evidence as code: VHS tapes, Playwright shots, ev
 67. As a visitor, I want to enter a short text with personal data (at most 500 characters), see it pseudonymized, sent to the model and re-identified in the answer.
 68. As a visitor, I want to see an agent solve a small coding task and hand back a patch.
 69. As a visitor, I want the page to show clearly that the live demo runs containers, not microVMs, so that I am not misled about its isolation.
-70. As the live-demo owner, I want per-visitor limits (scenarios (a) and (b): 10 per hour, (c): 10 per hour, (d): 3 per hour), keyed on a salted hash of the IP address and protected by Cloudflare Turnstile, so that one visitor cannot exhaust the demo.
-71. As the live-demo owner, I want at most two sandboxes running at once, with further visitors queued, so that cost and load stay bounded.
-72. As the live-demo owner, I want full traces for scenarios (a), (b) and (d), and metadata only (entity counts, input length, latency, cost) for scenario (c), in a separate Langfuse Cloud project, so that visitor text is never stored.
+70. As the live-demo operator, I want per-visitor limits (scenarios (a) and (b): 10 per hour, (c): 10 per hour, (d): 3 per hour), keyed on a salted hash of the IP address and protected by Cloudflare Turnstile, so that one visitor cannot exhaust the demo.
+71. As the live-demo operator, I want at most two sandboxes running at once, with further visitors queued, so that cost and load stay bounded.
+72. As the live-demo operator, I want full traces for scenarios (a), (b) and (d), and metadata only (entity counts, input length, latency, cost) for scenario (c), in a separate Langfuse Cloud project, so that visitor text is never stored.
 
 ### Evidence and showcase
 
@@ -170,7 +170,7 @@ Every building block ships its evidence as code: VHS tapes, Playwright shots, ev
 - Per-agent definitions (image, profiles, secret source) are reviewed files in AMP, read from deployed configuration (a ConfigMap rendered by Helm). The sandbox service never takes them from a request. This extends agent-microbox's INV-11 one level up.
 - Per-workspace allowlists stay in each workspace's `.microbox.toml` at the base commit.
 - Prerequisites in agent-microbox, each linked as "blocked by" from the AMP ticket that needs it:
-  1. Close issue #18. The waiting L3 run is approved by the owner.
+  1. Close issue #18. The waiting L3 run is approved by the maintainer.
   2. Fix GHSA-f3h3-89r5-8qjq (the agent can write `/.msb` when the host UID equals the agent UID; `/.msb/scripts` is first in the guest PATH). This blocks M5 and AMP block 1.
   3. Publish a signed `microbox` CLI artefact that AMP's Job image can embed. Needed before block 1.
   4. An ADR and policy entry for a typed host-service rule: reach `host.microsandbox.internal:<port>` with a CA scoped to that upstream. Today this exists only behind the `l2` test feature. It refines INV-10 and needs contract-test coverage, including that placeholder substitution is not used on it. Needed before blocks 5 and 6.
@@ -180,7 +180,7 @@ Every building block ships its evidence as code: VHS tapes, Playwright shots, ev
 
 - Full mode and lite mode run the same k3s platform: RAG agent, PII service, key proxy, mock model, sandbox service, exporter, Langfuse, Prometheus, Grafana, Alertmanager, and Postgres with pgvector. Only the `SandboxBackend` implementation differs.
 - Supported hosts: Windows 11 with WSL2, and native Linux on x86_64. macOS is not supported, and the README says so.
-- Proposed minimum for full mode: 8 cores, 32 GB host RAM (24 GB for WSL2) and 150 GB free disk. For lite mode: 6 cores and 24 GB. These numbers are measured on the reference machine in block 1 and corrected before the README states them. The reference machine is the owner's PC: 16 cores, 96 GB RAM, a 16 GB NVIDIA GPU.
+- Proposed minimum for full mode: 8 cores, 32 GB host RAM (24 GB for WSL2) and 150 GB free disk. For lite mode: 6 cores and 24 GB. These numbers are measured on the reference machine in block 1 and corrected before the README states them. The reference machine is the maintainer's PC: 16 cores, 96 GB RAM, a 16 GB NVIDIA GPU.
 - Docker is a prerequisite for lite mode only (`wrangler dev` runs Sandbox SDK containers in it).
 - M5 status: on the reference machine's WSL2, microbox's preflight passes (KVM read-write, AMD `svm` exposed, `msb` 0.8.4 installs). The L2 contract test fails on ADR-0011 under host UID 1000 (GHSA-f3h3-89r5-8qjq).
 
@@ -258,7 +258,7 @@ Every building block ships its evidence as code: VHS tapes, Playwright shots, ev
   - A hard cost ceiling of $1 per run applies.
   - Results become Langfuse Cloud dataset runs in project `amp-evals` and a committed baseline.
   - A drop beyond tolerance opens or updates a GitHub issue and posts to Slack.
-- The credential is Anthropic Workload Identity Federation from GitHub's OIDC token, with a federation rule bound to this repository's `main` and a protected `evals` environment. The one-time setup (service account and federation rule) is the owner's step.
+- The credential is Anthropic Workload Identity Federation from GitHub's OIDC token, with a federation rule bound to this repository's `main` and a protected `evals` environment. The one-time setup (service account and federation rule) is the maintainer's step.
   - Fallback if federation is blocked: a long-lived, low-limit eval key in the protected environment. The README would state this exception.
 
 ### Drift and alerts
@@ -300,7 +300,7 @@ Every building block ships its evidence as code: VHS tapes, Playwright shots, ev
 - Everything is pinned: lockfiles, image digests, chart versions, Action SHAs, and the plain-text pins (k3s, microbox, `msb`, spaCy models, Ollama model tag).
 - Renovate (the hosted app, this repository only) updates them:
   - regex managers for the plain-text pins
-  - a minimum release age of 3 days, except for a fix of a known vulnerability, which names its advisories and is never automerged (owner decision, 2026-12-20; AGENTS.md, Pins)
+  - a minimum release age of 3 days, except for a fix of a known vulnerability, which names its advisories and is never automerged (maintainer decision, 2026-12-20; AGENTS.md, Pins)
   - no automerge for the key proxy and forwarder crates or for the microbox and `msb` pins
   - automerge only for dev tooling, with green CI
 - Required checks: `cargo-deny` (advisories, licenses, sources), `pip-audit`, and an image vulnerability scan.
@@ -407,7 +407,7 @@ Blocks 1 to 5 and 10 are the core.
 
 ### Order of work
 
-1. The owner approves agent-microbox's waiting L3 run, and issue #18 is closed.
+1. The maintainer approves agent-microbox's waiting L3 run, and issue #18 is closed.
 2. This spec is agreed.
 3. Tickets are cut with the agent-microbox prerequisites linked as blockers.
 4. GHSA-f3h3-89r5-8qjq is fixed before block 1 relies on full mode.

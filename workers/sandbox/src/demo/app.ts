@@ -101,7 +101,7 @@ export async function handleDemo(request: Request, deps: AppDeps): Promise<Respo
       scenarios: CATALOG,
     });
   }
-  if (killSwitch.on) return json(503, { error: "stopped", message: "The live demo is stopped by its owner's kill switch." });
+  if (killSwitch.on) return json(503, { error: "stopped", message: "The live demo is stopped by its operator's kill switch." });
   if (url.pathname === "/api/runs" && request.method === "POST") return await startRun(request, deps);
   const polled = /^\/api\/runs\/([^/]+)$/.exec(url.pathname);
   if (polled !== null && request.method === "GET") {
@@ -158,7 +158,7 @@ const PII_FAILURES: Readonly<Record<PiiFailure, [number, string]>> = {
   unavailable: [503, "The PII service is not available right now. Please try again in a minute."],
   refused: [502, "The PII service refused the request."],
   budget: [429, "The model budget is used up, or the PII service is busy. Please try again later."],
-  stopped: [503, "The live demo is stopped by its owner's kill switch."],
+  stopped: [503, "The live demo is stopped by its operator's kill switch."],
 };
 
 async function piiRun(text: string, deps: AppDeps): Promise<Response> {

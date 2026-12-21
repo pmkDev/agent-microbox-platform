@@ -40,7 +40,7 @@ describe("the kill switch", () => {
   it("is checked on every demo request: the page shows it, the API refuses", async () => {
     const demo = harness();
     await demo.flags.put(KILL_SWITCH_KEY, "on");
-    assert.match(await (await demo.request("GET", "/")).text(), /stopped by its owner's kill switch/);
+    assert.match(await (await demo.request("GET", "/")).text(), /stopped by its operator's kill switch/);
     assert.equal((await body(await demo.request("GET", "/api/status"))).stopped, true);
     const started = await demo.request("POST", "/api/runs", { scenario: "forbidden-host", turnstile: VALID_TURNSTILE });
     assert.equal(started.status, 503);

@@ -1,6 +1,6 @@
 # Live demo (lite mode on Cloudflare)
 
-Status: built and tested locally; deployed only by CI from `main` ([`.github/workflows/live-demo.yml`](../.github/workflows/live-demo.yml)), after the owner's setup below. Spec: [Live demo](spec/amp.md#live-demo-lite-mode-on-cloudflare), user stories 37 to 39 and 64 to 72, building block 9; ticket [#22](https://github.com/pmkDev/agent-microbox-platform/issues/22). Credentials: [ADR-0010](adr/0010-live-demo-deploy-credential.md) (accepted).
+Status: built and tested locally; deployed only by CI from `main` ([`.github/workflows/live-demo.yml`](../.github/workflows/live-demo.yml)), after the maintainer's setup below. Spec: [Live demo](spec/amp.md#live-demo-lite-mode-on-cloudflare), user stories 37 to 39 and 64 to 72, building block 9; ticket [#22](https://github.com/pmkDev/agent-microbox-platform/issues/22). Credentials: [ADR-0010](adr/0010-live-demo-deploy-credential.md) (accepted).
 
 **The demo runs containers, not microVMs.** Containers share the host kernel and isolate less than full mode's microVMs; the page says so first. It is lite mode's [container backend](container-backend.md) on Cloudflare Containers, with the limits in [limits](limits.md#live-demo-limits).
 
@@ -41,7 +41,7 @@ Scenario (c) in detail: the Worker calls the PII service in one PII session (the
 - **Daily cap: $1**, computed from token usage. Each answer's usage is priced at Claude Haiku 5.5's list prices ($0.10 and $0.50 per million input and output tokens up to 100K prompt tokens, $0.50 and $2.50 beyond; cache writes at twice and cache reads at once the input price, which is above Anthropic's cache prices, so the cap errs early) and added to the day's spend. Below the cap a call may start; once it is reached, model calls get `429` with "the live demo's daily model budget is used up; it resets at 00:00 UTC" and the page says (c) and (d) resume at midnight UTC, while (a) and (b) still run. A call already running when the cap is reached completes, so the day can end slightly above $1 (at most the calls in flight: each is capped at `max_tokens` 1024).
 - **What a model call may be:** only `claude-haiku-5-5`, `max_tokens` at most 1024, no server tools (web search, code execution), no MCP servers, no containers: everything else is billed outside token usage and refused with `403`.
 - **Kill switch:** the Workers KV key `kill-switch` in the namespace `amp-live-demo-demo-flags` (binding `DEMO_FLAGS`). Absent, `off`, `false` or `0`: running; anything else: stopped. When it cannot be read the demo counts as stopped. The page, the API, the queue and both model handlers check it. KV caches a read at the edge for up to a minute, so a flip takes up to a minute everywhere.
-- **Auto-trip:** the day the cap is reached is a cap hit; when a cap hit is the second within 24 hours, the Worker sets the kill switch to `on: auto-trip: the daily cap was hit twice within 24 hours (<time>)`. It stays on, across the midnight reset, until the owner turns it off.
+- **Auto-trip:** the day the cap is reached is a cap hit; when a cap hit is the second within 24 hours, the Worker sets the kill switch to `on: auto-trip: the daily cap was hit twice within 24 hours (<time>)`. It stays on, across the midnight reset, until the operator turns it off.
 - **Provider limit:** the demo key belongs to the Anthropic workspace `amp-live-demo` with a $20 monthly spend limit, so a bug in the limits above still cannot cost more.
 
 ## Traces and alerts
@@ -65,15 +65,15 @@ Only `.github/workflows/live-demo.yml` deploys, on pushes to `main` that touch t
 
 The same workflow with `action: kill-switch-on` or `kill-switch-off` flips the kill switch (`deploy/live-demo.sh kill-switch on|off`).
 
-## The owner's setup
+## The maintainer's setup
 
 Done already: the Cloudflare account on Workers Paid; the Turnstile widget `amp-live-demo` (Managed mode; its site key `0x4AAAAAAG4tEnD29y75lLI4` is public and in `wrangler.demo.jsonc`); the Anthropic workspace `amp-live-demo` with a $20 monthly spend limit and its key.
 
-1. **GitHub environment `live-demo`** (Settings → Environments): required reviewer: the owner; deployment branches: `main` only.
+1. **GitHub environment `live-demo`** (Settings → Environments): required reviewer: the maintainer; deployment branches: `main` only.
 2. **Cloudflare API token** (Cloudflare dashboard → Manage account → Account API tokens → Create token, custom): permissions on this account only: Workers Scripts Edit, Workers KV Storage Edit, Containers Edit, Account Settings Read; TTL: an end date at most 90 days ahead. Put a renewal reminder in the calendar ([ADR-0010](adr/0010-live-demo-deploy-credential.md)).
 3. **Secrets and variables of the environment `live-demo`:**
 
-| Name | Kind | Holds | Where the owner gets it | Without it |
+| Name | Kind | Holds | Where the maintainer gets it | Without it |
 |---|---|---|---|---|
 | `CLOUDFLARE_API_TOKEN` | secret | the scoped, expiring account API token (step 2) | Cloudflare dashboard | no deploy |
 | `CLOUDFLARE_ACCOUNT_ID` | variable | the account id (not secret) | Cloudflare dashboard, account home, "Account ID" | no deploy |
@@ -108,7 +108,7 @@ Before it was committed, the demo Worker also ran under local `wrangler dev` (wi
 
 ## Not verified yet
 
-These need the deployed demo and are checked by the first deploy or by the owner:
+These need the deployed demo and are checked by the first deploy or by the maintainer:
 
 - The PII container's cold start on Cloudflare (spec: "Facts to verify", block 9) and that its image fits `standard-1`'s 8 GB disk; the page waits up to three minutes.
 - That Cloudflare mounts its CA at `/etc/cloudflare/certs/cloudflare-containers-ca.crt` in the PII container as in the sandboxes (without it the PII service does not start, and (c) answers "not available").

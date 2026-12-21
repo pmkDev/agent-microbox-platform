@@ -70,7 +70,7 @@ def test_a_fork_cannot_trigger_a_run_with_the_base_repository_s_privileges() -> 
 
 def test_the_real_eval_runs_only_when_the_spec_asks_for_it() -> None:
     # Spec: weekly, on manual dispatch, and on pull requests that touch prompts, models or
-    # retrieval. Not again on the push to main after such a pull request merged (owner
+    # retrieval. Not again on the push to main after such a pull request merged (maintainer
     # decision, 2026-12-20): that run would cost as much and show nothing new.
     assert set(_workflow()["on"]) == {"schedule", "workflow_dispatch", "pull_request"}
 

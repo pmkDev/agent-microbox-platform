@@ -13,7 +13,7 @@ Two layers of RAG and PII evals (spec: [Evals and the CI gate](spec/amp.md#evals
 | Baseline | `packages/amp-eval/src/amp_eval/baselines/{pii,rag}.json` | `packages/amp-eval/src/amp_eval/baselines/rag-real.json` |
 | Cost | none | at most $1 per run |
 
-Pull requests that touch prompts, models or retrieval run the real eval too, approval-gated: the `eval` job runs in the protected `evals` environment, so GitHub holds it until a required reviewer approves (owner decision, 2026-12-20). A pull request from a fork never gets it: the job runs only when `github.event.pull_request.head.repo.full_name == github.repository`; a fork's run, and a dispatch on a ref other than `main`, only writes a notice (job `no-real-eval`) and calls no model. Main and pull-request runs present the same OIDC subject, `repo:pmkDev/agent-microbox-platform:environment:evals`; a pull request federates with its own rule ([setup](#the-owners-one-time-setup)).
+Pull requests that touch prompts, models or retrieval run the real eval too, approval-gated: the `eval` job runs in the protected `evals` environment, so GitHub holds it until a required reviewer approves (maintainer decision, 2026-12-20). A pull request from a fork never gets it: the job runs only when `github.event.pull_request.head.repo.full_name == github.repository`; a fork's run, and a dispatch on a ref other than `main`, only writes a notice (job `no-real-eval`) and calls no model. Main and pull-request runs present the same OIDC subject, `repo:pmkDev/agent-microbox-platform:environment:evals`; a pull request federates with its own rule ([setup](#the-maintainers-one-time-setup)).
 
 ## The real-model eval in the job
 
@@ -41,7 +41,7 @@ The judge's calls go through the PII service and the key proxy like the agent's,
 
 `recall_at_k`, `mrr`, `citation_validity` and `refusal_accuracy` as in the T1 eval, now on the model's own answers, plus `groundedness` and `answer_quality` (mean over judged answers, 1..5 as 0..1). The real-model baseline holds them with a tolerance per metric (0.01 for retrieval, which does not depend on the model; 0.05 for the others, two questions in forty), and the SHA-256 of the corpus, the dataset and the judge (model, effort, rubric, schema). A baseline measured on another corpus, dataset, judge or model fails.
 
-The committed baseline is not measured yet (every metric `null`): runs pass and say so until the owner commits the first `baseline-candidate.json` as `baselines/rag-real.json`. It moves only in a reviewed change.
+The committed baseline is not measured yet (every metric `null`): runs pass and say so until the maintainer commits the first `baseline-candidate.json` as `baselines/rag-real.json`. It moves only in a reviewed change.
 
 Exit codes: 0 pass (or no baseline measured yet), 1 below the baseline or measured on something else, 2 cannot run, 3 stopped at the cost ceiling.
 
@@ -49,7 +49,7 @@ Exit codes: 0 pass (or no baseline measured yet), 1 below the baseline or measur
 
 With `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY` (project `amp-evals`; `LANGFUSE_BASE_URL` optional, Langfuse Cloud EU by default), a complete run becomes a run of the dataset `amp-rag-real`: the questions as items (upserted), per item the outcome (refusal, cited posting ids, gold ranks, errors) and the scores (`groundedness`, `answer_quality`, `refusal_right`). Answer text stays in the artefact. Without the keys nothing is sent.
 
-## The owner's one-time setup
+## The maintainer's one-time setup
 
 1. **Anthropic** (Claude Console, [Workload identity](https://platform.claude.com/keys/workload-identity), "Connect workload", GitHub Actions):
    - Issuer: `https://token.actions.githubusercontent.com`, JWKS discovery.
@@ -95,7 +95,7 @@ With `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY` (project `amp-evals`; `LANG
 
 A denied exchange answers an opaque 401; the Console's authentication history names the reason (for example `match_subject_prefix`).
 
-The CI evidence workflow federates with a third rule of its own, in the `evidence` environment ([docs/ci-evidence.md](ci-evidence.md#the-owners-one-time-setup), [ADR-0013](adr/0013-ci-evidence-federates-in-its-own-environment.md)); neither eval rule matches it.
+The CI evidence workflow federates with a third rule of its own, in the `evidence` environment ([docs/ci-evidence.md](ci-evidence.md#the-maintainers-one-time-setup), [ADR-0013](adr/0013-ci-evidence-federates-in-its-own-environment.md)); neither eval rule matches it.
 
 ## Fallback
 

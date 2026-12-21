@@ -104,7 +104,7 @@ describe("the kill switch flag", () => {
       await flags.put(KILL_SWITCH_KEY, value);
       assert.equal((await readKillSwitch(flags)).on, false, value);
     }
-    for (const value of ["on", "1", "stopped by the owner"]) {
+    for (const value of ["on", "1", "stopped by the operator"]) {
       await flags.put(KILL_SWITCH_KEY, value);
       assert.deepEqual(await readKillSwitch(flags), { on: true, reason: value }, value);
     }
