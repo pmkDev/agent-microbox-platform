@@ -272,14 +272,14 @@ A plain `pytest` run leaves it out (marker `reference_machine`). Invoked as abov
 
 ## Published images
 
-Spec: [Supply chain](spec/amp.md#supply-chain), user story 83. [`.github/workflows/images.yml`](../.github/workflows/images.yml) builds every image AMP builds, on every push and pull request, and scans each with Grype exactly as `t2-setup` does ([`scan-images.sh`](../.github/t2/scan-images.sh): a HIGH or CRITICAL vulnerability with a fix fails it, unless [`image-scan-ignore.json`](../.github/image-scan-ignore.json) ignores it with a reason). On a push to `main` of this repository, and only then, once every image has passed the scan:
+Spec: [Supply chain](spec/amp.md#supply-chain), user story 83. [`.github/workflows/images.yml`](../.github/workflows/images.yml) builds every image AMP builds, on every pull request and every push to `main`, and scans each with Grype exactly as `t2-setup` does ([`scan-images.sh`](../.github/t2/scan-images.sh): a HIGH or CRITICAL vulnerability with a fix fails it, unless [`image-scan-ignore.json`](../.github/image-scan-ignore.json) ignores it with a reason). On a push to `main` of this repository, and only then, once every image has passed the scan:
 
 1. `publish` pushes each scanned image (checked by its image ID) to `ghcr.io/pmkdev/amp-<name>`, tagged `sha-<commit>` and `main`, and from then on references it by the digest the registry reports;
 2. attaches SLSA build provenance and an SPDX SBOM (Syft, from the scanned image) as attestations ([`actions/attest`](https://github.com/actions/attest)), pushed to the registry next to the image;
 3. signs it keyless with cosign through GitHub Actions OIDC;
 4. `verify`, a job with read access only, checks every image's signature against exactly this workflow on `main` and both attestations against the same workflow and ref, and records the digests in the run's summary and its artefact `image-digests`.
 
-Pull requests (from forks too), other branches and tags build and scan only: no push, no signature, no OIDC token. The images are built in a job with read access only; `publish` is the only job that can write packages or mint an OIDC token, and it builds nothing. T1 ([`test_images_workflow.py`](../packages/amp-charts/tests/test_images_workflow.py)) proves these conditions and permissions on the workflow file, that the scan comes before the push, that every Dockerfile in the repository is published under one name, and runs the push and verify steps with stand-in tools.
+Pull requests (from forks too) build and scan only: no push, no signature, no OIDC token. Pushes to other branches and tags start nothing. The images are built in a job with read access only; `publish` is the only job that can write packages or mint an OIDC token, and it builds nothing. T1 ([`test_images_workflow.py`](../packages/amp-charts/tests/test_images_workflow.py)) proves these conditions and permissions on the workflow file, that the scan comes before the push, that every Dockerfile in the repository is published under one name, and runs the push and verify steps with stand-in tools.
 
 | Image | Built from | Used by |
 |---|---|---|

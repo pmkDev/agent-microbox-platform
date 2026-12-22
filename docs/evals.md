@@ -5,7 +5,7 @@ Two layers of RAG and PII evals (spec: [Evals and the CI gate](spec/amp.md#evals
 | | T1: the gate | T3: the real-model eval |
 |---|---|---|
 | Workflow | `.github/workflows/ci.yml`, job `python` | `.github/workflows/evals.yml` |
-| When | every push and pull request | weekly (Mondays 04:41 UTC), on dispatch on `main` and on approved pull requests from this repository that touch prompts, models or retrieval |
+| When | every pull request and every push to `main` | weekly (Mondays 04:41 UTC), on dispatch on `main` and on approved pull requests from this repository that touch prompts, models or retrieval |
 | Required check | yes | no |
 | Commands | `amp eval pii`, `amp eval rag` | `amp eval rag --real --upstream <key proxy>` |
 | Model | the mock model, scripted from the dataset | the RAG agent on Claude Haiku 5.5, judged by Claude Sonnet 5.5 |

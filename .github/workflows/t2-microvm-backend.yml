@@ -12,6 +12,7 @@ name: t2-microvm-backend
 
 on:
   push:
+    branches: [main]
   pull_request:
   workflow_dispatch:
 

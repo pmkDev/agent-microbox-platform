@@ -7,7 +7,7 @@ Status: implemented. The mock path ran end to end on CI on 2026-12-20 ([run](htt
 | | |
 |---|---|
 | Workflow | `.github/workflows/ci-evidence.yml` (T3), the pipeline in `.github/ci-evidence/evidence.sh` |
-| When | weekly (Thursdays 05:23 UTC) and on dispatch, on `main` only, for Claude; the mock path on every push or same-repository pull request that touches the pipeline, and on a mock dispatch or a dispatch on another ref |
+| When | weekly (Thursdays 05:23 UTC) and on dispatch, on `main` only, for Claude; the mock path on every push to `main` or same-repository pull request that touches the pipeline, and on a mock dispatch or a dispatch on another ref |
 | Required check | no |
 | Runner | GitHub-hosted `ubuntu-24.04` with KVM, `./setup --mode full --no-monitoring` |
 | Scenario | (d), the coding task: `amp run coding-task --agent claude-code` |

@@ -3,8 +3,8 @@
 # .github/image-scan-ignore.json). On a push to main of this repository only, publish
 # each scanned image to GHCR as ghcr.io/pmkdev/amp-<name>, attach SLSA provenance and
 # an SPDX SBOM as attestations, sign it keyless with cosign (GitHub OIDC), and verify
-# every signature and attestation against this workflow on main. Pull requests, other
-# branches and forks build and scan only: no push, no signature, no OIDC token.
+# every signature and attestation against this workflow on main. Pull requests, from
+# forks too, build and scan only: no push, no signature, no OIDC token.
 #
 # Consumers verify the signature identity of this workflow on main:
 #   https://github.com/pmkDev/agent-microbox-platform/.github/workflows/images.yml@refs/heads/main
@@ -19,6 +19,7 @@ name: images
 
 on:
   push:
+    branches: [main]
   pull_request:
 
 permissions: {}

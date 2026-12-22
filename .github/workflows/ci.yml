@@ -1,9 +1,11 @@
-# T1: format, lint, tests, evals and supply-chain checks on every push and pull request.
+# T1: format, lint, tests, evals and supply-chain checks on every pull request
+# and every push to main.
 # Needs nothing: no KVM, no cluster, no real model.
 name: ci
 
 on:
   push:
+    branches: [main]
   pull_request:
 
 permissions:
