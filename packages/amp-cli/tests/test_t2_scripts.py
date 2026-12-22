@@ -85,8 +85,10 @@ def _needs(repo: Path, event: str = "pull_request") -> dict[str, str]:
         "deploy/helmfile.yaml",
         "deploy/pins.env",
         "deploy/values/langfuse.yaml",
+        "deploy/lib.sh",
         "docs/evidence/playwright/monitoring.cjs",
         "packages/amp-cli/src/amp_cli/evidence.py",
+        "setup",
     ],
 )
 def test_a_pull_request_on_monitoring_or_evidence_files_renders_the_evidence(
@@ -102,6 +104,12 @@ def test_a_pull_request_on_monitoring_or_evidence_files_renders_the_evidence(
 )
 def test_any_other_pull_request_does_not(repo: Path, path: str) -> None:
     _pull_request(repo, {path: "changed\n"})
+
+    assert _needs(repo)["evidence"] == "false"
+
+
+def test_a_file_name_that_is_not_utf_8_is_just_another_file(repo: Path) -> None:
+    _pull_request(repo, {os.fsdecode(b"docs/caf\xe9.md"): "changed\n"})
 
     assert _needs(repo)["evidence"] == "false"
 
@@ -139,7 +147,7 @@ def _check_trace(
     body.write_text(json.dumps({"data": list(observations)}))
     return subprocess.run(  # noqa: S603
         [sys.executable, str(T2 / "check-trace.py"), str(body), "Prognosemodelle",
-         "Erika Mustermann", "erika.mustermann@example.com"],
+         "Erika", "Mustermann"],
         capture_output=True, text=True, check=False,
     )  # fmt: skip
 
@@ -147,8 +155,11 @@ def _check_trace(
 PSEUDONYMOUS = "Ich bin [[PERSON_1]] ([[EMAIL_1]]). Gehalt Data Scientist Prognosemodelle?"
 
 
+MODEL_CALL = {**_observation(PSEUDONYMOUS), "name": "model"}
+
+
 def test_a_trace_that_holds_pseudonyms_only_passes(tmp_path: Path) -> None:
-    done = _check_trace(tmp_path, [_observation(PSEUDONYMOUS)])
+    done = _check_trace(tmp_path, [MODEL_CALL, _observation(PSEUDONYMOUS)])
 
     assert done.returncode == 0, done.stderr
 
@@ -159,14 +170,18 @@ def test_a_trace_that_holds_pseudonyms_only_passes(tmp_path: Path) -> None:
         _observation("Ich bin [[PERSON_1]] (erika.mustermann@example.com)."),
         _observation(PSEUDONYMOUS, answer="Guten Tag, Erika Mustermann"),
         _observation("Ich bin Erika Mustermann (erika.mustermann@example.com)."),
+        # Half a name, or half an address, is a leak too.
+        _observation("Ich bin [[PERSON_1]] Mustermann."),
+        _observation("Ich bin [[PERSON_1]] ([[PERSON_1]].mustermann@example.com)."),
+        {**_observation(PSEUDONYMOUS), "name": "model", "metadata": {"user": "Erika"}},
     ],
 )
 def test_a_trace_that_holds_a_planted_value_fails(
     tmp_path: Path, leaking: dict[str, object]
 ) -> None:
-    done = _check_trace(tmp_path, [_observation(PSEUDONYMOUS), leaking])
+    done = _check_trace(tmp_path, [MODEL_CALL, _observation(PSEUDONYMOUS), leaking])
 
-    assert done.returncode == 1
+    assert done.returncode == 4
     assert "clear text" in done.stderr
 
 
@@ -174,6 +189,8 @@ def test_a_trace_that_holds_a_planted_value_fails(
     "observations",
     [
         [],
+        # The model call is not there yet: it holds the question too.
+        [_observation(PSEUDONYMOUS)],
         [_observation("Gehalt Data Scientist Prognosemodelle?")],
         # The trace of another question, for example the evidence's.
         [_observation("Ich bin [[PERSON_1]]. Gehalt Projektleiter:in Tiefbau?")],
@@ -183,3 +200,16 @@ def test_no_trace_of_the_question_yet_is_neither(
     tmp_path: Path, observations: list[dict[str, object]]
 ) -> None:
     assert _check_trace(tmp_path, observations).returncode == 3
+
+
+@pytest.mark.parametrize("body", ["", "<html>Bad gateway</html>", "[]", '{"data": 1}', None])
+def test_an_answer_that_is_not_langfuse_s_is_no_trace_yet(tmp_path: Path, body: str | None) -> None:
+    file = tmp_path / "langfuse.json"
+    if body is not None:
+        file.write_text(body)
+    done = subprocess.run(  # noqa: S603
+        [sys.executable, str(T2 / "check-trace.py"), str(file), "Prognosemodelle", "Erika"],
+        capture_output=True, text=True, check=False,
+    )  # fmt: skip
+
+    assert done.returncode == 3, done.stderr

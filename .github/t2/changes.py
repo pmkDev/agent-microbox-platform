@@ -14,14 +14,16 @@ the merge into its base, so the diff to HEAD's first parent is the pull request'
 import os
 import subprocess
 
-#: Files and prefixes the platform's evidence is made from: the renderers, the monitoring
-#: stack with its versions, and the job that renders.
+#: Prefixes of the paths whose change can break or change the platform's evidence itself:
+#: the renderers, the monitoring stack with its versions, ./setup, whose log the recording
+#: replays, and the job that renders. Not every component the shots happen to show.
 EVIDENCE = (
     ".github/t2/",
     ".github/workflows/t2-setup.yml",
     "deploy/charts/amp-clickhouse/",
     "deploy/charts/amp-monitoring",
     "deploy/helmfile.yaml",
+    "deploy/lib.sh",
     "deploy/monitoring.sh",
     "deploy/pins.env",
     "deploy/values/langfuse",
@@ -29,14 +31,15 @@ EVIDENCE = (
     "deploy/values/prometheus-stack.yaml",
     "docs/evidence/",
     "packages/amp-cli/src/amp_cli/evidence.py",
+    "setup",
 )
 
 
 def _git(*arguments: str) -> str:
     done = subprocess.run(  # noqa: S603
-        ["/usr/bin/git", *arguments], stdout=subprocess.PIPE, text=True, check=True
+        ["/usr/bin/git", *arguments], stdout=subprocess.PIPE, check=True
     )
-    return done.stdout
+    return os.fsdecode(done.stdout)
 
 
 def changed_files() -> list[str]:
@@ -58,7 +61,7 @@ def main() -> None:
         except (OSError, subprocess.CalledProcessError) as error:
             print(f"::warning::cannot tell what changed, everything runs: {error}")
         else:
-            print(f"{len(changed)} file(s) changed", *changed, sep="\n  ")
+            print(f"{len(changed)} file(s) changed", *map(ascii, changed), sep="\n  ")
             # No file at all is a doubt too.
             evidence = not changed or any(name.startswith(EVIDENCE) for name in changed)
     line = f"evidence={str(evidence).lower()}"

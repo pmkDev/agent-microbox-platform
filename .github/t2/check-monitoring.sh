@@ -25,8 +25,7 @@ trap 'kill $(jobs -p) 2>/dev/null' EXIT
 
 # Not the evidence's question (docs/evidence/playwright/monitoring.cjs), so that its trace
 # is never taken for this one's.
-person="Erika Mustermann" email="erika.mustermann@example.com"
-curl --fail --silent --show-error localhost:8081/ask -d "{\"session\": \"t2-monitoring\", \"question\": \"Ich bin $person ($email). Wie hoch ist das Gehalt für die Stelle Data Scientist (w/m/d) Prognosemodelle bei Blauwalden Analytics GmbH in Altkiefern?\"}" ||
+curl --fail --silent --show-error localhost:8081/ask -d "{\"session\": \"t2-monitoring\", \"question\": \"Ich bin Erika Mustermann (erika.mustermann@example.com). Wie hoch ist das Gehalt für die Stelle Data Scientist (w/m/d) Prognosemodelle bei Blauwalden Analytics GmbH in Altkiefern?\"}" ||
   fail "the RAG agent did not answer"
 echo
 
@@ -73,24 +72,24 @@ title=$(curl --silent --user "admin:$(secret amp-monitoring amp-grafana-admin ad
 echo "Grafana: ${title:-no dashboard}"
 [ "$title" = "AMP platform" ] || fail "Grafana does not serve the AMP platform dashboard"
 
-# Langfuse 4 (events only): the question's root observation, through the v2 API, with its
-# input and output (the field group io).
+# Langfuse 4 (events only): the question's root observation and its model call, through the
+# v2 API, with inputs, outputs and metadata.
 public=$(secret amp amp-langfuse-keys public-key)
 private=$(secret amp amp-langfuse-keys secret-key)
 trace=3
 for _ in $(seq 40); do
   curl --silent --user "$public:$private" --output "$RUNNER_TEMP/langfuse.json" \
-    --write-out '%{http_code}' 'localhost:3000/api/public/v2/observations?name=rag-question&limit=50&fields=core,basic,io' \
+    --write-out '%{http_code}' 'localhost:3000/api/public/v2/observations?limit=100&fields=core,basic,io,metadata' \
     >"$RUNNER_TEMP/langfuse.status"
   trace=0
-  python3 .github/t2/check-trace.py "$RUNNER_TEMP/langfuse.json" Prognosemodelle "$person" "$email" || trace=$?
-  # 0: pseudonyms only. 1: clear text, which waiting does not mend. Else not there yet.
-  [ "$trace" -le 1 ] && break
+  python3 .github/t2/check-trace.py "$RUNNER_TEMP/langfuse.json" Prognosemodelle Erika Mustermann || trace=$?
+  # 0: pseudonyms only. 4: clear text, which waiting does not mend. Else not there yet.
+  [ "$trace" = 0 ] || [ "$trace" = 4 ] && break
   sleep 5
 done
 if [ "$trace" = 0 ]; then
   echo "Langfuse: the question's trace holds pseudonyms only"
-elif [ "$trace" = 1 ]; then
+elif [ "$trace" = 4 ]; then
   fail "Langfuse's trace holds personal data in clear text"
 else
   fail "Langfuse holds no trace of the question with a pseudonym in it"
