@@ -15,11 +15,11 @@
     "answer_quality": 0.05
   },
   "metrics": {
-    "recall_at_k": null,
-    "mrr": null,
-    "citation_validity": null,
-    "refusal_accuracy": null,
-    "groundedness": null,
-    "answer_quality": null
+    "recall_at_k": 0.9583,
+    "mrr": 0.9467,
+    "citation_validity": 0.9839,
+    "refusal_accuracy": 0.975,
+    "groundedness": 0.9741,
+    "answer_quality": 0.931
   }
 }
