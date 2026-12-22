@@ -1,6 +1,6 @@
 """The T2 job's own scripts (``.github/t2``), without a platform: which steps a run needs
 (``changes.py``, ticket #37) and whether Langfuse's trace holds clear text
-(``check-trace.py``)."""
+(``check-trace.py``), and that the disk cleanup stays off anyone's own machine."""
 
 import json
 import os
@@ -213,3 +213,23 @@ def test_an_answer_that_is_not_langfuse_s_is_no_trace_yet(tmp_path: Path, body: 
     )  # fmt: skip
 
     assert done.returncode == 3, done.stderr
+
+
+@pytest.mark.parametrize(
+    "runner", [{}, {"GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "self-hosted"}]
+)
+def test_the_disk_cleanup_refuses_any_machine_but_a_github_hosted_runner(
+    tmp_path: Path, runner: dict[str, str]
+) -> None:
+    for name in ("sudo", "rm"):
+        (tmp_path / name).write_text(f"#!/bin/bash\ntouch {tmp_path}/deleted\n")
+        (tmp_path / name).chmod(0o755)
+    done = subprocess.run(  # noqa: S603
+        [str(T2 / "free-disk-space.sh")],
+        env={"PATH": f"{tmp_path}:/usr/bin:/bin", **runner},
+        capture_output=True, text=True, check=False,
+    )  # fmt: skip
+
+    assert done.returncode == 1
+    assert "GitHub-hosted runners only" in done.stderr
+    assert not (tmp_path / "deleted").exists()

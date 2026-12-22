@@ -29,7 +29,11 @@ case "$1" in
   save) echo "$2" ;;
 esac
 """
-K3S = '#!/bin/bash\necho "import $(cat)" >>"$STUB_LOG"\n'
+K3S = """#!/bin/bash
+ref=$(cat)
+[ "$ref" = "$NOT_IMPORTED" ] && { echo "ctr: no space left" >&2; exit 1; }
+echo "import $ref" >>"$STUB_LOG"
+"""
 
 SCRIPT = """
 set -euo pipefail
@@ -67,6 +71,7 @@ class Setup:
             "BUILD_SECONDS": str(seconds),
             "BROKEN": "",
             "SLOW": "",
+            "NOT_IMPORTED": "",
             **stub,
         }
         # lib.sh puts AMP's own tools first in PATH; the state directory has none here.
@@ -129,6 +134,16 @@ def test_a_failed_build_names_its_image_shows_its_error_and_stops_the_others(
     assert "stop alpha" in setup.events()
     # Teardown finds every image a build may have left behind.
     assert "localhost/amp/alpha:src-1" in setup.recorded()
+
+
+def test_a_failed_import_names_its_image_and_stops_the_builds(setup: Setup) -> None:
+    run = setup.start(2, SLOW="alpha", NOT_IMPORTED="localhost/amp/beta:src-1")
+    out, err = run.communicate(timeout=20)
+
+    assert run.returncode != 0
+    assert "after the builds" not in out
+    assert "cannot import localhost/amp/beta:src-1 into k3s" in err
+    assert "stop alpha" in setup.events()
 
 
 @pytest.mark.parametrize("stop", [signal.SIGINT, signal.SIGTERM])

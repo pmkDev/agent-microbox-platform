@@ -56,12 +56,7 @@ jobs:
           ls -l /dev/kvm
 
       - name: Free disk space
-        # In the background: it takes one to two minutes, and ./setup needs the room only
-        # once it builds images. The step after ./setup shows how much is left.
-        run: |
-          df -h /
-          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup \
-            >"$RUNNER_TEMP/free-disk-space.log" 2>&1 &
+        run: .github/t2/free-disk-space.sh
 
       - name: Rust toolchain pin
         run: .github/check-rust-toolchain.sh
@@ -72,6 +67,7 @@ jobs:
         run: ./setup --non-interactive --mode full --no-monitoring --allow-undersized 2>&1 | tee "$RUNNER_TEMP/setup-1.log"
 
       - name: Disk space left
+        if: always()
         run: df -h /
 
       - name: Smoke test evidence

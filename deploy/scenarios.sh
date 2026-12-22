@@ -52,7 +52,7 @@ amp_docker_image() {
   local ref="localhost/amp/$1:$2"
   docker image inspect "$ref" >/dev/null 2>&1 && return
   amp_sudo k3s ctr --namespace k8s.io images export - "$ref" | docker load >/dev/null
-  grep -qxF "$ref" "$AMP_BUILT_IMAGES" 2>/dev/null || printf '%s\n' "$ref" >>"$AMP_BUILT_IMAGES"
+  amp_record_image "$ref"
 }
 
 # amp_scenario_runs <mode> <image tag> [<backend>]: one run of every scenario, and their

@@ -2,14 +2,15 @@
 # Building AMP's images with docker and importing them into k3s, sourced by ./setup.
 # Needs deploy/lib.sh.
 
-# How many images build at the same time. The Rust and Go builds use every core and up to
-# about 2 GB of memory each, which fits lite mode's minimum machine (6 cores, 24 GB).
+# How many images build at the same time: enough for the slow Rust, Go and Python builds to
+# overlap, and moderate for lite mode's minimum machine (6 cores, 24 GB).
 # shellcheck disable=SC2034 # for ./setup, which sources this
 AMP_PARALLEL_BUILDS=4
 
 # amp_import_image <ref> <where it came from>: from docker into k3s, without a registry.
 amp_import_image() {
-  docker save "$1" | amp_sudo k3s ctr --namespace k8s.io images import - >/dev/null
+  docker save "$1" | amp_sudo k3s ctr --namespace k8s.io images import - >/dev/null ||
+    amp_die "cannot import $1 into k3s"
   amp_did "$1 imported into k3s ($2)"
 }
 
@@ -50,7 +51,7 @@ amp_build_images() {
       shift
       amp_info "building $ref (the first build downloads base images, crates and wheels)"
       # Before the build, so that teardown finds the image however setup ends.
-      grep -qxF "$ref" "$AMP_BUILT_IMAGES" 2>/dev/null || printf '%s\n' "$ref" >>"$AMP_BUILT_IMAGES"
+      amp_record_image "$ref"
       docker build --provenance=false --sbom=false --file "$AMP_ROOT/$dockerfile" --tag "$ref" \
         "$AMP_ROOT" >"$AMP_STATE_DIR/build-$name.log" 2>&1 &
       AMP_BUILDS[$!]=$name
@@ -71,7 +72,7 @@ amp_build_images() {
       amp_stop_builds
       log="$AMP_STATE_DIR/build-$name.log"
       tail -n 40 "$log" >&2
-      amp_die "the image $name did not build (above: the end of its log)" "The whole log: $log"
+      amp_die "the image $name did not build (above: the end of its log)" "Look: $log"
     fi
     amp_import_image "${refs[$name]}" "built in $((SECONDS - started[$name])) s"
   done

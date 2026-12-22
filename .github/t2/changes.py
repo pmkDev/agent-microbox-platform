@@ -15,14 +15,16 @@ import os
 import subprocess
 
 #: Prefixes of the paths whose change can break or change the platform's evidence itself:
-#: the renderers, the monitoring stack with its versions, ./setup, whose log the recording
-#: replays, and the job that renders. Not every component the shots happen to show.
+#: the renderers, the monitoring stack with its versions, ./setup and its image builds,
+#: whose log the recording replays, and the job that renders. Not every component the
+#: shots happen to show.
 EVIDENCE = (
     ".github/t2/",
     ".github/workflows/t2-setup.yml",
     "deploy/charts/amp-clickhouse/",
     "deploy/charts/amp-monitoring",
     "deploy/helmfile.yaml",
+    "deploy/images.sh",
     "deploy/lib.sh",
     "deploy/monitoring.sh",
     "deploy/pins.env",
