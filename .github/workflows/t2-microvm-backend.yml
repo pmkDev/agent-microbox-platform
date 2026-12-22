@@ -28,7 +28,28 @@ env:
   UV_VERSION: "0.13.15"
 
 jobs:
-  microvm-backend:
+  # What this run needs (.github/t2/changes.py): a pull request that changes only text and
+  # images needs no platform. main always runs everything.
+  microvm-changes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      platform: ${{ steps.changes.outputs.platform }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # The merge commit of a pull request and its base.
+          fetch-depth: 2
+
+      - name: What changed
+        id: changes
+        run: .github/t2/changes.py
+
+  # `!cancelled()`: when the look at the changes fails, this runs.
+  microvm-backend-run:
+    needs: microvm-changes
+    if: "!cancelled() && needs.microvm-changes.outputs.platform != 'false'"
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     defaults:
@@ -159,3 +180,22 @@ jobs:
           k3s kubectl logs --namespace amp-runs --all-containers --prefix --tail=200 \
             --selector app.kubernetes.io/name=amp-microvm-run || true
           tail -n 100 "$AMP_STATE_DIR"/*.log || true
+
+  # The required check. It judges the run instead of being it, because GitHub counts a
+  # skipped required check as passed: it passes for a good run, and for a skipped one only
+  # when the pull request changes nothing but text and images.
+  microvm-backend:
+    needs: [microvm-changes, microvm-backend-run]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: The platform run passed, or was not needed
+        env:
+          CHANGES: ${{ needs.microvm-changes.result }}
+          PLATFORM: ${{ needs.microvm-changes.outputs.platform }}
+          RUN: ${{ needs.microvm-backend-run.result }}
+        run: |
+          echo "changes: $CHANGES, platform needed: $PLATFORM, platform run: $RUN"
+          [ "$RUN" = success ] || [ "$CHANGES $PLATFORM $RUN" = "success false skipped" ]

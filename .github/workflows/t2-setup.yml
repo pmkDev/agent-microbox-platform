@@ -29,7 +29,30 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  setup-teardown:
+  # What this run needs (.github/t2/changes.py): a pull request that changes only text and
+  # images needs no platform, and one that touches no monitoring or
+  # evidence file renders no evidence. main always runs everything.
+  setup-changes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      platform: ${{ steps.changes.outputs.platform }}
+      evidence: ${{ steps.changes.outputs.evidence }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # The merge commit of a pull request and its base.
+          fetch-depth: 2
+
+      - name: What changed
+        id: changes
+        run: .github/t2/changes.py
+
+  # `!cancelled()`: when the look at the changes fails, this runs.
+  setup-teardown-run:
+    needs: setup-changes
+    if: "!cancelled() && needs.setup-changes.outputs.platform != 'false'"
     runs-on: ubuntu-24.04
     timeout-minutes: 75
     defaults:
@@ -43,14 +66,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          # The merge commit of a pull request and its base, for changes.py.
-          fetch-depth: 2
-
-      # Which optional steps this run needs: a pull request that touches no monitoring or
-      # evidence file renders no evidence. main always does.
-      - name: What changed
-        id: changes
-        run: .github/t2/changes.py
 
       - name: Free disk space
         run: .github/t2/free-disk-space.sh
@@ -121,13 +136,13 @@ jobs:
       # generated on this runner; the job holds no credential. Left out on a pull request
       # that touches no monitoring or evidence file; only a plain `false` leaves it out.
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        if: steps.changes.outputs.evidence != 'false'
+        if: needs.setup-changes.outputs.evidence != 'false'
         with:
           # renovate: datasource=pypi depName=uv
           version: "0.13.15"
 
       - name: "Evidence: the setup recording and the platform shots"
-        if: steps.changes.outputs.evidence != 'false'
+        if: needs.setup-changes.outputs.evidence != 'false'
         run: |
           status=0
           KUBECONFIG="$AMP_STATE_DIR/kubeconfig" uv run --locked --package amp-cli \
@@ -273,3 +288,22 @@ jobs:
           k3s kubectl logs --namespace amp-monitoring --all-containers --prefix --tail=50 \
             --selector 'app.kubernetes.io/name in (langfuse,clickhouse,alertmanager)' || true
           tail -n 100 "$AMP_STATE_DIR"/*.log || true
+
+  # The required check. It judges the run instead of being it, because GitHub counts a
+  # skipped required check as passed: it passes for a good run, and for a skipped one only
+  # when the pull request changes nothing but text and images.
+  setup-teardown:
+    needs: [setup-changes, setup-teardown-run]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: The platform run passed, or was not needed
+        env:
+          CHANGES: ${{ needs.setup-changes.result }}
+          PLATFORM: ${{ needs.setup-changes.outputs.platform }}
+          RUN: ${{ needs.setup-teardown-run.result }}
+        run: |
+          echo "changes: $CHANGES, platform needed: $PLATFORM, platform run: $RUN"
+          [ "$RUN" = success ] || [ "$CHANGES $PLATFORM $RUN" = "success false skipped" ]

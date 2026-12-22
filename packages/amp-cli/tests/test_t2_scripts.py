@@ -108,6 +108,49 @@ def test_any_other_pull_request_does_not(repo: Path, path: str) -> None:
     assert _needs(repo)["evidence"] == "false"
 
 
+@pytest.mark.parametrize(
+    "paths",
+    [
+        ["README.md"],
+        ["docs/setup.md", "AGENTS.md", "docs/evidence/setup/setup.gif", "docs/adr/0015-new.md"],
+    ],
+)
+def test_a_pull_request_on_text_and_images_only_needs_no_platform(
+    repo: Path, paths: list[str]
+) -> None:
+    _pull_request(repo, dict.fromkeys(paths, "changed\n"))
+
+    assert _needs(repo)["platform"] == "false"
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "crates/key-proxy/src/main.rs",
+        # Under docs/, but neither text nor image.
+        "docs/evidence/setup/setup.tape",
+        "docs/evidence/playwright/monitoring.cjs",
+        "docs/evidence/setup/smoke.json",
+        "docs/README.md.sh",
+        # Text and images elsewhere can be part of an image or a chart.
+        "crates/key-proxy/README.md",
+        "logo.png",
+        ".github/workflows/ci.yml",
+    ],
+)
+def test_any_other_file_needs_the_platform(repo: Path, path: str) -> None:
+    _pull_request(repo, {path: "changed\n", "docs/setup.md": "changed\n"})
+
+    assert _needs(repo)["platform"] == "true"
+
+
+def test_a_file_moved_or_deleted_counts_where_it_was(repo: Path) -> None:
+    source = "crates/key-proxy/src/main.rs"
+    _pull_request(repo, {source: None, "docs/main.md": BASE[source]})
+
+    assert _needs(repo)["platform"] == "true"
+
+
 def test_a_file_name_that_is_not_utf_8_is_just_another_file(repo: Path) -> None:
     _pull_request(repo, {os.fsdecode(b"docs/caf\xe9.md"): "changed\n"})
 
@@ -122,18 +165,18 @@ def test_an_evidence_file_moved_away_or_deleted_counts_as_changed(repo: Path) ->
 
 
 @pytest.mark.parametrize("event", ["push", "workflow_dispatch", "schedule"])
-def test_every_run_but_a_pull_request_s_renders_the_evidence(repo: Path, event: str) -> None:
+def test_every_run_but_a_pull_request_s_needs_everything(repo: Path, event: str) -> None:
     _pull_request(repo, {"docs/setup.md": "changed\n"})
 
-    assert _needs(repo, event)["evidence"] == "true"
+    assert _needs(repo, event) == {"platform": "true", "evidence": "true"}
 
 
-def test_a_checkout_that_is_not_a_merge_commit_renders_the_evidence(repo: Path) -> None:
+def test_a_checkout_that_is_not_a_merge_commit_needs_everything(repo: Path) -> None:
     # For example actions/checkout without fetch-depth: 2, or on the pull request's head.
     (repo / "docs/setup.md").write_text("changed\n")
     _commit(repo, "a plain commit")
 
-    assert _needs(repo)["evidence"] == "true"
+    assert _needs(repo) == {"platform": "true", "evidence": "true"}
 
 
 def _observation(question: str, answer: str = "65.000 Euro") -> dict[str, object]:
