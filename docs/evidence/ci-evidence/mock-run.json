@@ -30,5 +30,5 @@
   "leak_check": "passed",
   "langfuse": "not configured",
   "artefact": {"name": "ci-evidence-mock", "files": 18, "size_bytes": 325641, "recording": {"coding-task.gif": 224168, "coding-task.mp4": 143737}},
-  "not_shown": "Claude: this path never calls a model. See docs/ci-evidence.md, what only the first real run can show."
+  "not_shown": "Claude: this path never calls a model. For Claude, see claude-run.json."
 }

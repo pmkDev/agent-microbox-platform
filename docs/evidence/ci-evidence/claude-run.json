@@ -1,0 +1,35 @@
+{
+  "evidence": "Real Claude Code in a microVM, end to end: ./setup --mode full --no-monitoring on a GitHub-hosted runner with KVM, a short-lived Anthropic token from Workload Identity Federation in the key proxy, then scenario (d) with Claude Code on Claude Haiku 5.5 through forwarder, PII service and key proxy, the cost watchdog, the summary, the leak check, the artefact and the VHS recording. Values copied from the run's log.",
+  "workflow": ".github/workflows/ci-evidence.yml",
+  "jobs": "evidence-claude, recording (evidence-mock skipped: a dispatch on main with upstream claude)",
+  "workflow_run": "https://github.com/pmkDev/agent-microbox-platform/actions/runs/50920920606",
+  "commit": "108393d",
+  "date": "2026-12-22",
+  "runner": "ubuntu-24.04, GitHub-hosted",
+  "duration": "evidence-claude 12 min 23 s (./setup 9 min 39 s, scenario (d) with the token exchange 33 s), recording 1 min 36 s",
+  "anthropic_through_the_key_proxy": {"status": 200, "error": null, "input_tokens": 13},
+  "scenario": {
+    "command": "amp run coding-task --agent claude-code --outputs-dir ci-evidence/outputs",
+    "run_id": "20261222T112415Z-ba96d3341f88397f",
+    "status": "succeeded",
+    "exit_code": 0,
+    "passed": true,
+    "checks": [
+      "the agent exited 0",
+      "Claude Code exited 0",
+      "Claude Code reported success",
+      "Claude Code was denied no tool",
+      "the patch adds slugify to text.py",
+      "the patch changes text.py only, besides Claude Code's report",
+      "nothing was denied",
+      "the agent reached the model through its handler"
+    ],
+    "event_file": {"records": 4, "by_type": {"egress_allowed": 1, "image_verified": 1, "run_finished": 1, "run_started": 1}, "allowed_egress": ["host.microsandbox.internal"], "denials": []},
+    "patch": "text.py: slugify added"
+  },
+  "model_calls": {"calls": 3, "by_model": {"claude-haiku-5-5": {"input_tokens": 6, "output_tokens": 619, "cache_creation_input_tokens": 19223, "cache_read_input_tokens": 37212}}, "spent_usd": 0.0045, "ceiling_usd": 1.0},
+  "leak_check": "passed",
+  "langfuse": "not configured",
+  "artefact": {"name": "ci-evidence", "files": 15, "size_bytes": 373906, "recording": {"coding-task.gif": 255770, "coding-task.mp4": 160072}},
+  "not_shown": "The agent's code was not executed: the check reads the patch's shape (docs/limits.md, CI evidence limits)."
+}

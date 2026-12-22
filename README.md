@@ -72,7 +72,7 @@ flowchart LR
 | PII detection and the RAG agent hold their baselines on every pull request | [pii-eval.txt](docs/evidence/evals/pii-eval.txt), [rag-eval.txt](docs/evidence/evals/rag-eval.txt), the required check `ci` |
 | A run that suddenly tries a new host raises a drift alert | `t2-setup`'s provoked drift, in its artefact `platform-evidence` |
 | Every published image is scanned, signed by this repository's workflow on `main`, with SBOM and provenance | [`images`](.github/workflows/images.yml) and its `verify` job ([published images](docs/setup.md#published-images)) |
-| Real Claude Code works in a microVM through the whole model path with a short-lived federated token | [CI evidence](docs/ci-evidence.md) ([mock run](docs/evidence/ci-evidence/mock-run.json)) |
+| Real Claude Code works in a microVM through the whole model path with a short-lived federated token | [CI evidence](docs/ci-evidence.md) ([Claude run](docs/evidence/ci-evidence/claude-run.json), [mock run](docs/evidence/ci-evidence/mock-run.json)) |
 
 All evidence, block by block: [docs/evidence/README.md](docs/evidence/README.md).
 

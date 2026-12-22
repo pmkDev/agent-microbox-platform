@@ -108,7 +108,7 @@ The [CI evidence workflow](ci-evidence.md) runs scenario (d) with Claude in full
 - **The check reads the patch's shape.** Scenario (d) with Claude Code passes when Claude Code exited 0, reported success and was denied no tool, and the patch adds a `slugify` of its own to `text.py` and changes nothing else; the agent's code is never run outside the box, so the workspace's test does not run on it (`microbox-claude` has no Python).
 - **The recording shows the run's outputs, not the run.** VHS renders the summary's pages, the event file's records, the patch and the key proxy's counts after the run, from the uploaded evidence; it does not film the agent at work. The VHS container image is pinned by digest but not part of the image scan: it is a CI tool that holds no credential and never runs in the job that has one.
 - **The leak check is a pattern and one value.** It refuses files holding `sk-ant-...` or the last token's value; a token refreshed earlier in the run is caught only by its shape.
-- **The real run is unobserved until the maintainer's setup.** The mock path proves the pipeline without a model ([what only the first real run can show](ci-evidence.md#what-only-the-first-real-run-can-show)).
+- **Real Claude is one passing run so far** ([2026-12-22](evidence/ci-evidence/claude-run.json)), on one small task with Haiku 5.5. The weekly run repeats it once the maintainer approves it in the `evidence` environment. No run with Claude has reached the cost ceiling; only tests cover the watchdog pulling the kill switch.
 
 ## microVM backend limits
 
