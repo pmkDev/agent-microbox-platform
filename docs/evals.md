@@ -41,7 +41,7 @@ The judge's calls go through the PII service and the key proxy like the agent's,
 
 `recall_at_k`, `mrr`, `citation_validity` and `refusal_accuracy` as in the T1 eval, now on the model's own answers, plus `groundedness` and `answer_quality` (mean over judged answers, 1..5 as 0..1). The real-model baseline holds them with a tolerance per metric (0.01 for retrieval, which does not depend on the model; 0.05 for the others, two questions in forty), and the SHA-256 of the corpus, the dataset and the judge (model, effort, rubric, schema). A baseline measured on another corpus, dataset, judge or model fails.
 
-The committed baseline is not measured yet (every metric `null`): runs pass and say so until the maintainer commits the first `baseline-candidate.json` as `baselines/rag-real.json`. It moves only in a reviewed change.
+The committed baseline was measured by the [weekly run of 2026-12-21](https://github.com/pmkDev/agent-microbox-platform/actions/runs/50799421783) on `main`: recall@5 0.9583, MRR 0.9467, citation validity 0.9839, refusal accuracy 0.975, groundedness 0.9741, answer quality 0.931, for $0.30. It is one run of a model whose answers vary, so the tolerances carry the noise until more runs show its size. It moves only in a reviewed change.
 
 Exit codes: 0 pass (or no baseline measured yet), 1 below the baseline or measured on something else, 2 cannot run, 3 stopped at the cost ceiling.
 
@@ -108,5 +108,5 @@ There is no real credential on the developer machine (ADR-0006). `amp eval rag -
 ## Open points
 
 - **The worst-case bound** assumes a token is at least one byte of request text; the real tokenizer is not available offline. The bound is far above real usage, so the run can stop early only if the dataset grows a lot.
-- **Judge effort** is `low` to keep a run well under $1 (a run over the committed dataset on the mock costs $0.10 at these prices; real token counts and thinking will be higher); raise it once the first real runs show the cost, which moves the baseline.
+- **Judge effort** is `low` to keep a run well under $1 (the first real run cost $0.30, $0.27 of it the judge's). There is room to raise it, which would move the baseline.
 - **Masking**: the refresher registers every token with `::add-mask::` while the eval step runs. A token refreshed after the step ended would not be masked, but nothing prints it.
