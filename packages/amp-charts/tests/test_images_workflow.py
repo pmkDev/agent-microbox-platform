@@ -2,8 +2,9 @@
 Supply chain, user story 83): that only a push to main of this repository publishes and
 signs, that a pull request, another branch or a fork builds and scans only, that only the
 publishing job can write packages or mint an OIDC token, that the Grype scan gates the
-push, that every image AMP builds is published under one name, and that the signatures
-are verified against exactly this workflow on main. The job and step conditions are
+push and, as the required check `images`, every merge, that no other workflow scans, that
+every image AMP builds is published under one name, and that the signatures are verified
+against exactly this workflow on main. The job and step conditions are
 evaluated, and the push and verify steps' scripts are run with stand-in tools, against the
 workflow file itself."""
 
