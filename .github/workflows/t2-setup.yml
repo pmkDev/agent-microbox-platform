@@ -55,9 +55,12 @@ jobs:
       # The PII service image alone is about 1.5 GB, and k3s keeps a second copy of every
       # image. Preinstalled SDKs the job never uses make room.
       - name: Free disk space
+        # In the background: it takes one to two minutes, and ./setup needs the room only
+        # once it builds images. The step after ./setup shows how much is left.
         run: |
-          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
           df -h /
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup \
+            >"$RUNNER_TEMP/free-disk-space.log" 2>&1 &
 
       # ./setup builds the key proxy and the forwarder in their Dockerfiles' Rust image,
       # which must be the toolchain rust-toolchain.toml pins.
@@ -75,6 +78,9 @@ jobs:
       # than AMP's proposed minimum, which this stack does not need yet.
       - name: ./setup
         run: ./setup --non-interactive --mode lite --allow-undersized 2>&1 | tee "$RUNNER_TEMP/setup-1.log"
+
+      - name: Disk space left
+        run: df -h /
 
       - name: Smoke test and alert test evidence
         run: |
