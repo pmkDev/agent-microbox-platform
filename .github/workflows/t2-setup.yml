@@ -9,8 +9,10 @@
 # included) and amp kill --release resumes it, that no real key is in the cluster, and
 # that ./teardown leaves nothing behind. No real model: the key proxy holds the dummy
 # credential and the upstream is the mock model. No real Slack: no webhook URL is in the
-# workflow. It also renders the platform's evidence (docs/evidence/README.md): the setup
-# recording and the monitoring, trace and drift shots.
+# workflow. On main, and on pull requests that touch monitoring or evidence files
+# (.github/t2/changes.py), it also renders the platform's evidence
+# (docs/evidence/README.md): the setup recording and the monitoring, trace and drift
+# shots.
 name: t2-setup
 
 on:
@@ -41,6 +43,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # The merge commit of a pull request and its base, for changes.py.
+          fetch-depth: 2
+
+      # Which optional steps this run needs: a pull request that touches no monitoring or
+      # evidence file renders no evidence. main always does.
+      - name: What changed
+        id: changes
+        run: .github/t2/changes.py
 
       # The PII service image alone is about 1.5 GB, and k3s keeps a second copy of every
       # image. Preinstalled SDKs the job never uses make room.
@@ -108,13 +118,16 @@ jobs:
       # Grafana's dashboard, one question with invented personal data to the RAG agent and
       # its trace in Langfuse (Playwright in its pinned image), and the recording of this
       # job's first ./setup (VHS in its pinned image). The logins are those ./setup
-      # generated on this runner; the job holds no credential.
+      # generated on this runner; the job holds no credential. Left out on a pull request
+      # that touches no monitoring or evidence file; only a plain `false` leaves it out.
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        if: steps.changes.outputs.evidence != 'false'
         with:
           # renovate: datasource=pypi depName=uv
           version: "0.13.15"
 
       - name: "Evidence: the setup recording and the platform shots"
+        if: steps.changes.outputs.evidence != 'false'
         run: |
           status=0
           KUBECONFIG="$AMP_STATE_DIR/kubeconfig" uv run --locked --package amp-cli \
@@ -181,7 +194,8 @@ jobs:
       - name: A lite sandbox's model call passes the PII service and the key proxy
         run: KUBECONFIG="$AMP_STATE_DIR/kubeconfig" .github/t2/check-lite-model-path.sh
 
-      # What Langfuse, Prometheus and Grafana hold after one question to the RAG agent.
+      # What Langfuse, Prometheus and Grafana hold after one question to the RAG agent, and
+      # that the trace holds pseudonyms in place of the question's personal data.
       - name: Monitoring receives traces and metrics
         run: KUBECONFIG="$AMP_STATE_DIR/kubeconfig" .github/t2/check-monitoring.sh
 

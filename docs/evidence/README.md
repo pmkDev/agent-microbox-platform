@@ -13,7 +13,7 @@ uv run --locked amp evidence render 6 --dry-run     # what a render would run
 | Renders in | What |
 |---|---|
 | [`evidence`](../../.github/workflows/evidence.yml) | evals, the scenario recordings of blocks 6 and 9, the live demo's page (seeded); on every change to them |
-| [`t2-setup`](../../.github/workflows/t2-setup.yml) | the setup recording and the monitoring, trace, PII and drift shots, against the platform it set up |
+| [`t2-setup`](../../.github/workflows/t2-setup.yml) | the setup recording and the monitoring, trace, PII and drift shots, against the platform it set up; on main and on pull requests that touch monitoring or evidence files |
 | [`ci-evidence`](../../.github/workflows/ci-evidence.yml) | real Claude in full mode, weekly and on dispatch, once the maintainer approves the run |
 
 Each workflow uploads what it rendered as an artefact; a pull request copies it here when it changes. Committed: the files marked so below.
