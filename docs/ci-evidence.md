@@ -2,7 +2,7 @@
 
 The strongest claim AMP makes, a real coding agent working in a microVM through the whole model path with no real credential anywhere but the key proxy, is reproduced by CI, not recorded once (spec: [Evidence](spec/amp.md#evidence), user story 76; [ADR-0006](adr/0006-no-real-credential-on-developer-machine.md), [ADR-0013](adr/0013-ci-evidence-federates-in-its-own-environment.md); ticket #23).
 
-Status: implemented. The mock path ran end to end on CI on 2026-12-20 ([run](https://github.com/pmkDev/agent-microbox-platform/actions/runs/50637318178): setup, both proofs, scenario (d), the watchdog, the leak check, the artefact with the recording; [evidence](evidence/ci-evidence/mock-run.json)). The real-Claude run needs the maintainer's one-time setup below, and nothing in this document about Claude's behaviour in a run has been observed yet ([what only the first real run can show](#what-only-the-first-real-run-can-show)).
+Status: implemented. The mock path ran end to end on CI on 2026-12-20 ([run](https://github.com/pmkDev/agent-microbox-platform/actions/runs/50637318178): setup, both proofs, scenario (d), the watchdog, the leak check, the artefact with the recording; [evidence](evidence/ci-evidence/mock-run.json)). Real Claude Code passed on 2026-12-22 ([run](https://github.com/pmkDev/agent-microbox-platform/actions/runs/50920920606), [evidence](evidence/ci-evidence/claude-run.json)): 3 calls to Haiku 5.5, $0.0045 ([what the first real runs showed](#what-the-first-real-runs-showed)).
 
 | | |
 |---|---|
@@ -13,7 +13,7 @@ Status: implemented. The mock path ran end to end on CI on 2026-12-20 ([run](htt
 | Scenario | (d), the coding task: `amp run coding-task --agent claude-code` |
 | Model | Claude Haiku 5.5, through the forwarder, the PII service and the key proxy |
 | Credential | a short-lived Anthropic token from Workload Identity Federation, in the protected `evidence` environment |
-| Cost | at most $1 per run, enforced on the runner; a run costs cents |
+| Cost | at most $1 per run, enforced on the runner; the first passing run cost $0.0045 |
 | Artefact | `ci-evidence`: the VHS recording, the event file, the patch, the summary |
 
 ## A run
@@ -22,7 +22,7 @@ Status: implemented. The mock path ran end to end on CI on 2026-12-20 ([run](htt
 2. **The token** (`evidence-claude` only). `amp-wif-token` (`packages/amp-eval/src/amp_eval/federation.py`, the eval's refresher) exchanges the job's GitHub OIDC token at Anthropic for an access token and keeps it in a mode-0600 file on the runner, refreshed before it expires, each token registered with `::add-mask::` first. It is the only process started with the OIDC request variables; everything after it runs without them, so neither the CLI, the watchdog, kubectl nor the box can mint a token. Its log stays on the runner and is printed only if no token came.
 3. **The key proxy's upstream** becomes Anthropic: `helm upgrade amp-key-proxy --reuse-values` with `.github/ci-evidence/key-proxy-anthropic.yaml` (upstream `https://api.anthropic.com`, the credential as `Authorization: Bearer`, egress TCP 443 to public addresses only). A loop copies each new token from the file into the Secret `amp/amp-model-credential` (through a pipe into `kubectl replace`, never on a command line) and annotates the key proxy's pod, so the kubelet updates its volume at once; the key proxy re-reads the file on the next call. One `count_tokens` request from the PII service's pod proves that the token reached the key proxy and that Anthropic accepts it; it is free and runs no model. `./setup` never offers this upstream.
 4. **The watchdog** (both jobs): `python -m amp_eval.evidence budget` follows the key proxy's log and prices every call ([the cost ceiling](#the-cost-ceiling)).
-5. **Scenario (d).** `amp run coding-task --agent claude-code --outputs-dir ...` through a port-forward to the sandbox service. The run's Job pod boots `microbox-claude` (agent-microbox's Claude Code image) under the `amp-forwarder` profile: the agent holds `dummy-secret-0000`, and its only way out is the forwarder on the pod's loopback. Claude Code gets a fixed prompt (`amp_cli.sandbox_scenarios.CLAUDE_CODING_PROMPT`: add `slugify` to `text.py`, change nothing else) and fixed limits: `--model claude-haiku-5-5` (its side calls too, through `ANTHROPIC_DEFAULT_HAIKU_MODEL` and `ANTHROPIC_SMALL_FAST_MODEL`), `--max-turns 12`, its own `--max-budget-usd 0.50`, 8192 output tokens per call, and `--permission-mode acceptEdits`: headless Claude Code otherwise denies every edit and still reports success, as the first real run did on 2026-12-21; commands stay denied, since the prompt needs none. Its JSON result and exit code come back in the patch under `.amp-scenario/`, because microbox keeps no agent output. The check reads the patch's shape (a `def slugify(` of its own in `text.py`, no other file changed, Claude Code exited 0, reported success and was denied no tool, nothing denied by the box, the model reached through the host service); it never runs the agent's code outside the box.
+5. **Scenario (d).** `amp run coding-task --agent claude-code --outputs-dir ...` through a port-forward to the sandbox service. The run's Job pod boots `microbox-claude` (agent-microbox's Claude Code image) under the `amp-forwarder` profile: the agent holds `dummy-secret-0000`, and its only way out is the forwarder on the pod's loopback. Claude Code gets a fixed prompt (`amp_cli.sandbox_scenarios.CLAUDE_CODING_PROMPT`: add `slugify` to `text.py`, change nothing else) and fixed limits: `--model claude-haiku-5-5` (its side calls too, through `ANTHROPIC_DEFAULT_HAIKU_MODEL` and `ANTHROPIC_SMALL_FAST_MODEL`), `--max-turns 12`, its own `--max-budget-usd 0.50`, 8192 output tokens per call, and `--permission-mode acceptEdits`: headless Claude Code otherwise denies every edit and still reports success, as the second real run did on 2026-12-21; commands stay denied, since the prompt needs none. Its JSON result and exit code come back in the patch under `.amp-scenario/`, because microbox keeps no agent output. The check reads the patch's shape (a `def slugify(` of its own in `text.py`, no other file changed, Claude Code exited 0, reported success and was denied no tool, nothing denied by the box, the model reached through the host service); it never runs the agent's code outside the box.
 6. **After the run** the Secret holds the dummy again, the refresher stops, and the token file is deleted after the leak check. The token itself expires within minutes (the rule's lifetime is ten minutes at most).
 7. **Evidence.** The key proxy's log, scrubbed with the services' redaction rules (`amp_common.redaction` through `python -m amp_eval.scrub`); `python -m amp_eval.evidence summary` writes `summary.json`, `summary.md` (also the job summary) and the recording's pages; the optional Langfuse trace; the tape. A **leak check** (`python -m amp_eval.evidence leak-check`) refuses the upload if any file holds something shaped like an Anthropic key (`sk-ant-...`) or the current token's value, naming the file, never the value. Then `./teardown`.
 8. **The recording** is rendered in a job of its own, `recording`, which holds no credential and cannot mint OIDC tokens: it downloads the uploaded evidence, runs VHS's container image (`ghcr.io/charmbracelet/vhs`, pinned by digest) on [`docs/evidence/ci-evidence/coding-task.tape`](evidence/ci-evidence/coding-task.tape), and adds `coding-task.gif` and `coding-task.mp4` to the artefact. A container action sees the job's temporary directory and its OIDC request variables, so third-party code never runs in the job that has them.
@@ -41,7 +41,7 @@ Status: implemented. The mock path ran end to end on CI on 2026-12-20 ([run](htt
 
 Layers below it, none of which the ceiling relies on: Claude Code's own `--max-budget-usd 0.50` and `--max-turns 12` (in the box, so not trusted), the sandbox service's wall-clock limit (30 minutes, image pull included), and the spend limit the maintainer sets on the evidence workspace at Anthropic.
 
-A run of scenario (d) on Haiku 5.5 should take a few calls and cost cents; that number is unmeasured until the first real run.
+The first passing run of scenario (d) on Haiku 5.5 took 3 calls and cost $0.0045 at these prices.
 
 ## Langfuse Cloud, optional
 
@@ -94,15 +94,22 @@ A denied exchange answers an opaque 401; the Console's authentication history na
 | `key-proxy.log` | The key proxy's log, scrubbed |
 | `probe-anthropic.json`, `probe-rotation.json`, `key-proxy-anthropic-probe.log` | Mock path only: the two proofs above |
 
-## What only the first real run can show
+## What the first real runs showed
 
-The mock path proves the pipeline up to the token exchange and everything after it with a stand-in credential. What it cannot show, and what the maintainer's first run will:
+The mock path proves the pipeline up to the token exchange and everything after it with a stand-in credential. The rest took three runs with Claude:
 
-- That the federation rule above, as written, matches this workflow's OIDC token (the claims are taken from GitHub's documentation and the eval's working rule, not from a token of this workflow).
-- That Claude Code in `microbox-claude` (2.1.331 is what agent-microbox's image Dockerfile pins; not checked against the v0.1.0 image AMP pins) works through the forwarder, the PII service and the key proxy: its TLS trust of the forwarder's CA (Node with `NODE_EXTRA_CA_CERTS`), its `?beta=true` requests and beta headers through every hop, its streaming through the PII service's re-identification, and that it tries no other host (a denial fails the check). T2 has run the scripted agent's curl through this path, never Claude Code.
-- That Claude Code finishes the task within 12 turns and $0.50, and what a run really costs.
-- That the flags and variables it gets (`--max-budget-usd`, `ANTHROPIC_DEFAULT_HAIKU_MODEL`, `ANTHROPIC_SMALL_FAST_MODEL`, `CLAUDE_CODE_MAX_OUTPUT_TOKENS`) behave as assumed: their names are in the 2.1.331 binary from npm, but their effect was not observed.
-- That the run fits the sandbox service's wall-clock limit with `microbox-claude`'s larger image pull.
+1. [2026-12-21](https://github.com/pmkDev/agent-microbox-platform/actions/runs/50910342657): the token exchange was refused. This repository's OIDC subject carries immutable IDs, which the federation rule did not match; the rule above has the right form.
+2. [2026-12-21](https://github.com/pmkDev/agent-microbox-platform/actions/runs/50914097477): the model path worked, but Claude Code left `text.py` unchanged, because it had no permission mode that allows edits without a prompt.
+3. [2026-12-22](https://github.com/pmkDev/agent-microbox-platform/actions/runs/50920920606): passed ([evidence](evidence/ci-evidence/claude-run.json)).
+
+The passing run shows that:
+
+- the federation rule matches this workflow's token, and Anthropic accepts the token through the key proxy;
+- Claude Code in `microbox-claude` works through the forwarder, the PII service and the key proxy, and tries no other host;
+- every model call names Haiku 5.5, the side calls included;
+- the task fits the limits: 3 calls, $0.0045, and the whole step took 33 seconds, image pull included.
+
+It does not show the limits themselves taking effect: no run has reached `--max-turns`, `--max-budget-usd` or the watchdog's ceiling with Claude.
 
 ## Limits
 

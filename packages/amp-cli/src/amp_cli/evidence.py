@@ -436,9 +436,16 @@ BLOCKS: tuple[Block, ...] = (
                 committed=True,
             ),
             Item(
+                f"{_E}/ci-evidence/claude-run.json",
+                "real Claude Code in a microVM: checks, calls, tokens and cost",
+                "ci-evidence (evidence-claude)",
+                "workflow",
+                committed=True,
+            ),
+            Item(
                 "artefact `ci-evidence` with coding-task.gif",
                 "real Claude in full mode: the recording, event file and patch",
-                "ci-evidence (evidence-claude), once the maintainer has set up its federation",
+                "ci-evidence (evidence-claude)",
                 "workflow",
                 sources=(f"{_E}/ci-evidence/coding-task.tape",),
             ),
@@ -446,8 +453,8 @@ BLOCKS: tuple[Block, ...] = (
         owner=(
             "Record the demo video with OBS from docs/showcase/demo-video-script.md and attach "
             "it to the README (the video slot).",
-            "Run ci-evidence once with upstream claude (docs/ci-evidence.md) and copy its "
-            "summary.json and coding-task.gif into docs/evidence/ci-evidence/.",
+            "Copy coding-task.gif from the artefact ci-evidence of a passing Claude run "
+            "(docs/ci-evidence.md) into docs/evidence/ci-evidence/.",
         ),
     ),
 )
@@ -812,8 +819,8 @@ def index_markdown() -> str:
         "of blocks 6 and 9, the live demo's page (seeded); on every change to them |",
         "| [`t2-setup`](../../.github/workflows/t2-setup.yml) | the setup recording and the "
         "monitoring, trace, PII and drift shots, against the platform it set up |",
-        "| [`ci-evidence`](../../.github/workflows/ci-evidence.yml) | real Claude in full mode "
-        "(once the maintainer has set up its federation) |",
+        "| [`ci-evidence`](../../.github/workflows/ci-evidence.yml) | real Claude in full mode, "
+        "weekly and on dispatch, once the maintainer approves the run |",
         "",
         "Each workflow uploads what it rendered as an artefact; a pull request copies it here "
         "when it changes. Committed: the files marked so below.",
