@@ -5,9 +5,9 @@
 # SandboxBackend contract suite, the run pod's own tests (microbox's UID is not the guest
 # agent UID, the model path negotiates HTTP/1.1, the agent starts after the pod's
 # NetworkPolicy, libkrun under the runtime's default seccomp and AppArmor profiles) and
-# the scenarios again with the exporter's metrics, the NetworkPolicies, the image scan
-# and ./teardown. Fails, never skips, without KVM. No real model: the key proxy holds the
-# dummy credential and the upstream is the mock model.
+# the scenarios again with the exporter's metrics, the NetworkPolicies and ./teardown
+# (images.yml scans the images). Fails, never skips, without KVM. No real model: the key
+# proxy holds the dummy credential and the upstream is the mock model.
 name: t2-microvm-backend
 
 on:
@@ -36,10 +36,6 @@ jobs:
         shell: bash
     env:
       AMP_STATE_DIR: ${{ github.workspace }}/../amp-state
-      # renovate: datasource=github-releases depName=anchore/grype
-      GRYPE_VERSION: "v0.124.0"
-      # SHA-256 of grype_<version>_linux_amd64.tar.gz; a bump updates it by hand.
-      GRYPE_SHA256: "eac3d7bfde660dcf286c32da3e470e1dd957fe5fe31bf4b32967587b35fb28fe"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -135,23 +131,6 @@ jobs:
             ${{ runner.temp }}/setup-1.log
             ${{ runner.temp }}/setup-2.log
             ${{ runner.temp }}/amp-state-logs/
-
-      # Every image ./setup built, the run image with microbox, msb and cosign included:
-      # fails on a HIGH or CRITICAL vulnerability with a fix, unless
-      # .github/image-scan-ignore.json ignores it with a reason. After the functional
-      # checks, so a finding does not hide their results.
-      - name: Install Grype
-        run: |
-          archive="$RUNNER_TEMP/grype.tar.gz"
-          curl --fail --silent --show-error --location --output "$archive" \
-            "https://github.com/anchore/grype/releases/download/$GRYPE_VERSION/grype_${GRYPE_VERSION#v}_linux_amd64.tar.gz"
-          echo "$GRYPE_SHA256  $archive" | sha256sum --check --strict
-          mkdir -p "$RUNNER_TEMP/grype"
-          tar --extract --gzip --file "$archive" --directory "$RUNNER_TEMP/grype" grype
-          echo "$RUNNER_TEMP/grype" >> "$GITHUB_PATH"
-
-      - name: Image scan
-        run: .github/t2/scan-images.sh "$AMP_STATE_DIR/built-images"
 
       - name: ./teardown
         run: ./teardown --non-interactive

@@ -10,7 +10,7 @@
 FROM docker.io/astral/uv:0.13.15@sha256:9e1afff0fa28872489c48436636abdb8b81f1a7cb4ad2052e73cb28b834f0027 AS uv
 
 # Python base, both stages: the 2026-12-19 build, pinned 2026-12-20, younger than 3 days
-# because it fixes the T2 image scan's HIGH findings (AGENTS.md, Pins): openssl
+# because it fixes the image scan's HIGH findings (AGENTS.md, Pins): openssl
 # 3.5.10-1~deb13u1, libc6 2.41-12+deb13u6, passwd 1:4.17.5-0+deb13u1. The commit
 # that pinned it names the CVEs.
 FROM docker.io/library/python:3.13.18-slim-trixie@sha256:608ead88b4be5e5f73e861b3fc7cc07076c9565a907051140a252e4d7be36534 AS build

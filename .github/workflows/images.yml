@@ -1,13 +1,15 @@
 # AMP's images (spec, Supply chain, user story 83; ticket #26): build every image AMP
-# builds and scan it with Grype, as t2-setup does (.github/t2/scan-images.sh,
-# .github/image-scan-ignore.json). On a push to main of this repository only, publish
-# each scanned image to GHCR as ghcr.io/pmkdev/amp-<name>, attach SLSA provenance and
-# an SPDX SBOM as attestations, sign it keyless with cosign (GitHub OIDC), and verify
-# every signature and attestation against this workflow on main. Pull requests, from
-# forks too, build and scan only: no push, no signature, no OIDC token.
+# builds and scan it with Grype (.github/t2/scan-images.sh,
+# .github/image-scan-ignore.json); no other workflow scans. The job `images` is the
+# required check: it passes only when every image was built and scanned. On a push to main
+# of this repository only, publish each scanned image to GHCR as
+# ghcr.io/pmkdev/amp-<name>, attach SLSA provenance and an SPDX SBOM as attestations, sign
+# it keyless with cosign (GitHub OIDC), and verify every signature and attestation against
+# this workflow on main. Pull requests, from forks too, build and scan only: no push, no
+# signature, no OIDC token.
 #
 # Consumers verify the signature identity of this workflow on main:
-#   https://github.com/pmkDev/agent-microbox-platform/.github/workflows/images.yml@refs/heads/main
+# https://github.com/pmkDev/agent-microbox-platform/.github/workflows/images.yml@refs/heads/main
 # issued by https://token.actions.githubusercontent.com (docs/setup.md, Published images).
 #
 # The images are built in `build`, which has read access only: Dockerfile steps and
@@ -31,7 +33,7 @@ concurrency:
 
 env:
   REGISTRY: ghcr.io/pmkdev
-  # The image scanner (.github/t2/scan-images.sh), as in t2-setup.yml.
+  # The image scanner (.github/t2/scan-images.sh).
   # renovate: datasource=github-releases depName=anchore/grype
   GRYPE_VERSION: "v0.124.0"
   # SHA-256 of grype_<version>_linux_amd64.tar.gz; a bump updates it by hand.
@@ -129,6 +131,23 @@ jobs:
           if-no-files-found: error
           retention-days: 1
           compression-level: 1
+
+  # The required check for every image's build and scan, under one fixed name (the
+  # matrix's names change with the images). `always()`: without it GitHub would skip this
+  # job when a build fails, and a skipped required check counts as passed.
+  images:
+    needs: build
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Every image was built and scanned
+        env:
+          RESULT: ${{ needs.build.result }}
+        run: |
+          echo "image builds and scans: $RESULT"
+          [ "$RESULT" = success ]
 
   # A push to main of this repository only: push, attest, sign. The only job with
   # packages, id-token and attestations write access. It builds and checks out nothing.
