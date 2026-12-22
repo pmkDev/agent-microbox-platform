@@ -64,13 +64,18 @@ def _pull_request(repo: Path, changes: Mapping[str, str | None]) -> None:
     _git(repo, "merge", "--quiet", "--no-ff", "--message", "merge", "topic")
 
 
-def _needs(repo: Path, event: str = "pull_request") -> dict[str, str]:
+def _needs(repo: Path, event: str = "pull_request", base: str = "main") -> dict[str, str]:
     output = repo.parent / "github-output"
     output.touch()
     subprocess.run(  # noqa: S603
         [sys.executable, str(T2 / "changes.py")],
         cwd=repo,
-        env={**os.environ, "GITHUB_EVENT_NAME": event, "GITHUB_OUTPUT": str(output)},
+        env={
+            **os.environ,
+            "GITHUB_EVENT_NAME": event,
+            "GITHUB_BASE_REF": base,
+            "GITHUB_OUTPUT": str(output),
+        },
         check=True,
     )
     return dict(line.split("=", 1) for line in output.read_text().splitlines())
@@ -140,6 +145,27 @@ def test_a_pull_request_on_text_and_images_only_needs_no_platform(
 )
 def test_any_other_file_needs_the_platform(repo: Path, path: str) -> None:
     _pull_request(repo, {path: "changed\n", "docs/setup.md": "changed\n"})
+
+    assert _needs(repo)["platform"] == "true"
+
+
+@pytest.mark.parametrize("base", ["amp/other-topic", ""])
+def test_a_pull_request_into_another_branch_than_main_needs_everything(
+    repo: Path, base: str
+) -> None:
+    # Pointed at main later, it brings the other branch's changes along and keeps the
+    # checks it has: GitHub starts no new run for that.
+    _pull_request(repo, {"docs/setup.md": "changed\n"})
+
+    assert _needs(repo, base=base) == {"platform": "true", "evidence": "true"}
+
+
+def test_a_link_named_like_text_is_not_text(repo: Path) -> None:
+    _git(repo, "switch", "--quiet", "--create", "links")
+    (repo / "docs/link.md").symlink_to("../crates/key-proxy/src/main.rs")
+    _commit(repo, "a link")
+    _git(repo, "switch", "--quiet", "main")
+    _git(repo, "merge", "--quiet", "--no-ff", "--message", "merge", "links")
 
     assert _needs(repo)["platform"] == "true"
 

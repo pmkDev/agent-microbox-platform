@@ -7,7 +7,8 @@
 # NetworkPolicy, libkrun under the runtime's default seccomp and AppArmor profiles) and
 # the scenarios again with the exporter's metrics, the NetworkPolicies and ./teardown
 # (images.yml scans the images). Fails, never skips, without KVM. No real model: the key
-# proxy holds the dummy credential and the upstream is the mock model.
+# proxy holds the dummy credential and the upstream is the mock model. A pull request that
+# changes only text and images skips all of it.
 name: t2-microvm-backend
 
 on:

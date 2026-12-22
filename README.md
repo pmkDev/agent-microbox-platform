@@ -66,11 +66,11 @@ flowchart LR
 
 | Claim | Proof |
 |---|---|
-| `./setup` installs and verifies the platform in one pass, and a second run changes nothing | [`t2-setup`](.github/workflows/t2-setup.yml) and [`t2-microvm-backend`](.github/workflows/t2-microvm-backend.yml) on every pull request and on `main` |
+| `./setup` installs and verifies the platform in one pass, and a second run changes nothing | [`t2-setup`](.github/workflows/t2-setup.yml) and [`t2-microvm-backend`](.github/workflows/t2-microvm-backend.yml) on `main` and on every pull request that changes more than text and images |
 | A malicious agent in a microVM cannot reach a forbidden host and finds only a dummy key | scenarios (a) and (b) in [docs/evidence/microvm-backend/](docs/evidence/microvm-backend/); the contract suite on a KVM runner ([t2-kvm-runner.json](docs/evidence/microvm-backend/t2-kvm-runner.json)) |
-| The model sees pseudonyms, the caller gets clear text back | [smoke-pii-round-trip.json](docs/evidence/setup/smoke-pii-round-trip.json); a traced question, checked in [`t2-setup`](.github/workflows/t2-setup.yml) on every pull request |
+| The model sees pseudonyms, the caller gets clear text back | [smoke-pii-round-trip.json](docs/evidence/setup/smoke-pii-round-trip.json); a traced question, checked in [`t2-setup`](.github/workflows/t2-setup.yml) |
 | PII detection and the RAG agent hold their baselines on every pull request | [pii-eval.txt](docs/evidence/evals/pii-eval.txt), [rag-eval.txt](docs/evidence/evals/rag-eval.txt), the required check `ci` |
-| A run that suddenly tries a new host raises a drift alert | the drift that `t2-setup` provokes on every pull request |
+| A run that suddenly tries a new host raises a drift alert | the drift that `t2-setup` provokes in every run |
 | Every published image is scanned, signed by this repository's workflow on `main`, with SBOM and provenance | [`images`](.github/workflows/images.yml) and its `verify` job ([published images](docs/setup.md#published-images)) |
 | Real Claude Code works in a microVM through the whole model path with a short-lived federated token | [CI evidence](docs/ci-evidence.md) ([Claude run](docs/evidence/ci-evidence/claude-run.json), [mock run](docs/evidence/ci-evidence/mock-run.json)) |
 

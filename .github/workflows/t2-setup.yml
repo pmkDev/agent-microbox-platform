@@ -12,7 +12,7 @@
 # workflow. On main, and on pull requests that touch monitoring or evidence files
 # (.github/t2/changes.py), it also renders the platform's evidence
 # (docs/evidence/README.md): the setup recording and the monitoring, trace and drift
-# shots.
+# shots. A pull request that changes only text and images skips all of it.
 name: t2-setup
 
 on:
@@ -30,8 +30,8 @@ concurrency:
 
 jobs:
   # What this run needs (.github/t2/changes.py): a pull request that changes only text and
-  # images needs no platform, and one that touches no monitoring or
-  # evidence file renders no evidence. main always runs everything.
+  # images needs no platform, and one that touches no monitoring or evidence file renders
+  # no evidence. main always runs everything.
   setup-changes:
     runs-on: ubuntu-24.04
     timeout-minutes: 5

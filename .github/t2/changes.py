@@ -9,12 +9,17 @@ Writes to $GITHUB_OUTPUT:
   request that touches none of :data:`EVIDENCE`.
 
 Every other event, and every doubt, answers ``true``: a mistake here costs time, never a
-check. Needs ``actions/checkout`` with ``fetch-depth: 2``: a pull request is checked out as
-the merge into its base, so the diff to HEAD's first parent is the pull request's change.
+check. So does a pull request into another branch than main: pointed at main later, it
+would bring that branch's changes along with the checks it already has, because GitHub
+starts no new run for that.
+
+Needs ``actions/checkout`` with ``fetch-depth: 2``: a pull request is checked out as the
+merge into its base, so the diff to HEAD's first parent is the pull request's change.
 """
 
 import os
 import subprocess
+from dataclasses import dataclass
 from pathlib import PurePosixPath
 
 #: Prefixes of the paths whose change can break or change the platform's evidence itself:
@@ -53,36 +58,56 @@ TEXT = {".md"}
 IMAGES = {".gif", ".jpeg", ".jpg", ".png", ".svg", ".webp"}
 
 
-def is_text(name: str) -> bool:
-    path = PurePosixPath(name)
+#: git's modes of a regular file, and of no file (before it was added, after it was
+#: deleted): not a link, whose target can be anything, nor a submodule.
+PLAIN = {"100644", "100755", "000000"}
+
+
+@dataclass(frozen=True)
+class Change:
+    name: str
+    modes: tuple[str, str]
+
+
+def is_text(change: Change) -> bool:
+    if not PLAIN.issuperset(change.modes):
+        return False
+    path = PurePosixPath(change.name)
     if len(path.parts) == 1:
         return path.suffix in TEXT
     return path.parts[0] == "docs" and path.suffix in TEXT | IMAGES
 
 
-def changed_files() -> list[str]:
+def changes() -> list[Change]:
     # Fails when HEAD is not a merge commit.
     _git("rev-parse", "--verify", "--quiet", "HEAD^2")
     # --no-renames: a moved file counts at its old and its new path.
-    names = _git("diff", "--name-only", "--no-renames", "-z", "HEAD^1", "HEAD")
-    return [name for name in names.split("\0") if name]
+    # Alternately ":<old mode> <new mode> <old object> <new object> <status>" and the path.
+    fields = _git("diff", "--raw", "--no-renames", "-z", "HEAD^1", "HEAD").split("\0")[:-1]
+    return [
+        Change(name, (entry[1:7], entry[8:14]))
+        for entry, name in zip(fields[::2], fields[1::2], strict=True)
+    ]
 
 
 def main() -> None:
     needs = {"platform": True, "evidence": True}
     event = os.environ.get("GITHUB_EVENT_NAME", "")
-    if event != "pull_request":
-        print(f"event {event}: everything runs")
+    base = os.environ.get("GITHUB_BASE_REF", "")
+    if event != "pull_request" or base != "main":
+        print(f"event {event}, base {base or 'none'}: everything runs")
     else:
         try:
-            changed = changed_files()
-        except (OSError, subprocess.CalledProcessError) as error:
+            changed = changes()
+        except (OSError, ValueError, subprocess.CalledProcessError) as error:
             print(f"::warning::cannot tell what changed, everything runs: {error}")
         else:
-            print(f"{len(changed)} file(s) changed", *map(ascii, changed), sep="\n  ")
+            print(f"{len(changed)} file(s) changed")
+            for change in changed:
+                print(f"  {change.name!a}")
             if changed:  # No file at all is a doubt too.
-                needs["platform"] = not all(is_text(name) for name in changed)
-                needs["evidence"] = any(name.startswith(EVIDENCE) for name in changed)
+                needs["platform"] = not all(is_text(change) for change in changed)
+                needs["evidence"] = any(change.name.startswith(EVIDENCE) for change in changed)
     with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
         for what, needed in needs.items():
             line = f"{what}={str(needed).lower()}"
