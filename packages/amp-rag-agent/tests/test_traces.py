@@ -13,6 +13,7 @@ from typing import Any
 
 import httpx
 import pytest
+from amp_conformance import serve_asgi
 from amp_corpus import load_postings
 from amp_mock_model import Fixture
 from amp_pii_service.testing import RAG_AGENT_TOKEN
@@ -80,6 +81,36 @@ def test_traces_hold_no_clear_text_pii(serve_platform: ServePlatform) -> None:
     assert root["metadata"]["pii"]["PERSON"] >= 1
     assert root["metadata"]["pii"]["EMAIL_ADDRESS"] >= 2
     assert root["metadata"]["pii_unavailable"] is False
+
+
+def test_a_question_is_answered_while_langfuse_refuses_its_trace(
+    serve_platform: ServePlatform,
+) -> None:
+    """Langfuse answers an upload with an error when its stores refuse writes (a full
+    disk, a quota). The SDK sends in the background, so the question is not affected."""
+    uploads: list[str] = []
+
+    async def refusing(scope: Any, receive: Any, send: Any) -> None:
+        uploads.append(scope["path"])
+        await send({"type": "http.response.start", "status": 500, "headers": []})
+        await send({"type": "http.response.body", "body": b""})
+
+    with serve_asgi(refusing) as langfuse:
+        tracer = LangfuseTracer(
+            public_key="pk-lf-refusing",
+            secret_key="dummy-secret-0000",  # noqa: S106
+            base_url=langfuse,
+        )
+        try:
+            with serve_platform(reply=reply_naming_the_contact, tracer=tracer) as platform:
+                first = ask(platform.url, QUESTION, "chat-full-0001")
+                tracer.flush()
+                second = ask(platform.url, QUESTION, "chat-full-0002")
+        finally:
+            tracer.shutdown()
+
+    assert any(path.endswith("/traces") for path in uploads), uploads
+    assert first["refused"] is second["refused"] is False
 
 
 def test_the_trace_names_the_pseudonyms_the_model_saw(serve_platform: ServePlatform) -> None:

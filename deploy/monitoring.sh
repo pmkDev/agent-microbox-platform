@@ -149,42 +149,85 @@ amp_monitoring_crds_marker() {
   fi
 }
 
-# --- Retention ----------------------------------------------------------------------------
-# k3s's local-path storage does not enforce a volume's size, so what bounds the disk use of
-# Langfuse's stores is the age of their data: Langfuse itself deletes by age only with an
-# enterprise licence. Its migrations create the tables, so their TTL is set after the
-# platform is up, and a further ./setup covers tables a newer Langfuse adds.
-AMP_TRACE_RETENTION_DAYS=90
+# --- Langfuse on its stores' volumes ------------------------------------------------------
+# Langfuse migrates its stores, and creates its organization, project, keys and login in
+# them, only when its web container starts. A web or worker pod older than a store's volume
+# has not done that for it: the first ./setup after monitoring's data moved to volumes
+# leaves Langfuse's release as it was, and so does its rerun after a failure.
+amp_monitoring_start_langfuse() {
+  local ns=$AMP_MONITORING_NAMESPACE claimed started deployment restarted=0
+  claimed=$(amp_kubectl get persistentvolumeclaims --namespace "$ns" \
+    data-amp-langfuse-postgres-0 amp-langfuse-clickhouse amp-langfuse-minio \
+    --output jsonpath='{range .items[*]}{.metadata.creationTimestamp}{"\n"}{end}' | sort | tail -n 1)
+  # Only what runs counts: an evicted pod stays listed, and one on its way out has a
+  # deletionTimestamp.
+  started=$(amp_kubectl get pods --namespace "$ns" --selector app.kubernetes.io/instance=amp-langfuse \
+    --field-selector status.phase=Running \
+    --output jsonpath='{range .items[*]}{.metadata.creationTimestamp} {.metadata.deletionTimestamp}{"\n"}{end}' |
+    awk 'NF == 1' | sort | sed -n 1p)
+  if [ -n "$started" ] && [[ $started < $claimed ]]; then
+    amp_kubectl rollout restart --namespace "$ns" \
+      deployment/amp-langfuse-web deployment/amp-langfuse-worker >/dev/null
+    restarted=1
+  fi
+  # Ready, the web server has migrated: the tables the retention step bounds exist.
+  for deployment in amp-langfuse-web amp-langfuse-worker; do
+    amp_kubectl rollout status --namespace "$ns" "deployment/$deployment" --timeout=15m >/dev/null ||
+      amp_die "$deployment did not start on its stores' volumes" \
+        "Look: KUBECONFIG=$AMP_KUBECONFIG k3s kubectl logs --namespace $ns deploy/$deployment"
+  done
+  if [ "$restarted" = 1 ]; then
+    amp_did "Langfuse restarted to set up its stores' new volumes"
+  else
+    amp_already "Langfuse runs on its stores' volumes"
+  fi
+}
+
+# --- The disk use of monitoring's data ----------------------------------------------------
+# k3s's local-path storage does not enforce a volume's size. What bounds Langfuse's stores is
+# the age of their data (Langfuse itself deletes by age only with an enterprise licence), a
+# hard quota on MinIO's bucket, and ClickHouse refusing rows on a nearly full disk
+# (deploy/charts/amp-clickhouse). Its migrations create the tables, so their TTL is set after
+# the platform is up, and a further ./setup covers tables a newer Langfuse adds.
+AMP_TRACE_RETENTION_DAYS=${AMP_TRACE_RETENTION_DAYS:-90}
+# The size of MinIO's claim (deploy/values/langfuse-minio.yaml), which nothing else enforces.
+AMP_MINIO_QUOTA_GIB=5
 
 amp_clickhouse() {
   amp_kubectl exec --namespace "$AMP_MONITORING_NAMESPACE" deploy/amp-langfuse-clickhouse -- \
     clickhouse-client "$@"
 }
 
-# Langfuse's tables, one per line: name, the column that dates its rows ("-" without one:
-# an empty field would be lost, a tab is whitespace to read),
-# and 1 when its TTL needs no change: none of ours to set, or set to today's days.
+# Langfuse's tables, one per line: name, the column that dates its rows ("-" without one: an
+# empty field would be lost, a tab is whitespace to read), and the table's engine clause,
+# which holds its TTL.
 amp_clickhouse_tables() {
-  local days=$AMP_TRACE_RETENTION_DAYS
   amp_clickhouse --query "SELECT t.name,
     multiIf(has(c.names, 'start_time'), 'start_time', has(c.names, 'timestamp'), 'timestamp',
       has(c.names, 'unit_start_time'), 'unit_start_time', has(c.names, 'created_at'), 'created_at',
       has(c.names, 'ingested_at'), 'ingested_at', '-'),
-    t.create_table_query LIKE '%TTL %' AND (t.create_table_query LIKE '%toIntervalDay($days)%'
-      OR t.create_table_query NOT LIKE '%TTL toDateTime(%) + toIntervalDay(%')
+    t.engine_full
     FROM system.tables AS t INNER JOIN (SELECT table, groupArray(name) AS names
       FROM system.columns WHERE database = 'default' GROUP BY table) AS c ON c.table = t.name
     WHERE t.database = 'default' AND t.engine LIKE '%MergeTree' AND t.name != 'schema_migrations'
     ORDER BY t.name"
 }
 
+# amp_clickhouse_keeps_ttl <engine clause>: the table has a TTL to leave as it is, either
+# one of another form than ./setup's (Langfuse's own) or ./setup's of today's days.
+amp_clickhouse_keeps_ttl() {
+  [[ $1 == *" TTL "* ]] || return 1
+  [[ $1 != *" TTL toDateTime("*") + toIntervalDay("* ]] ||
+    [[ $1 == *"toIntervalDay($AMP_TRACE_RETENTION_DAYS)"* ]]
+}
+
 amp_clickhouse_retention() {
-  local days=$AMP_TRACE_RETENTION_DAYS tables table column bounded set=0
+  local days=$AMP_TRACE_RETENTION_DAYS tables table column engine set=0
   tables=$(amp_clickhouse_tables)
   [ -n "$tables" ] || amp_die "Langfuse's ClickHouse has no table: its migrations have not run" \
     "Look: KUBECONFIG=$AMP_KUBECONFIG k3s kubectl logs --namespace $AMP_MONITORING_NAMESPACE deploy/amp-langfuse-web"
-  while IFS=$'\t' read -r table column bounded; do
-    [ "$bounded" = 1 ] && continue
+  while IFS=$'\t' read -r table column engine; do
+    amp_clickhouse_keeps_ttl "$engine" && continue
     if [ "$column" = - ]; then
       amp_warn "Langfuse's table $table has no column that dates its rows: it grows without bound"
       continue
@@ -194,9 +237,9 @@ amp_clickhouse_retention() {
     set=$((set + 1))
   done <<<"$tables"
   if [ "$set" = 0 ]; then
-    amp_already "Langfuse's traces and scores are deleted after $days days"
+    amp_already "Langfuse's rows in ClickHouse are deleted after $days days"
   else
-    amp_did "Langfuse's traces and scores are deleted after $days days ($set tables)"
+    amp_did "Langfuse's rows in ClickHouse are deleted after $days days ($set tables)"
   fi
 }
 
@@ -216,6 +259,27 @@ amp_minio_expires() {
   [[ $rules =~ \"Days\":${AMP_TRACE_RETENTION_DAYS}[^0-9] ]]
 }
 
+# The bucket the chart's bucket-init Job creates. On the first ./setup after monitoring's
+# data moved to volumes, the Job can reach the pod that is about to be replaced.
+amp_minio_bucket() {
+  amp_minio_mc ls local/langfuse >/dev/null 2>&1 && return 0
+  amp_minio_mc mb --ignore-existing local/langfuse >/dev/null
+  amp_did "Langfuse's bucket created in MinIO"
+}
+
+# Beyond the quota MinIO refuses uploads. It counts from its scanner's last look, so it can
+# be passed by what arrives between two looks.
+amp_minio_quota() {
+  local bytes=$((AMP_MINIO_QUOTA_GIB * 1024 * 1024 * 1024)) quota
+  quota=$(amp_minio_mc quota info local/langfuse --json 2>/dev/null | tr -d ' \n' || true)
+  if [[ $quota =~ \"quota\":${bytes}[^0-9] ]]; then
+    amp_already "Langfuse's uploads in MinIO are refused beyond $AMP_MINIO_QUOTA_GIB GiB"
+    return
+  fi
+  amp_minio_mc quota set local/langfuse --size "${AMP_MINIO_QUOTA_GIB}GiB" >/dev/null
+  amp_did "Langfuse's uploads in MinIO are refused beyond $AMP_MINIO_QUOTA_GIB GiB"
+}
+
 # The raw events and media Langfuse uploads.
 amp_minio_retention() {
   local days=$AMP_TRACE_RETENTION_DAYS
@@ -229,9 +293,13 @@ amp_minio_retention() {
   amp_did "Langfuse's uploads in MinIO expire after $days days"
 }
 
-# After helmfile apply.
+# After helmfile apply and amp_monitoring_start_langfuse.
 amp_monitoring_retention() {
+  [[ $AMP_TRACE_RETENTION_DAYS =~ ^[1-9][0-9]*$ ]] ||
+    amp_die "AMP_TRACE_RETENTION_DAYS is not a number of days: $AMP_TRACE_RETENTION_DAYS"
   amp_clickhouse_retention
+  amp_minio_bucket
+  amp_minio_quota
   amp_minio_retention
 }
 

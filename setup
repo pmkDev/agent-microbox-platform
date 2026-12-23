@@ -453,7 +453,8 @@ else
 fi
 amp_corpus_cleanup "$corpus"
 if [ "$monitoring" = on ]; then
-  amp_step "Retention: the disk use of monitoring's data is bounded"
+  amp_step "Monitoring's data: Langfuse on its volumes, expiry and limits"
+  amp_monitoring_start_langfuse
   amp_monitoring_retention
 fi
 

@@ -4,8 +4,9 @@
 # uploaded events (MinIO) are what one store alone holds. Every pod of amp-monitoring is
 # deleted and all of it is found again; then ./setup runs once more, changes nothing, and
 # all of it is found a third time. Last, what grows with use is bounded on the running
-# stores. That ./teardown removes the data is shown by the job's teardown steps. Needs a
-# lite mode platform with monitoring and setup's AMP_STATE_DIR; run from the repository root.
+# stores, and ClickHouse and MinIO refuse writes at their limits. That ./teardown removes
+# the data is shown by the job's teardown steps. Needs a lite mode platform with monitoring,
+# setup's AMP_STATE_DIR and RUNNER_TEMP; run from the repository root.
 set -euo pipefail
 
 AMP_ROOT=$PWD
@@ -156,5 +157,39 @@ unbounded=$(amp_clickhouse --query "SELECT concat(database, '.', name) FROM syst
 [ -z "$unbounded" ] || amp_die "ClickHouse tables that grow without bound: $unbounded"
 amp_minio_expires || amp_die "MinIO's bucket has no expiry"
 echo "bounded: every ClickHouse table has a TTL, MinIO's uploads expire"
+
+# Another number of days reaches ClickHouse's own rendering of ./setup's TTLs, and back.
+tables_with_days() {
+  amp_clickhouse --query "SELECT count() FROM system.tables
+    WHERE database = 'default' AND engine_full LIKE '%toIntervalDay($1)%'"
+}
+ours=$(tables_with_days 90)
+[ "$ours" -gt 0 ] || amp_die "no ClickHouse table has a TTL of 90 days"
+AMP_TRACE_RETENTION_DAYS=30 amp_clickhouse_retention
+[ "$(tables_with_days 30) $(tables_with_days 90)" = "$ours 0" ] ||
+  amp_die "a retention of 30 days did not reach every table that had 90"
+amp_clickhouse_retention
+[ "$(tables_with_days 90)" = "$ours" ] || amp_die "the retention of 90 days did not come back"
+
+# A nearly full disk. ClickHouse: the reserve is set, and a table that asks for more free
+# space than any disk has takes no row. MinIO: a bucket over its hard quota takes no upload.
+reserve=$(amp_clickhouse --query "SELECT value FROM system.merge_tree_settings
+  WHERE name = 'min_free_disk_ratio_to_perform_insert'")
+[ "$reserve" = 0.1 ] || amp_die "ClickHouse's reserve of free disk is $reserve, not 0.1"
+amp_clickhouse --query "CREATE TABLE default.amp_full (n UInt8) ENGINE = MergeTree ORDER BY n
+  SETTINGS min_free_disk_ratio_to_perform_insert = 1"
+if refusal=$(amp_clickhouse --query "INSERT INTO default.amp_full VALUES (1)" 2>&1); then
+  amp_die "ClickHouse took a row beyond its reserve"
+fi
+[[ $refusal == *NOT_ENOUGH_SPACE* ]] || amp_die "ClickHouse refused for another reason: $refusal"
+amp_clickhouse --query "DROP TABLE default.amp_full SYNC"
+amp_minio_mc mb --ignore-existing local/amp-full >/dev/null
+amp_minio_mc quota set local/amp-full --size 1B >/dev/null
+if refusal=$(amp_minio_mc cp /tmp/mc/config.json local/amp-full/object 2>&1); then
+  amp_die "MinIO took an upload beyond its quota"
+fi
+[[ $refusal == *[Qq]uota* ]] || amp_die "MinIO refused for another reason: $refusal"
+amp_minio_mc rb --force local/amp-full >/dev/null
+echo "refused: a row beyond ClickHouse's reserve, an upload beyond MinIO's quota"
 # What the volumes hold on the host, for docs/setup.md.
 amp_sudo sh -c 'du -sh /var/lib/rancher/k3s/storage/*' || true

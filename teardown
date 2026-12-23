@@ -126,7 +126,7 @@ else
       --output name 2>/dev/null)
     # The data on volumes: monitoring's and the sandbox service's run store.
     while IFS= read -r volume; do
-      [ -n "$volume" ] && left+=("persistent volume $volume")
+      [ -n "$volume" ] && left+=("$volume")
     done < <(amp_volumes_left)
     if grep -q '^localhost/amp/' < <(amp_sudo k3s ctr --namespace k8s.io images list --quiet); then
       left+=("AMP images in k3s")

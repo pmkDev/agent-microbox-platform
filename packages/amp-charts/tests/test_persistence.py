@@ -58,6 +58,23 @@ def test_clickhouse_keeps_its_data_on_a_volume(clickhouse: list[Manifest]) -> No
     assert claim["spec"]["resources"]["requests"]["storage"] == "10Gi"
 
 
+def test_clickhouse_refuses_rows_on_a_nearly_full_disk(clickhouse: list[Manifest]) -> None:
+    config = ElementTree.fromstring(  # noqa: S314 - the chart's own file
+        kind(clickhouse, "ConfigMap")["data"]["amp.xml"]
+    )
+
+    # Above k3s's own eviction threshold (5 % free), on any size of disk.
+    assert config.findtext("merge_tree/min_free_disk_ratio_to_perform_insert") == "0.1"
+
+
+def test_minios_quota_is_the_size_of_its_claim() -> None:
+    script = (VALUES.parent / "monitoring.sh").read_text(encoding="utf-8")
+
+    size = values("langfuse-minio")["persistence"]["size"]
+
+    assert f"AMP_MINIO_QUOTA_GIB={size.removesuffix('Gi')}\n" in script
+
+
 def test_clickhouses_own_logs_do_not_grow_without_bound(clickhouse: list[Manifest]) -> None:
     config = ElementTree.fromstring(  # noqa: S314 - the chart's own file
         kind(clickhouse, "ConfigMap")["data"]["amp.xml"]
