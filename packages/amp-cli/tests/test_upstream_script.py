@@ -226,6 +226,28 @@ def test_a_refused_exchange_leaves_the_mock_model_and_names_the_usual_reasons(
     assert "401" in output
     assert "platform.claude.com/keys/workload-identity" in output
     assert cluster.upstream() == "mock"
+    assert "The mock model is the upstream, as before." in output
+
+
+def test_ids_anthropic_does_not_know_are_named_as_the_reason_not_the_clusters_keys(
+    cluster: Cluster,
+) -> None:
+    # What Anthropic answered to made-up IDs in CI: it never came to judge the identity.
+    cluster.configure()
+    cluster.set(
+        "refresher.log",
+        '{"event": "refresh_failed", "step": "the token exchange", "status": 400,'
+        ' "error": "invalid_request_error"}\n',
+    )
+
+    status, output = cluster.run("claude")
+
+    assert status == 1
+    assert "400" in output
+    assert "claude.env" in output
+    assert "issuer" not in output
+    assert cluster.upstream() == "mock"
+    assert "The mock model is the upstream, as before." in output
 
 
 def test_no_answer_from_anthropic_leaves_the_mock_model(cluster: Cluster) -> None:
@@ -241,6 +263,7 @@ def test_no_answer_from_anthropic_leaves_the_mock_model(cluster: Cluster) -> Non
     assert status == 1
     assert "ConnectError" in output
     assert cluster.upstream() == "mock"
+    assert "The mock model is the upstream, as before." in output
 
 
 def test_a_token_that_anthropic_does_not_accept_for_the_api_leaves_the_mock_model(
@@ -255,6 +278,7 @@ def test_a_token_that_anthropic_does_not_accept_for_the_api_leaves_the_mock_mode
     assert status == 1
     assert "403" in output
     assert cluster.upstream() == "mock"
+    assert "The mock model is the upstream, as before." in output
 
 
 def test_mock_switches_back_and_restores_the_dummy(cluster: Cluster) -> None:

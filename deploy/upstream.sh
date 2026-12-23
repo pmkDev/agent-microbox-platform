@@ -135,7 +135,7 @@ announce() {
     --overwrite "amp/upstream-sync=$(date +%s%N)" >/dev/null 2>&1 || true
   for _ in $(seq 60); do
     [ "$(amp_kubectl exec --namespace amp deploy/amp-sandbox-service -- \
-      cat /etc/amp-upstream/name 2>/dev/null || true)" = "$1" ] && return
+      cat /etc/amp-upstream/name 2>/dev/null || true)" = "$1" ] && return 0
     sleep 2
   done
   amp_warn "the sandbox service does not show the new upstream yet; amp run may name the old one for a minute"
@@ -146,9 +146,10 @@ apply_mock() {
   # The mock's credential, whatever was there.
   amp_secret_apply amp amp-model-credential credential "$AMP_DUMMY_CREDENTIAL"
   rolled_out 180s || return 1
-  # The token went with the pod that held it.
+  # The token went with the pod that held it. `return 0`, not a bare `return`: in the EXIT
+  # trap that would return the status from before the trap, the failure's.
   for _ in $(seq 60); do
-    [ -z "$(amp_kubectl get pods --namespace amp --selector "$FEDERATED" --output name)" ] && return
+    [ -z "$(amp_kubectl get pods --namespace amp --selector "$FEDERATED" --output name)" ] && return 0
     sleep 2
   done
   return 1
@@ -246,6 +247,11 @@ to_claude() {
     # 4xx is an answer about this setup; anything else may pass.
     case $refusal in
       429*) ;;
+      # Refused before it looked at the identity.
+      400*)
+        amp_die "Anthropic refused the IDs in $AMP_CLAUDE_ENV ($refusal)" \
+          "Compare each one with the Console: $CONSOLE"
+        ;;
       4*)
         amp_die "Anthropic refused this cluster's identity ($refusal)" \
           "It gives the reason only in the Console: $CONSOLE?tab=history" \

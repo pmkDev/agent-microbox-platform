@@ -128,8 +128,8 @@ prove_anthropic_is_reachable() {
 
 # 2: the local switch to real Claude (deploy/upstream.sh, docs/real-claude.md) in a real
 # cluster, as far as it goes without a federation rule. First the switch itself, with
-# made-up IDs: the refresher presents this cluster's identity, Anthropic refuses it, and
-# the mock model stays. Then the state after an accepted exchange, with a dummy in the
+# made-up IDs: the refresher sends this cluster's identity token, Anthropic refuses the IDs
+# (400, so it does not come to judge the identity), and the mock model stays. Then the state after an accepted exchange, with a dummy in the
 # token's place, written by the refresher's own code into the volume it shares with the key
 # proxy: the key proxy starts with it, the leak check finds no trace of it, and switching
 # back removes it.
@@ -142,8 +142,10 @@ prove_the_local_switch() {
     -e 's/^\(ANTHROPIC_SERVICE_ACCOUNT_ID\)=$/\1=svac_dummy0000/' "$settings"
   output=$("$AMP_ROOT/deploy/upstream.sh" claude 2>&1) || status=$?
   printf '%s\n' "$output"
-  { [ "$status" = 1 ] && grep -q "Anthropic refused this cluster's identity (4" <<<"$output"; } ||
+  { [ "$status" = 1 ] && grep -q "Anthropic refused .* (4" <<<"$output"; } ||
     fail "deploy/upstream.sh claude with made-up IDs: no refusal from Anthropic (exit $status)"
+  grep -q "The mock model is the upstream, as before." <<<"$output" ||
+    fail "deploy/upstream.sh claude did not switch back after the refusal"
   grep -q mock <<<"$("$AMP_ROOT/deploy/upstream.sh" status)" || fail "the mock model is not back after the refusal"
 
   helm upgrade amp-key-proxy "$AMP_ROOT/deploy/charts/amp-key-proxy" --namespace amp \
@@ -170,7 +172,7 @@ write_credential(Path("/run/secrets/model-credential/credential"), "sk-ant-oat01
     fail "a pod with the federated token's stand-in is left after switching back"
   probe_until 200 "the mock model through the key proxy, after switching back" 60
   KUBECTL="k3s kubectl" "$AMP_ROOT/deploy/check-no-real-key.sh" || fail "the leak check fails after switching back"
-  printf '{"made_up_ids": "refused by Anthropic, mock model kept", "federated_volume": "read by the key proxy", "leak_check": "passed in both states"}\n' \
+  printf '{"made_up_ids": "refused by Anthropic before it judged the identity, mock model kept", "federated_volume": "read by the key proxy", "leak_check": "passed in both states"}\n' \
     >"$OUT/probe-local-switch.json"
 }
 

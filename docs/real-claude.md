@@ -47,6 +47,7 @@ You need the admin role in your Anthropic organization and a running platform (`
 
    ```sh
    deploy/upstream.sh claude
+   export KUBECONFIG=~/.local/state/amp/kubeconfig
    k3s kubectl port-forward --namespace amp svc/amp-sandbox-service 8080 &
    uv run --locked amp run coding-task --agent claude-code
    deploy/upstream.sh mock
@@ -54,7 +55,7 @@ You need the admin role in your Anthropic organization and a running platform (`
 
    The same scenario cost less than one cent in [CI](ci-evidence.md#what-the-first-real-runs-showed).
 
-`deploy/upstream.sh claude` changes nothing before it has checked the file, and names every ID that is missing. If Anthropic refuses the identity, gives no token within three minutes or does not accept the token for the API, the mock model stays or comes back, and the command says so. Anthropic answers a refusal without a reason; the [authentication history](https://platform.claude.com/keys/workload-identity?tab=history) names it.
+`deploy/upstream.sh claude` changes nothing before it has checked the file, and names every ID that is missing. If Anthropic refuses the IDs or the identity, gives no token within three minutes or does not accept the token for the API, the mock model stays or comes back, and the command says so. Anthropic answers a refusal without a reason; the [authentication history](https://platform.claude.com/keys/workload-identity?tab=history) names it.
 
 ## A new cluster
 
@@ -98,5 +99,5 @@ Whether the monthly API credits of a Max or Team plan cover federated tokens is 
 | The refresher exchanges the pod's identity token, never presents one twice, and logs no token | T1, `packages/amp-eval/tests/test_federation.py` |
 | The token's only place is the pod's memory; only the refresher holds the identity; switching back leaves nothing | T1 on the rendered chart, `packages/amp-charts/tests/test_key_proxy_federation.py` |
 | Missing setup, a new cluster, a refusal and a token the API does not accept each say what is wrong and leave the mock model | T1 with stand-ins, `packages/amp-cli/tests/test_upstream_script.py` |
-| In a real cluster Anthropic refuses made-up IDs and the mock model stays; the key proxy starts with what the refresher wrote; the leak check passes in both states; switching back removes the pod | T2, the mock path of the [CI evidence workflow](ci-evidence.md#the-mock-path) |
+| In a real cluster the refresher reaches Anthropic with the identity token, made-up IDs are refused (400, before the identity is judged) and the mock model stays; the key proxy starts with what the refresher wrote; the leak check passes in both states; switching back removes the pod | T2, the mock path of the [CI evidence workflow](ci-evidence.md#the-mock-path) |
 | Anthropic accepts a local cluster's identity, and the coding scenario runs with real Claude | **not yet**: needs the setup above |
