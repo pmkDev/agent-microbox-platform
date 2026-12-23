@@ -218,9 +218,11 @@ def test_a_pull_request_into_another_branch_than_main_needs_everything(
     assert _needs(repo, base=base) == {"platform": "true", "evidence": "true"}
 
 
-def test_a_link_named_like_text_is_not_text(repo: Path) -> None:
+@pytest.mark.parametrize("path", ["docs/link.md", "LICENSE", ".github/pull_request_template.md"])
+def test_a_link_named_like_text_is_not_text(repo: Path, path: str) -> None:
     _git(repo, "switch", "--quiet", "--create", "links")
-    (repo / "docs/link.md").symlink_to("../crates/key-proxy/src/main.rs")
+    (repo / path).parent.mkdir(parents=True, exist_ok=True)
+    (repo / path).symlink_to(repo / "crates/key-proxy/src/main.rs")
     _commit(repo, "a link")
     _git(repo, "switch", "--quiet", "main")
     _git(repo, "merge", "--quiet", "--no-ff", "--message", "merge", "links")
