@@ -818,7 +818,8 @@ def index_markdown() -> str:
         "| [`evidence`](../../.github/workflows/evidence.yml) | evals, the scenario recordings "
         "of blocks 6 and 9, the live demo's page (seeded); on every change to them |",
         "| [`t2-setup`](../../.github/workflows/t2-setup.yml) | the setup recording and the "
-        "monitoring, trace, PII and drift shots, against the platform it set up |",
+        "monitoring, trace, PII and drift shots, against the platform it set up; on main and on "
+        "pull requests that touch monitoring or evidence files other than text and images |",
         "| [`ci-evidence`](../../.github/workflows/ci-evidence.yml) | real Claude in full mode, "
         "weekly and on dispatch, once the maintainer approves the run |",
         "",

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The image scan (spec, Supply chain): every image ./setup built, scanned with Grype.
+# The image scan (spec, Supply chain) of the images workflow, with Grype.
 # Fails on a HIGH or CRITICAL vulnerability that has a fix available. Exceptions live in
 # .github/image-scan-ignore.json, Grype's ignore rules as JSON, and every entry must name
 # its vulnerability and say why in "reason"; the file is checked before the scan.

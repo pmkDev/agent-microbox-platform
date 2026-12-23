@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Runner preparation for the CI evidence jobs (.github/workflows/ci-evidence.yml), as in
-# t2-microvm-backend.yml.
+# Runner preparation for the CI evidence jobs (.github/workflows/ci-evidence.yml).
 #
 #   runner.sh kvm    /dev/kvm must be there (a KVM run fails, never skips); open it to
 #                    every user, as agent-microbox's l2.yml does, so the run pods' UID can.
-#   runner.sh disk   Remove toolchains the run does not use: k3s, the images and a box
-#                    need the space.
+#   runner.sh disk   Make room for k3s, the images and a box, when the runner lacks it.
+#
+# Run from the repository root.
 set -euo pipefail
 
 case "${1:-}" in
@@ -23,8 +23,7 @@ case "${1:-}" in
     ls -l /dev/kvm
     ;;
   disk)
-    sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
-    df -h /
+    .github/t2/free-disk-space.sh
     ;;
   *)
     echo "usage: runner.sh kvm|disk" >&2

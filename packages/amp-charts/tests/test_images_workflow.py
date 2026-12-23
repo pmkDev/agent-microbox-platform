@@ -2,8 +2,9 @@
 Supply chain, user story 83): that only a push to main of this repository publishes and
 signs, that a pull request, another branch or a fork builds and scans only, that only the
 publishing job can write packages or mint an OIDC token, that the Grype scan gates the
-push, that every image AMP builds is published under one name, and that the signatures
-are verified against exactly this workflow on main. The job and step conditions are
+push and, as the required check `images`, every merge, that no other workflow scans, that
+every image AMP builds is published under one name, and that the signatures are verified
+against exactly this workflow on main. The job and step conditions are
 evaluated, and the push and verify steps' scripts are run with stand-in tools, against the
 workflow file itself."""
 
@@ -107,7 +108,9 @@ def test_only_the_publishing_job_can_write_packages_or_mint_an_oidc_token() -> N
         "packages": "read",
         "attestations": "read",
     }
-    assert set(workflow["jobs"]) == {"build", "publish", "verify"}
+    # The required check only reads the builds' result.
+    assert workflow["jobs"]["images"]["permissions"] == {}
+    assert set(workflow["jobs"]) == {"build", "images", "publish", "verify"}
 
 
 def test_the_publishing_job_builds_nothing_and_runs_no_repository_code() -> None:
@@ -143,11 +146,42 @@ def test_the_image_scan_gates_the_push() -> None:
     assert jobs["publish"]["needs"] == "build"
     assert jobs["verify"]["needs"] == "publish"
     assert "continue-on-error" not in yaml.safe_dump(jobs)
-    # The same scanner as t2-setup.yml.
-    t2: dict[Any, Any] = yaml.safe_load((ROOT / ".github/workflows/t2-setup.yml").read_text())
-    t2_env = t2["jobs"]["setup-teardown"]["env"]
-    for pin in ("GRYPE_VERSION", "GRYPE_SHA256"):
-        assert _workflow()["env"][pin] == t2_env[pin]
+
+
+@pytest.mark.parametrize("result", ["success", "failure", "cancelled", "skipped"])
+def test_the_required_check_passes_only_when_every_image_was_built_and_scanned(
+    result: str,
+) -> None:
+    jobs = _jobs()
+    job = jobs["images"]
+    [step] = job["steps"]
+
+    # The ruleset of main requires the check by this name; a `name` would rename it.
+    assert "name" not in job
+    assert job["needs"] == "build"
+    # GitHub skips a job whose needs failed, and a skipped required check counts as passed.
+    assert job["if"] == "always()"
+    assert step["env"] == {"RESULT": "${{ needs.build.result }}"}
+    # The builds' result is the matrix's: every image in one job, none left out or excused.
+    assert "exclude" not in jobs["build"]["strategy"]["matrix"]
+    assert "if" not in jobs["build"]
+    run = subprocess.run(  # noqa: S603
+        ["/bin/bash", "-e", "-c", step["run"]],
+        env={"RESULT": result},
+        capture_output=True,
+        check=False,
+    )
+    assert (run.returncode == 0) is (result == "success")
+
+
+def test_images_are_scanned_in_this_workflow_only() -> None:
+    scanning = {
+        path.name
+        for path in WORKFLOW.parent.glob("*.y*ml")
+        if re.search(r"scan-images|grype", path.read_text(encoding="utf-8"), re.IGNORECASE)
+    }
+
+    assert scanning == {WORKFLOW.name}
 
 
 def _built() -> list[dict[str, str]]:

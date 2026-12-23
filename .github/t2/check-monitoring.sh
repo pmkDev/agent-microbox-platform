@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# T2: after one question to the RAG agent, Langfuse holds its trace, Prometheus scrapes
-# the three services with metrics and saw the model call, and Grafana serves the AMP
+# T2: after one question with invented personal data to the RAG agent, Langfuse holds its
+# trace with pseudonyms in place of that data (check-trace.py), Prometheus scrapes the
+# three services with metrics and saw the model call, and Grafana serves the AMP
 # dashboard. Every check runs; on a failure it prints what it saw and the components'
 # state, then exits 1. Needs KUBECONFIG and k3s; run from the repository root.
 set -uo pipefail
@@ -22,7 +23,9 @@ forward amp-monitoring amp-grafana 3001:80
 sleep 5
 trap 'kill $(jobs -p) 2>/dev/null' EXIT
 
-curl --fail --silent --show-error localhost:8081/ask -d '{"session": "t2-monitoring", "question": "Wie hoch ist das Gehalt für die Stelle Projektleiter:in Tiefbau (m/w/d) bei Kranichsand Logistik AG in Ostwaldenau?"}' ||
+# Not the evidence's question (docs/evidence/playwright/monitoring.cjs), so that its trace
+# is never taken for this one's.
+curl --fail --silent --show-error localhost:8081/ask -d "{\"session\": \"t2-monitoring\", \"question\": \"Ich bin Erika Mustermann (erika.mustermann@example.com). Wie hoch ist das Gehalt für die Stelle Data Scientist (w/m/d) Prognosemodelle bei Blauwalden Analytics GmbH in Altkiefern?\"}" ||
   fail "the RAG agent did not answer"
 echo
 
@@ -69,21 +72,27 @@ title=$(curl --silent --user "admin:$(secret amp-monitoring amp-grafana-admin ad
 echo "Grafana: ${title:-no dashboard}"
 [ "$title" = "AMP platform" ] || fail "Grafana does not serve the AMP platform dashboard"
 
-# Langfuse 4 (events only): the question's root observation, through the v2 API.
+# Langfuse 4 (events only): the question's root observation and its model call, through the
+# v2 API, with inputs, outputs and metadata.
 public=$(secret amp amp-langfuse-keys public-key)
 private=$(secret amp amp-langfuse-keys secret-key)
-found=0
+trace=3
 for _ in $(seq 40); do
   curl --silent --user "$public:$private" --output "$RUNNER_TEMP/langfuse.json" \
-    --write-out '%{http_code}' 'localhost:3000/api/public/v2/observations?name=rag-question&limit=5' \
+    --write-out '%{http_code}' 'localhost:3000/api/public/v2/observations?limit=100&fields=core,basic,io,metadata' \
     >"$RUNNER_TEMP/langfuse.status"
-  found=$(json 'len(d.get("data", []))' <"$RUNNER_TEMP/langfuse.json" || echo 0)
-  [ "${found:-0}" -gt 0 ] && break
+  trace=0
+  python3 .github/t2/check-trace.py "$RUNNER_TEMP/langfuse.json" Prognosemodelle Erika Mustermann || trace=$?
+  # 0: pseudonyms only. 4: clear text, which waiting does not mend. Else not there yet.
+  [ "$trace" = 0 ] || [ "$trace" = 4 ] && break
   sleep 5
 done
-echo "Langfuse: ${found:-0} observation(s) named rag-question"
-if [ "${found:-0}" -lt 1 ]; then
-  fail "Langfuse holds no trace of the question"
+if [ "$trace" = 0 ]; then
+  echo "Langfuse: the question's trace holds pseudonyms only"
+elif [ "$trace" = 4 ]; then
+  fail "Langfuse's trace holds personal data in clear text"
+else
+  fail "Langfuse holds no trace of the question with a pseudonym in it"
   echo "last answer: HTTP $(cat "$RUNNER_TEMP/langfuse.status") $(head -c 600 "$RUNNER_TEMP/langfuse.json")"
   curl --silent --user "$public:$private" 'localhost:3000/api/public/v2/observations?limit=5' | head -c 600
   echo
@@ -96,4 +105,4 @@ if [ "$failures" -gt 0 ]; then
   echo "FAILED: $failures monitoring check(s)" >&2
   exit 1
 fi
-echo "monitoring holds the RAG agent's trace and the services' metrics"
+echo "monitoring holds the RAG agent's trace, without personal data, and the services' metrics"

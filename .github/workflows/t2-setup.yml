@@ -1,20 +1,23 @@
 # T2: ./setup and ./teardown on a GitHub-hosted runner (spec, Test layers): install k3s,
 # build AMP's images and import them into k3s (no registry, nothing pushed), apply the
 # platform with monitoring, run the smoke test and the alert test, prove that an alert
-# reaches a webhook (a local stub in Slack's place), that a provoked behavioral drift
-# (a scenario that suddenly tries a new host) does too, that Langfuse gets the RAG agent's
+# reaches a webhook (a local stub in Slack's place), that a provoked behavioral drift (a
+# scenario that suddenly tries a new host) does too, that Langfuse gets the RAG agent's
 # traces and Prometheus the services' metrics, that a further ./setup changes nothing,
-# that the NetworkPolicies hold, that a lite sandbox's model call passes the PII service and
-# the key proxy, that amp kill halts the platform (lite sandboxes' model calls included) and
-# amp kill --release resumes it, that no real key is in the cluster, that the built images have no fixable
-# HIGH or CRITICAL vulnerability, and that ./teardown leaves nothing behind. No real
-# model: the key proxy holds the dummy credential and the upstream is the mock model. No
-# real Slack: no webhook URL is in the workflow. It also renders the platform's evidence
-# (docs/evidence/README.md): the setup recording and the monitoring, trace and drift shots.
+# that the NetworkPolicies hold, that a lite sandbox's model call passes the PII service
+# and the key proxy, that amp kill halts the platform (lite sandboxes' model calls
+# included) and amp kill --release resumes it, that no real key is in the cluster, and
+# that ./teardown leaves nothing behind. No real model: the key proxy holds the dummy
+# credential and the upstream is the mock model. No real Slack: no webhook URL is in the
+# workflow. On main, and on pull requests that touch monitoring or evidence files
+# (.github/t2/changes.py), it also renders the platform's evidence
+# (docs/evidence/README.md): the setup recording and the monitoring, trace and drift
+# shots. A pull request that changes only text and images skips all of it.
 name: t2-setup
 
 on:
   push:
+    branches: [main]
   pull_request:
   workflow_dispatch:
 
@@ -26,7 +29,30 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  setup-teardown:
+  # What this run needs (.github/t2/changes.py): a pull request that changes only text and
+  # images needs no platform, and one that touches no monitoring or evidence file renders
+  # no evidence. main always runs everything.
+  setup-changes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      platform: ${{ steps.changes.outputs.platform }}
+      evidence: ${{ steps.changes.outputs.evidence }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # The merge commit of a pull request and its base.
+          fetch-depth: 2
+
+      - name: What changed
+        id: changes
+        run: .github/t2/changes.py
+
+  # `!cancelled()`: when the look at the changes fails, this runs.
+  setup-teardown-run:
+    needs: setup-changes
+    if: "!cancelled() && needs.setup-changes.outputs.platform != 'false'"
     runs-on: ubuntu-24.04
     timeout-minutes: 75
     defaults:
@@ -36,22 +62,13 @@ jobs:
     env:
       # Setup's state (pinned tools, kubeconfig, markers) where the job can check for it.
       AMP_STATE_DIR: ${{ github.workspace }}/../amp-state
-      # The image scanner (.github/t2/scan-images.sh).
-      # renovate: datasource=github-releases depName=anchore/grype
-      GRYPE_VERSION: "v0.124.0"
-      # SHA-256 of grype_<version>_linux_amd64.tar.gz; a bump updates it by hand.
-      GRYPE_SHA256: "eac3d7bfde660dcf286c32da3e470e1dd957fe5fe31bf4b32967587b35fb28fe"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      # The PII service image alone is about 1.5 GB, and k3s keeps a second copy of every
-      # image. Preinstalled SDKs the job never uses make room.
       - name: Free disk space
-        run: |
-          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
-          df -h /
+        run: .github/t2/free-disk-space.sh
 
       # ./setup builds the key proxy and the forwarder in their Dockerfiles' Rust image,
       # which must be the toolchain rust-toolchain.toml pins.
@@ -69,6 +86,10 @@ jobs:
       # than AMP's proposed minimum, which this stack does not need yet.
       - name: ./setup
         run: ./setup --non-interactive --mode lite --allow-undersized 2>&1 | tee "$RUNNER_TEMP/setup-1.log"
+
+      - name: Disk space left
+        if: always()
+        run: df -h /
 
       - name: Smoke test and alert test evidence
         run: |
@@ -112,13 +133,16 @@ jobs:
       # Grafana's dashboard, one question with invented personal data to the RAG agent and
       # its trace in Langfuse (Playwright in its pinned image), and the recording of this
       # job's first ./setup (VHS in its pinned image). The logins are those ./setup
-      # generated on this runner; the job holds no credential.
+      # generated on this runner; the job holds no credential. Left out on a pull request
+      # that touches no monitoring or evidence file; only a plain `false` leaves it out.
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        if: needs.setup-changes.outputs.evidence != 'false'
         with:
           # renovate: datasource=pypi depName=uv
           version: "0.13.15"
 
       - name: "Evidence: the setup recording and the platform shots"
+        if: needs.setup-changes.outputs.evidence != 'false'
         run: |
           status=0
           KUBECONFIG="$AMP_STATE_DIR/kubeconfig" uv run --locked --package amp-cli \
@@ -185,7 +209,8 @@ jobs:
       - name: A lite sandbox's model call passes the PII service and the key proxy
         run: KUBECONFIG="$AMP_STATE_DIR/kubeconfig" .github/t2/check-lite-model-path.sh
 
-      # What Langfuse, Prometheus and Grafana hold after one question to the RAG agent.
+      # What Langfuse, Prometheus and Grafana hold after one question to the RAG agent, and
+      # that the trace holds pseudonyms in place of the question's personal data.
       - name: Monitoring receives traces and metrics
         run: KUBECONFIG="$AMP_STATE_DIR/kubeconfig" .github/t2/check-monitoring.sh
 
@@ -214,24 +239,6 @@ jobs:
           if deploy/check-no-real-key.sh; then echo "::error::a real-looking key passed"; exit 1; fi
           k3s kubectl delete secret amp-canary --namespace default
           deploy/check-no-real-key.sh
-
-      # Every image ./setup built (spec, Supply chain), while docker still has them: fails
-      # on a HIGH or CRITICAL vulnerability with a fix available, unless
-      # .github/image-scan-ignore.json ignores it with a reason. After the platform checks,
-      # so a finding does not hide their results. The pinned Grype release, checked
-      # against its SHA-256.
-      - name: Install Grype
-        run: |
-          archive="$RUNNER_TEMP/grype.tar.gz"
-          curl --fail --silent --show-error --location --output "$archive" \
-            "https://github.com/anchore/grype/releases/download/$GRYPE_VERSION/grype_${GRYPE_VERSION#v}_linux_amd64.tar.gz"
-          echo "$GRYPE_SHA256  $archive" | sha256sum --check --strict
-          mkdir -p "$RUNNER_TEMP/grype"
-          tar --extract --gzip --file "$archive" --directory "$RUNNER_TEMP/grype" grype
-          echo "$RUNNER_TEMP/grype" >> "$GITHUB_PATH"
-
-      - name: Image scan
-        run: .github/t2/scan-images.sh "$AMP_STATE_DIR/built-images"
 
       - name: ./teardown
         run: ./teardown --non-interactive
@@ -281,3 +288,22 @@ jobs:
           k3s kubectl logs --namespace amp-monitoring --all-containers --prefix --tail=50 \
             --selector 'app.kubernetes.io/name in (langfuse,clickhouse,alertmanager)' || true
           tail -n 100 "$AMP_STATE_DIR"/*.log || true
+
+  # The required check. It judges the run instead of being it, because GitHub counts a
+  # skipped required check as passed: it passes for a good run, and for a skipped one only
+  # when the pull request changes nothing but text and images.
+  setup-teardown:
+    needs: [setup-changes, setup-teardown-run]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: The platform run passed, or was not needed
+        env:
+          CHANGES: ${{ needs.setup-changes.result }}
+          PLATFORM: ${{ needs.setup-changes.outputs.platform }}
+          RUN: ${{ needs.setup-teardown-run.result }}
+        run: |
+          echo "changes: $CHANGES, platform needed: $PLATFORM, platform run: $RUN"
+          [ "$RUN" = success ] || [ "$CHANGES $PLATFORM $RUN" = "success false skipped" ]
