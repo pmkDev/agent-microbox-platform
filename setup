@@ -31,6 +31,8 @@ AMP_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 . "$AMP_ROOT/deploy/lite.sh"
 # shellcheck source=deploy/microvm.sh
 . "$AMP_ROOT/deploy/microvm.sh"
+# shellcheck source=deploy/images.sh
+. "$AMP_ROOT/deploy/images.sh"
 
 usage() {
   cat <<'EOF'
@@ -305,8 +307,13 @@ images=(
   "cli packages/amp-cli/Dockerfile"
 )
 # Full mode's run pods: the forwarder and the microVM runner (microbox, msb, cosign).
+# First, because they take longest to build.
 if [ "$mode" = full ]; then
-  images+=("forwarder crates/forwarder/Dockerfile" "microvm-runner packages/amp-sandbox/Dockerfile.microvm-runner")
+  images=(
+    "microvm-runner packages/amp-sandbox/Dockerfile.microvm-runner"
+    "forwarder crates/forwarder/Dockerfile"
+    "${images[@]}"
+  )
 fi
 source_digest() {
   local file
@@ -316,23 +323,19 @@ source_digest() {
   done | sha256sum | cut -c1-16
 }
 image_tag="src-$(source_digest)"
+to_build=()
 for entry in "${images[@]}"; do
   read -r name dockerfile <<<"$entry"
   ref="localhost/amp/$name:$image_tag"
   if [ -n "$(amp_sudo k3s ctr --namespace k8s.io images list --quiet "name==$ref")" ]; then
     amp_already "$ref in k3s"
-    continue
+  elif docker image inspect "$ref" >/dev/null 2>&1; then
+    amp_import_image "$ref" "docker had it"
+  else
+    to_build+=("$name $dockerfile $ref")
   fi
-  origin="docker had it"
-  if ! docker image inspect "$ref" >/dev/null 2>&1; then
-    amp_info "building $ref (the first build downloads base images, crates and wheels)"
-    docker build --provenance=false --sbom=false --file "$AMP_ROOT/$dockerfile" --tag "$ref" "$AMP_ROOT" >/dev/null
-    grep -qxF "$ref" "$AMP_BUILT_IMAGES" 2>/dev/null || printf '%s\n' "$ref" >>"$AMP_BUILT_IMAGES"
-    origin="built"
-  fi
-  docker save "$ref" | amp_sudo k3s ctr --namespace k8s.io images import - >/dev/null
-  amp_did "$ref imported into k3s ($origin)"
 done
+amp_build_images "$AMP_PARALLEL_BUILDS" "${to_build[@]}"
 amp_look "sudo k3s ctr --namespace k8s.io images list --quiet | grep localhost/amp/"
 
 # --- 8. Namespaces ----------------------------------------------------------------------

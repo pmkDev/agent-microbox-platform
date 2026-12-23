@@ -15,7 +15,7 @@
 #   the only job that can mint an OIDC token. Without the federation variables the weekly
 #   run fails, so a misconfigured schedule is never green; a dispatch says so and calls
 #   no model.
-# - evidence-mock: every other run (a push or pull request that touches the pipeline, a
+# - evidence-mock: every other run (a push to main or a pull request that touches the pipeline, a
 #   dispatch with upstream: mock or on another ref): the scripted agent on the mock model,
 #   through the same pipeline, with no credential and no model call; it also proves that
 #   the key proxy reaches Anthropic (a 401 to the dummy credential) and that a rotated
@@ -39,6 +39,7 @@ on:
         options: [claude, mock]
         default: claude
   push:
+    branches: [main]
     paths:
       - ".github/workflows/ci-evidence.yml"
       - ".github/ci-evidence/**"

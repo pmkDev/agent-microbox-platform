@@ -13,7 +13,8 @@ AMP_TOOLS_DIR="$AMP_STATE_DIR/tools"
 AMP_KUBECONFIG="$AMP_STATE_DIR/kubeconfig"
 # Marker: this setup installed k3s, so teardown uninstalls it.
 AMP_K3S_MARKER="$AMP_STATE_DIR/k3s-installed-by-setup"
-# The images setup built with docker, one reference per line, for teardown.
+# The images setup built or began to build with docker, one reference per line, for
+# teardown.
 AMP_BUILT_IMAGES="$AMP_STATE_DIR/built-images"
 # Where k3s writes its kubeconfig (root-only). Overridable for a k3s started by hand.
 AMP_K3S_KUBECONFIG="${AMP_K3S_KUBECONFIG:-/etc/rancher/k3s/k3s.yaml}"
@@ -76,6 +77,11 @@ amp_sudo() {
   else
     sudo "$@"
   fi
+}
+
+# amp_record_image <ref>: teardown removes this image from docker.
+amp_record_image() {
+  grep -qxF "$1" "$AMP_BUILT_IMAGES" 2>/dev/null || printf '%s\n' "$1" >>"$AMP_BUILT_IMAGES"
 }
 
 # --- The cluster ------------------------------------------------------------------------
