@@ -381,8 +381,16 @@ def pii_round_trip(tmp_path: Path, sandbox_url: str, pii_url: str) -> str:
     token.write_text("dummy-forwarder-token-0000")
     err = io.StringIO()
     main(
-        ["--url", sandbox_url, "run", "pii-round-trip"]
-        + ["--pii-url", pii_url, "--token-file", str(token)],
+        [
+            "--url",
+            sandbox_url,
+            "run",
+            "pii-round-trip",
+            "--pii-url",
+            pii_url,
+            "--token-file",
+            str(token),
+        ],
         out=io.StringIO(),
         err=err,
     )
