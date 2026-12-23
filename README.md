@@ -177,6 +177,8 @@ AMP is a personal project, designed and decided by its maintainer and implemente
 2. **Implementation:** one agent per ticket, test-first, under the rules in [AGENTS.md](AGENTS.md); every ticket went through CI and a review before it joined the integration branch, and the whole branch through a final review against the coding standards and the spec ([PR #25](https://github.com/pmkDev/agent-microbox-platform/pull/25)).
 3. **Decisions:** whatever the spec left open went back to the maintainer, and each answer is an [ADR](docs/adr/). Cloud accounts, credentials and every merge to `main` stay with the maintainer; commits made by the agent say so in a `Co-Authored-By` trailer.
 
+**Why one pull request is so large:** the first version reached `main` in one step, through PR #25, with about 65,000 added lines. Its path is still there: the tickets it closes, and its commits, where most tickets were merged into the integration branch one by one. New features no longer work that way: each ticket gets its own pull request against `main` ([rules](AGENTS.md#work-packages)).
+
 ## Documentation
 
 [Spec](docs/spec/) · [Setup](docs/setup.md) · [Limits](docs/limits.md) · [Evidence](docs/evidence/README.md) · [Evals](docs/evals.md) · [microVM backend](docs/microvm-backend.md) · [Container backend](docs/container-backend.md) · [Sandbox service](docs/sandbox-service.md) · [Live demo](docs/live-demo.md) · [CI evidence](docs/ci-evidence.md) · [Decisions](docs/adr/) · [Security](SECURITY.md)

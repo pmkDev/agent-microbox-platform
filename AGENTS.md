@@ -21,6 +21,17 @@ AMP (Agent Microbox Platform) is a self-hosted AI platform on k3s. It runs a RAG
 - Update the affected doc in the same PR as the behaviour change.
 - Do not modify `.github/workflows/` unless the ticket explicitly asks for it.
 
+## Work packages
+
+Anyone reading the repository later must be able to follow how a feature came about: from the spec to its tickets, and from each ticket to its pull request.
+
+- One ticket, one PR, directly against `main`. No integration branch and no collective PR that brings in several tickets at once.
+- A feature starts as a spec, split into sub-issues. Cut each ticket by what it delivers, not by a number of lines: it is one piece of behaviour that can be reviewed and reverted on its own.
+- The PR description names its ticket (`Closes #<n>`), and the ticket links to its spec.
+- Fix findings that come up along the way in the same PR when they belong to the change, and list them in the description. A finding that is a topic of its own gets its own issue.
+- A bug fix has two commits: first the regression test, which fails, then the fix. `main` gets one squashed commit per PR, so this proof stays readable in the PR.
+- Do not stack PRs. When a ticket builds on another one, wait until that one is merged.
+
 ## Commands
 
 Python is a uv workspace: shared libraries and services are members under `packages/` (`packages/amp-common` holds shared helpers). Rust is a Cargo workspace under `crates/` (`crates/amp-secret` holds the secret type for the credential path, `crates/amp-hop` what the key proxy and the forwarder share). Each service has a `Dockerfile` next to it; `deploy/` holds the Helm charts, `deploy/helmfile.yaml` and what `./setup` and `./teardown` share ([docs/setup.md](docs/setup.md)).
