@@ -1,5 +1,6 @@
 # MinIO for Langfuse's event and media uploads (cloudpirates/minio, its hardened image).
-# One bucket, created by the chart's bucket-init Job; no persistence; no console. The root
+# One bucket, created by the chart's bucket-init Job; its objects on a volume, deleted by
+# age (./setup, deploy/monitoring.sh); no console. The root
 # login comes from the Secret amp-langfuse and is Langfuse's S3 key; the only way in is
 # the NetworkPolicy in amp-monitoring-base, which admits Langfuse alone.
 image:
@@ -13,7 +14,8 @@ config:
   region: us-east-1
 defaultBuckets: langfuse
 persistence:
-  enabled: false
+  enabled: true
+  size: 5Gi
 containerSecurityContext:
   allowPrivilegeEscalation: false
   runAsNonRoot: true

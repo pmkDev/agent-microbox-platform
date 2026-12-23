@@ -77,9 +77,17 @@ prometheus:
     scrapeConfigSelectorNilUsesHelmValues: false
     scrapeInterval: 30s
     evaluationInterval: 30s
-    # No persistence: metrics live as long as the pod (docs/limits.md).
+    # On a volume, so metrics outlive a restart of the pod or the machine. Both limits
+    # bound it: k3s's local-path storage does not enforce the volume's size.
     retention: 7d
     retentionSize: 1GB
+    storageSpec:
+      volumeClaimTemplate:
+        spec:
+          accessModes: [ReadWriteOnce]
+          resources:
+            requests:
+              storage: 2Gi
     resources:
       requests: {cpu: 100m, memory: 256Mi}
       limits: {memory: 1Gi}
@@ -150,6 +158,16 @@ grafana:
   defaultDashboardsEnabled: false
   serviceMonitor: {enabled: false}
   testFramework: {enabled: false}
+  # Grafana's database (users, sessions, annotations) on a volume. It is SQLite: the old
+  # pod lets go of it before the new one starts. No init container to fix the volume's
+  # ownership: it runs as root, which the namespace refuses, and local-path's directories
+  # are writable by every user.
+  persistence:
+    enabled: true
+    size: 1Gi
+  deploymentStrategy:
+    type: Recreate
+  initChownData: {enabled: false}
   rbac:
     create: false
   serviceAccount:

@@ -375,6 +375,7 @@ amp_info "The key proxy is the only pod that mounts the model credential. Locall
 if [ "$monitoring" = on ]; then
   amp_step "Monitoring secrets (generated here, kept in the cluster only)"
   amp_monitoring_secrets
+  amp_monitoring_replace_ephemeral
 fi
 
 # --- 9b. The RAG agent's corpus --------------------------------------------------------
@@ -451,6 +452,10 @@ else
   amp_die "helmfile diff failed" "Look: $AMP_STATE_DIR/helmfile-diff.log"
 fi
 amp_corpus_cleanup "$corpus"
+if [ "$monitoring" = on ]; then
+  amp_step "Retention: the disk use of monitoring's data is bounded"
+  amp_monitoring_retention
+fi
 
 # --- 10b. Lite mode: the Worker under wrangler dev ----------------------------------------
 if [ "$mode" = lite ]; then

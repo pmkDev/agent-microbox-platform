@@ -63,7 +63,8 @@ spec:
           configMap:
             name: {{ .Release.Name }}
         - name: data
-          emptyDir: {sizeLimit: {{ .Values.dataSizeLimit }}}
+          persistentVolumeClaim:
+            claimName: {{ .Release.Name }}
         - name: logs
           emptyDir: {sizeLimit: 64Mi}
         - name: tmp

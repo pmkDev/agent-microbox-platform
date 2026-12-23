@@ -19,7 +19,7 @@ langfuse:
     telemetryEnabled: false
     signUpDisabled: true
   # Headless initialization: the organization, the project with the RAG agent's keys and
-  # the admin login exist from the first start (Postgres has no persistence).
+  # the admin login exist from the first start; a later start finds them in Postgres.
   additionalEnv:
     - {name: LANGFUSE_INIT_ORG_ID, value: amp}
     - {name: LANGFUSE_INIT_ORG_NAME, value: AMP}
