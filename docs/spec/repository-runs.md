@@ -13,7 +13,7 @@ AMP runs coding agents safely, but only on its own small scenario workspace. I c
 - The agent images hold no language toolchain besides Node, so an agent cannot build or test a Rust or Python repository. Many repositories, AMP's included, need several toolchains at once.
 - Real Claude is available only in CI and in the live demo. On my own machine I have the mock model or Ollama.
 - A run returns a patch, and nothing checks whether the patch works.
-- I cannot see which tools an agent called, neither during the run nor afterwards.
+- I cannot see which tools an agent called or which commands ran because of it, neither during the run nor afterwards.
 - Every run downloads its images again, nothing deletes old runs, and I can only stop all runs, not one.
 - Two runs cannot be compared later, because nothing records which image, model and configuration a run used.
 
@@ -79,36 +79,40 @@ Everything goes through one versioned run interface. The later factory (`agent-m
 32. As a developer, I want to follow a run live, with every tool call the agent makes, so that I see what it does.
 33. As a developer, I want to join a run late and still get its events from the start, so that I miss nothing.
 34. As a security reviewer, I want the platform to write the run log from the model traffic, so that an agent cannot leave out or invent an entry about its conversation with the model.
-35. As a developer, I want to stop a single run, so that one bad run does not cost me the others.
-36. As a developer, I want a stopped run to keep its log, so that I can see why I stopped it.
+35. As a developer, I want to see every command that a script or tool started on its own, not only the agent's own tool calls, so that nothing that ran in the box is hidden from me.
+36. As a developer, I want these commands shown as a tree below the tool call that caused them, so that I can tell what `npm test` really did.
+37. As a security reviewer, I want the agent to be unable to switch off, change or invent process records, so that I can rely on them when a run looks suspicious.
+38. As a developer, I want a run to say so when process records are missing or were dropped, so that I never mistake a gap for silence.
+39. As a developer, I want to stop a single run, so that one bad run does not cost me the others.
+40. As a developer, I want a stopped run to keep its log, so that I can see why I stopped it.
 
 ### Results
 
-37. As a developer, I want every run to leave its patch, check results, check output and run log together in one place, so that I find everything about it.
-38. As a developer, I want results to survive a restart of the cluster and of my machine, so that a reboot does not cost me my evidence.
-39. As a developer, I want the full run log to stay on my machine, so that source code and command output are not spread further.
-40. As a privacy reviewer, I want Langfuse to receive only the pseudonymized form, so that the existing privacy rule keeps holding.
-41. As a developer, I want a command that puts a run's patch on a new local branch, so that I can review it and open the pull request myself.
-42. As a developer, I want that command to leave my current branch and my uncommitted work untouched, so that trying a patch is safe.
-43. As the factory's author, I want every run to record its factory state, so that runs can be compared and repeated later.
-44. As an operator, I want the small facts of a run to be kept forever, so that comparisons over time stay possible.
-45. As an operator, I want large logs to be deleted after 90 days, adjustable, so that the disk does not fill up.
+41. As a developer, I want every run to leave its patch, check results, check output and run log together in one place, so that I find everything about it.
+42. As a developer, I want results to survive a restart of the cluster and of my machine, so that a reboot does not cost me my evidence.
+43. As a developer, I want the full run log to stay on my machine, so that source code and command output are not spread further.
+44. As a privacy reviewer, I want Langfuse to receive only the pseudonymized form, so that the existing privacy rule keeps holding.
+45. As a developer, I want a command that puts a run's patch on a new local branch, so that I can review it and open the pull request myself.
+46. As a developer, I want that command to leave my current branch and my uncommitted work untouched, so that trying a patch is safe.
+47. As the factory's author, I want every run to record its factory state, so that runs can be compared and repeated later.
+48. As an operator, I want the small facts of a run to be kept forever, so that comparisons over time stay possible.
+49. As an operator, I want large logs to be deleted after 90 days, adjustable, so that the disk does not fill up.
 
 ### Real Claude on the local machine
 
-46. As a newcomer, I want everything to run with the mock model and no account, so that I can try AMP at no cost.
-47. As a newcomer, I want to switch on real Claude with one command and my own API key, so that I can see a real agent quickly.
-48. As the maintainer, I want real Claude without a stored key, through short-lived tokens my cluster obtains with its own identity, so that no long-lived credential is on my machine.
-49. As the maintainer, I want that access bound to its own workspace at Anthropic with a monthly limit of $20 to start with, so that a mistake stays cheap.
-50. As a security reviewer, I want the credential to exist only on the key proxy's side in both cases, so that no other component and no box ever sees it.
-51. As an operator, I want to see which upstream is active and to switch back to the mock model with one command, which removes the credential, so that I am never unsure whether a run costs money.
+50. As a newcomer, I want everything to run with the mock model and no account, so that I can try AMP at no cost.
+51. As a newcomer, I want to switch on real Claude with one command and my own API key, so that I can see a real agent quickly.
+52. As the maintainer, I want real Claude without a stored key, through short-lived tokens my cluster obtains with its own identity, so that no long-lived credential is on my machine.
+53. As the maintainer, I want that access bound to its own workspace at Anthropic with a monthly limit of $20 to start with, so that a mistake stays cheap.
+54. As a security reviewer, I want the credential to exist only on the key proxy's side in both cases, so that no other component and no box ever sees it.
+55. As an operator, I want to see which upstream is active and to switch back to the mock model with one command, which removes the credential, so that I am never unsure whether a run costs money.
 
 ### Working on AMP itself, lite mode and the factory
 
-52. As the maintainer, I want AMP to solve a small real ticket of its own repository, so that the claim "it can work on itself" is proven.
-53. As a developer without KVM, I want repository runs in lite mode too, so that I can use them with Docker.
-54. As a security reviewer, I want lite mode to keep saying that containers isolate less than microVMs, so that nobody mistakes one for the other.
-55. As the factory's author, I want to start, follow and stop runs and fetch their results through one versioned interface, so that the factory needs no knowledge of AMP's insides.
+56. As the maintainer, I want AMP to solve a small real ticket of its own repository, so that the claim "it can work on itself" is proven.
+57. As a developer without KVM, I want repository runs in lite mode too, so that I can use them with Docker.
+58. As a security reviewer, I want lite mode to keep saying that containers isolate less than microVMs, so that nobody mistakes one for the other.
+59. As the factory's author, I want to start, follow and stop runs and fetch their results through one versioned interface, so that the factory needs no knowledge of AMP's insides.
 
 ## Implementation Decisions
 
@@ -120,7 +124,9 @@ Everything goes through one versioned run interface. The later factory (`agent-m
 - **Toolchain bundle:** one signed, versioned package holding one language's tools, copied into a box.
 - **Package fetch:** the step that downloads locked packages without executing their code.
 - **Check:** a named command the platform runs on the patch, with its result.
-- **Run log:** the ordered record of a run's model messages and tool calls, written by the platform.
+- **Run log:** the ordered record of a run's model messages, tool calls and process starts, written by the platform.
+- **Process start:** one program started in the agent's box, with its command line, parent process, time and exit code.
+- **Process recorder:** the part of the agent image that reports process starts. It runs as root, outside the agent's reach.
 - **Factory state:** the versions that determine a run's behaviour.
 
 ### Two layers and one interface
@@ -169,11 +175,22 @@ Everything goes through one versioned run interface. The later factory (`agent-m
 
 ### Run log
 
-- The platform builds the run log from the Messages API traffic on the model path: every model message, tool call and tool result passes there. Nothing the agent prints is needed or trusted, so agent-microbox needs no change and INV-31 holds.
-- The full log goes into the run's outputs. Langfuse receives the pseudonymized form.
+The run log has two sources, both outside the agent's control, joined into one record:
+
+- **Model traffic.** Every model message, tool call and tool result passes the model path, where the platform records it. Nothing the agent prints is needed or trusted.
+- **Process starts.** The process recorder reports every program started in the agent's box, also those a script or a tool starts on its own.
+  - It uses the Linux audit subsystem of the box's kernel. eBPF tracing is not available there: the runtime's kernel is built without the tracing hooks it needs.
+  - It is part of the signed agent image and starts as root before the entrypoint drops to the agent user. The agent has no capabilities and cannot gain any, so it cannot stop or change the recorder or its rules.
+  - It sends its records out as they happen, through the host service the box already has for the model path. INV-10 and INV-31 stay as they are: no new opening, and no second artefact read out of the box.
+  - Before the agent starts, the recorder registers once with the forwarder and gets a key for this run that only root can read. The forwarder accepts process records only with that key, so the agent cannot invent any.
+  - If the recorder cannot register, the run does not start. If records are lost or the recorder ends early, the run log says so.
+- The view is a tree: a tool call, below it the processes it started. The assignment to a tool call goes by process ancestry and time; where it is not certain, the entry is shown under the run and marked.
+- The full log goes into the run's outputs. Langfuse receives the pseudonymized model traffic; command lines of process starts stay on the machine.
 - Entries are written while the run goes on and are also sent as events.
-- What the model path cannot show is documented: commands an agent's script runs by itself, and a last tool call whose result was never sent back to the model.
+- Repeated starts of the same program, such as a compiler's, are kept in full in the log and grouped in the view.
 - The agent is started so that it prints continuously. The box discards that output, but it counts as activity for the idle limit.
+- What the log cannot show is documented: work a program does inside itself without starting another program, a last tool call whose result was never sent back to the model, and anything after a full takeover of the box's kernel. The box's boundary does not depend on the log.
+- The check box has no model path and no process recorder; its output is stored as described under [Checks](#checks).
 
 ### Outputs, factory state and retention
 
@@ -200,7 +217,7 @@ Everything goes through one versioned run interface. The later factory (`agent-m
 
 ### ADRs
 
-New: the run interface as the boundary to the factory; the repository config; package fetch without executing code; the run log from the model path. Amended: ADR-0006 (local Claude) and ADR-0012 (cache). In agent-microbox: toolchain bundles as signed copy-in.
+New: the run interface as the boundary to the factory; the repository config; package fetch without executing code; the run log from model traffic and process starts. Amended: ADR-0006 (local Claude) and ADR-0012 (cache). In agent-microbox: toolchain bundles as signed copy-in; the process recorder.
 
 ## Testing Decisions
 
@@ -213,7 +230,7 @@ No new seam. The existing ones are extended:
 1. **Runs through the run interface** (AMP seam 3, the highest). A small fixture repository per toolchain, and one that needs several, go in; the outcome is checked: patch, checks, log, factory state. With the scripted agent and the mock model this needs no real Claude. Most stories are proven here.
 2. **`SandboxBackend`** (AMP seam 2). The contract suite gains: a large workspace, toolchains and packages present, a check box without model access, stopping one run. It runs against the fake, microVM and container backends.
 3. **The Messages API hop** (AMP seam 1). The run log is compared with a known scripted conversation, streamed and not streamed; the pseudonymized form holds no planted personal data; the credential of either Claude mode never appears in a log, an event or a response.
-4. **agent-microbox's own `run()` seam** for toolchain bundles: a wrong signature or digest is refused before a box starts, the box shows no new mount, and the agent cannot change a toolchain.
+4. **agent-microbox's own `run()` seam.** For toolchain bundles: a wrong signature or digest is refused before a box starts, the box shows no new mount, and the agent cannot change a toolchain. For the process recorder: a script that starts nested commands yields exactly those starts with the right parents.
 
 ### Security properties that need a test
 
@@ -222,6 +239,8 @@ No new seam. The existing ones are extended:
 - A package whose hash does not match the lockfile ends the run.
 - A manipulated cache entry is refused.
 - An agent that prints false tool calls does not change the run log.
+- An agent that tries to kill the process recorder, change its rules or read its key fails, and the attempt itself is recorded.
+- A process record sent by the agent itself is refused.
 
 ### Layers and prior art
 
@@ -229,7 +248,7 @@ T1 with the fake backend and the mock model on every pull request; T2 on a KVM r
 
 ### Acceptance
 
-With real Claude in a microVM, AMP solves a small, real ticket of its own repository. The result is a patch whose checks passed, its full run log and its factory state, kept as evidence.
+With real Claude in a microVM, AMP solves a small, real ticket of its own repository. The result is a patch whose checks passed, its full run log with process starts, and its factory state, kept as evidence.
 
 ## Out of Scope
 
@@ -249,7 +268,7 @@ With real Claude in a microVM, AMP solves a small, real ticket of its own reposi
 2. The versioned run interface and the workspace hand-over.
 3. Toolchain bundles in agent-microbox, then their use in AMP, and the cache.
 4. Package fetch and checks.
-5. Run log, live events, stopping one run, factory state and retention.
+5. The process recorder in agent-microbox; then run log, live events, stopping one run, factory state and retention.
 6. Applying a patch to a local branch.
 7. The proof on AMP's own repository.
 8. Lite mode, last.
@@ -260,6 +279,7 @@ Agent-microbox tickets live in agent-microbox and block the AMP tickets that nee
 
 - Whether Anthropic accepts the local cluster's identity with an uploaded key set, and what a newly created cluster needs.
 - How long copying a Rust toolchain into a box takes. If one combination is used all the time, a ready-made image for it can be added later.
+- Whether the audit subsystem works in the pinned runtime's kernel as its published configuration says, and how much it slows down a large build with many process starts.
 - Whether a box's default CPU, memory and disk are enough to build AMP's own Rust workspace.
 - AMP's PII tests need spaCy models, which no lockfile names. The ticket for the proof must avoid them or the models must be handled first.
 
