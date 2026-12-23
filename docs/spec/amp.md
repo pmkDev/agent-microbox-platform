@@ -28,7 +28,7 @@ Every model call, from the RAG agent or from a coding agent in a box, takes the 
 
 1. A boxed agent first reaches the **forwarder** next to it in its pod on loopback. The forwarder attaches the run identity.
 2. The **PII service** pseudonymizes personal data, giving stable pseudonyms per session, and re-identifies the response, also while it streams.
-3. The **key proxy** is the only component that ever holds a real credential, and it reaches only the model upstream.
+3. The **key proxy** is the only component on this path that holds a real credential, and it reaches only the model upstream.
 
 The upstream is a deterministic mock model (the default), an open-weights model under Ollama on a local GPU (optional), or Claude. Claude is used only where a short-lived federated credential or a Cloudflare secret exists: in CI and in the live demo, and since 2026-12-23 on the local cluster when the maintainer switches it on ([ADR-0006, amendment of 2026-12-23](../adr/0006-no-real-credential-on-developer-machine.md#amendment-2026-12-23-real-claude-on-the-local-cluster-without-a-stored-key)).
 
@@ -63,7 +63,7 @@ Every building block ships its evidence as code: VHS tapes, Playwright shots, ev
 ### Model path, credentials and identity
 
 13. As a security reviewer, I want every model call to pass through the PII service and the key proxy, so that there is no second path to the model.
-14. As a security reviewer, I want the key proxy to be the only component that ever holds a real model credential, so that one locked-down container is all I have to trust with it.
+14. As a security reviewer, I want the key proxy to be the only component that ever holds a real model credential, so that one locked-down container is all I have to trust with it. (Since 2026-12-23, with real Claude on a local cluster, its pod: the token refresher beside it fetches the token, [ADR-0006](../adr/0006-no-real-credential-on-developer-machine.md#amendment-2026-12-23-real-claude-on-the-local-cluster-without-a-stored-key).)
 15. As a security reviewer, I want the key proxy to drop every incoming authentication header and inject only its own credential, so that a caller can never choose which credential is used.
 16. As a security reviewer, I want the key proxy to accept only the Messages API paths it needs and refuse everything else, so that it cannot be used as a general proxy.
 17. As a security reviewer, I want the key proxy to reach only its configured upstream and be reachable only from the PII service, enforced by NetworkPolicies, so that a compromised neighbour cannot use it.

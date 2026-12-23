@@ -1,6 +1,6 @@
 [package]
 name = "key-proxy"
-description = "AMP's key proxy: the only holder of the model credential. Accepts the Messages API, injects the credential, streams the upstream's answer back unchanged."
+description = "AMP's key proxy: the only component that uses the model credential. Accepts the Messages API, injects the credential, streams the upstream's answer back unchanged."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

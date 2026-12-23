@@ -1,13 +1,12 @@
 //! The loop that keeps the credential file holding a current token.
 
 use std::path::PathBuf;
-use std::time::{Instant, SystemTime};
 
 use amp_hop::log;
 use amp_secret::Secret;
 
 use crate::config::Config;
-use crate::due::{Due, TICK};
+use crate::due::{self, Due, TICK};
 use crate::exchange::{Exchange, Failure};
 use crate::files;
 
@@ -49,9 +48,7 @@ impl Refresher {
             match self.refresh().await {
                 Ok(due) => {
                     reported = None;
-                    while let Some(wait) = due.wait(SystemTime::now(), Instant::now()) {
-                        tokio::time::sleep(wait).await;
-                    }
+                    due.passed().await;
                 }
                 Err(problem) => {
                     // Said once, not at every try.
@@ -76,7 +73,7 @@ impl Refresher {
             return Err(Problem::Spent);
         }
         // The lifetime counts from the request, not from the answer.
-        let (wall, monotonic) = (SystemTime::now(), Instant::now());
+        let (wall, monotonic) = due::clocks();
         let answer = self.exchange.token(&identity).await;
         if answer.as_ref().err().is_none_or(Failure::is_verdict) {
             self.spent = Some(identity);

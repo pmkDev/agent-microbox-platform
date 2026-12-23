@@ -319,10 +319,11 @@ def test_amp_run_shows_the_active_upstream_before_the_run_starts(
 ) -> None:
     agents, upstream = tmp_path / "agents.toml", tmp_path / "upstream"
     agents.write_text(AGENTS_TOML)
+    upstream.mkdir()
     if name is not None:
-        upstream.write_text(name)
+        (upstream / "name").write_text(name)
     app = create_app(
-        agents_file=agents, backend=backend, store=InMemoryObjectStore(), upstream_file=upstream
+        agents_file=agents, backend=backend, store=InMemoryObjectStore(), upstream_dir=upstream
     )
     order: list[str] = []
 

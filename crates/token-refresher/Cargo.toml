@@ -20,7 +20,7 @@ zeroize.workspace = true
 [dev-dependencies]
 hyper = { version = "1.9.0", features = ["server"] }
 hyper-util = { version = "0.1.21", default-features = false, features = ["tokio"] }
-tokio = { version = "1.54.1", features = ["rt-multi-thread"] }
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "test-util"] }
 
 [lints]
 workspace = true

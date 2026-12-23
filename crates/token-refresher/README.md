@@ -13,7 +13,7 @@ token-refresher --config /etc/token-refresher/config.toml --check   # exits 0 wh
 
 - Sends the identity token to `POST <url>/v1/oauth/token` (the RFC 7523 grant, as [Anthropic documents it](https://platform.claude.com/docs/en/manage-claude/wif-providers/kubernetes)) and nowhere else: it follows no redirect.
 - Writes the token into a new file with mode 0600 and renames it over the old one, so the key proxy never reads half a token.
-- Exchanges again 120 seconds before the token expires, or at half its lifetime when that is shorter. It compares the wall clock at least every five seconds, because a sleeping machine stops the clock that waits are measured with: after waking it exchanges at once.
+- Exchanges again 120 seconds before the token expires, or at half its lifetime when that is shorter. It compares the wall clock at least every five seconds, because a sleeping machine stops the clock that waits are measured with. After waking it notices within seconds and exchanges as soon as the kubelet has replaced the used identity token, usually a minute or two. That needs a wall clock that is right after waking; on WSL2 Windows has to correct it.
 - Never presents an identity token again that Anthropic has judged, because Anthropic accepts each one once: it waits until the kubelet has replaced it. After no answer, 429 or 5xx it presents the same one again.
 - Never exits because an exchange failed, not even the first: started again, it would present the same identity token. The key proxy goes on with the token it has.
 - Holds both tokens in `amp_secret::Secret` and reads and writes them through pre-sized buffers that are wiped. hyper's and rustls's own buffers are not ([limits](../../docs/limits.md#secret-limits)).

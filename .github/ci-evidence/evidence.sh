@@ -127,6 +127,17 @@ prove_anthropic_is_reachable() {
   amp_kubectl rollout status --namespace amp deploy/amp-key-proxy --timeout 120s >/dev/null
 }
 
+# shown_until <JSON>: waits until the sandbox service shows this upstream (amp run asks it).
+shown_until() {
+  local shown=""
+  for _ in $(seq 60); do
+    shown=$(curl --silent --max-time 5 "http://127.0.0.1:$SANDBOX_PORT/upstream" || true)
+    [ "$shown" = "$1" ] && { say "the sandbox service shows $shown"; return 0; }
+    sleep 3
+  done
+  fail "the sandbox service shows ${shown:-nothing}, not $1"
+}
+
 # 2: the local switch to real Claude (deploy/upstream.sh, docs/real-claude.md) in a real
 # cluster, as far as it goes without an account. First the switch itself, with made-up
 # IDs: the refresher sends this cluster's identity token to Anthropic, which refuses the
@@ -155,6 +166,9 @@ prove_the_local_switch() {
   amp_kubectl wait --namespace amp --for=jsonpath='{.status.phase}'=Running \
     pod/amp-token-endpoint-stub --timeout=120s >/dev/null
   stub="http://$(amp_kubectl get pod --namespace amp amp-token-endpoint-stub --output jsonpath='{.status.podIP}'):8080"
+  # As in a switch back that hangs: marked before the release names the mock model.
+  amp_kubectl patch configmap --namespace amp amp-key-proxy-upstream --type merge \
+    --patch '{"data":{"leaving":"anthropic"}}' >/dev/null
   helm upgrade amp-key-proxy "$AMP_ROOT/deploy/charts/amp-key-proxy" --namespace amp \
     --reset-then-reuse-values --values "$AMP_ROOT/deploy/values/key-proxy-mock.yaml" \
     --set-string "upstream.url=$stub" --set-string credential.header=authorization \
@@ -172,11 +186,14 @@ prove_the_local_switch() {
   # The release says mock, a pod still holds a token: the status must not promise "no cost".
   grep -q "still holds a real token" <<<"$("$AMP_ROOT/deploy/upstream.sh" status 2>&1)" ||
     fail "deploy/upstream.sh status does not see the pod that holds a token"
+  # What amp run shows, from the sandbox service: the mark outlives the upgrade.
+  shown_until '{"name":"mock","leaving":"anthropic"}'
   KUBECTL="k3s kubectl" "$AMP_ROOT/deploy/check-no-real-key.sh" ||
     fail "the leak check does not pass while the exchanged token is in use"
   "$AMP_ROOT/deploy/upstream.sh" mock
   [ -z "$(amp_kubectl get pods --namespace amp --selector "$federated" --output name)" ] ||
     fail "a pod with the exchanged token is left after switching back"
+  shown_until '{"name":"mock","leaving":null}'
   amp_kubectl delete pod --namespace amp amp-token-endpoint-stub >/dev/null
   probe_until 200 "the mock model through the key proxy, after switching back" 60
   KUBECTL="k3s kubectl" "$AMP_ROOT/deploy/check-no-real-key.sh" || fail "the leak check fails after switching back"

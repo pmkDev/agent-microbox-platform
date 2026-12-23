@@ -39,7 +39,7 @@ spec:
             - --wall-clock-limit={{ .Values.wallClockLimitSeconds }}
             - --agents=/etc/amp-sandbox/agents.toml
             - --store-dir=/var/lib/amp-sandbox/runs
-            - --upstream-file=/etc/amp-upstream/name
+            - --upstream-dir=/etc/amp-upstream
             {{- if eq .Values.backend "container" }}
             - --worker-url=http://{{ required "worker.address is set by ./setup --mode lite" .Values.worker.address }}:{{ .Values.worker.port }}
             - --worker-token-file=/var/run/secrets/amp/worker/token

@@ -84,7 +84,7 @@ KUBECONFIG=~/.local/state/amp/kubeconfig ~/.local/state/amp/tools/bin/helm rollb
 deploy/upstream.sh mock
 ```
 
-The rollback may bring real Claude back, so the second command is needed in every case. `deploy/upstream.sh` says so when the switch is not complete because a pod still holds a real token.
+The rollback may bring real Claude back, so the second command is needed in every case. While a switch back is not complete, `deploy/upstream.sh`, `amp run` and `./setup` say that real Claude may still answer ([what that can cost](limits.md#real-claude-limits)).
 
 ## Where the token lives
 
@@ -97,7 +97,7 @@ The rollback may bring real Claude back, so the second command is needed in ever
 
 ### Lifetimes
 
-Anthropic accepts each identity token once, and its own token lives for the shorter of the rule's 900 seconds and twice what is left of the identity token. The kubelet replaces the identity token after about eight of its ten minutes. The refresher asks for the next Anthropic token two minutes before the old one expires; if the kubelet has no new identity token yet, it waits for it and does not present the old one again. If the refresher's container restarts, the key proxy goes on with the token it has. After the machine slept, the token may have expired: the refresher notices within seconds and asks for a new one as soon as the kubelet has a new identity token, a minute or two after waking.
+Anthropic accepts each identity token once, and its own token lives for the shorter of the rule's 900 seconds and twice what is left of the identity token. The kubelet replaces the identity token after about eight of its ten minutes. The refresher asks for the next Anthropic token two minutes before the old one expires; if the kubelet has no new identity token yet, it waits for it and does not present the old one again. If the refresher's container restarts, the key proxy goes on with the token it has. After the machine slept, the token may have expired: the refresher notices within seconds and asks for a new one as soon as the kubelet has a new identity token, a minute or two after waking (on WSL2 only once Windows has corrected the clock; otherwise up to 13 minutes).
 
 ## Plan credits
 
@@ -107,7 +107,7 @@ Whether the monthly API credits of a Max or Team plan cover federated tokens is 
 
 | Claim | Where |
 |---|---|
-| The refresher exchanges the pod's identity token, never presents one twice, stays up after a refusal, exchanges at once after the machine slept, and logs no token | T1, `crates/token-refresher` against a stand-in for Anthropic |
+| The refresher exchanges the pod's identity token, never presents one twice, stays up after a refusal, notices an expired token within seconds after the machine slept, and logs no token | T1, `crates/token-refresher` against a stand-in for Anthropic |
 | The token's only place is the pod's memory; only the refresher holds the identity; switching back leaves nothing | T1 on the rendered chart, `packages/amp-charts/tests/test_key_proxy_federation.py` |
 | Missing setup, a new cluster, a refusal and a token the API does not accept each say what is wrong and leave the mock model | T1 with stand-ins, `packages/amp-cli/tests/test_upstream_script.py` |
 | In a real cluster made-up IDs are refused by Anthropic (400, before the identity is judged) and the mock model stays. With a stand-in for Anthropic the whole way works: the kubelet's identity token is exchanged, and the token reaches the upstream through the key proxy; the leak check passes in both states; switching back removes the pod | T2, the mock path of the [CI evidence workflow](ci-evidence.md#the-mock-path) |

@@ -112,11 +112,12 @@ amp_secret_apply() {
   } | amp_kubectl "$verb" --filename - >/dev/null
 }
 
-# The name of the deployed key proxy's upstream; empty when there is no platform yet or it
-# is older than the name. Fails when the cluster cannot say, which is not the same.
-amp_deployed_upstream() {
+# amp_upstream_field name|leaving: the deployed key proxy's upstream, and the one that a
+# switch has not left yet (deploy/upstream.sh). Empty when there is none, no platform yet, or
+# one older than the ConfigMap. Fails when the cluster cannot say, which is not the same.
+amp_upstream_field() {
   amp_kubectl get configmap --namespace amp amp-key-proxy-upstream --ignore-not-found \
-    --output 'jsonpath={.data.name}'
+    --output "jsonpath={.data.$1}"
 }
 
 # amp_json_field <name>: that field of each flat JSON object on stdin, one per line,

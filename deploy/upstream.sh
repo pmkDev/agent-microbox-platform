@@ -37,7 +37,7 @@ require_platform() {
 # The active upstream, from the key proxy's release.
 active_upstream() {
   local name
-  name=$(amp_deployed_upstream) || amp_die "cannot read which upstream the platform has"
+  name=$(amp_upstream_field name) || amp_die "cannot read which upstream the platform has"
   [ -n "$name" ] || amp_die "the deployed platform does not name its upstream" \
     "It is older than this checkout: run ./setup again."
   printf '%s' "$name"
@@ -45,6 +45,15 @@ active_upstream() {
 
 # The pods that hold a real token, one per line; there is none with another upstream.
 federated_pods() { amp_kubectl get pods --namespace amp --selector "$FEDERATED" --output name; }
+
+# mark_leaving '"anthropic"'|null: from before a switch back changes anything until the pod
+# with the token is gone, the ConfigMap that names the upstream also names the one that may
+# still answer. In the same object, so that nobody reads "mock" without it (amp run, ./setup).
+# The chart does not render the key, so an upgrade leaves it alone, as with the kill switch.
+mark_leaving() {
+  amp_kubectl patch configmap --namespace amp amp-key-proxy-upstream --type merge \
+    --patch "{\"data\":{\"leaving\":$1}}" >/dev/null
+}
 
 describe() {
   case $1 in
@@ -141,13 +150,14 @@ rolled_out() {
   amp_kubectl rollout status --namespace amp deploy/amp-key-proxy --timeout "$1" >/dev/null 2>&1
 }
 
-# The sandbox service shows the upstream's name before a run: wait until it has the new one.
+# The sandbox service shows the upstream before a run: wait until it has the new name, and no
+# mark any more.
 announce() {
   amp_kubectl annotate pods --namespace amp --selector app.kubernetes.io/name=amp-sandbox-service \
     --overwrite "amp/upstream-sync=$(date +%s%N)" >/dev/null 2>&1 || true
   for _ in $(seq 60); do
     [ "$(amp_kubectl exec --namespace amp deploy/amp-sandbox-service -- \
-      cat /etc/amp-upstream/name 2>/dev/null || true)" = "$1" ] && return 0
+      sh -c 'cat /etc/amp-upstream/name /etc/amp-upstream/leaving' 2>/dev/null || true)" = "$1" ] && return 0
     sleep 2
   done
   amp_warn "the sandbox service does not show the new upstream yet; amp run may name the old one for a minute"
@@ -156,13 +166,19 @@ announce() {
 # Every step's failure is this function's: its callers test it, so `set -e` is off in here.
 apply_mock() {
   local pods
+  if [ "$(amp_upstream_field name)" != mock ] || ! pods=$(federated_pods) || [ -n "$pods" ]; then
+    mark_leaving '"anthropic"' || return 1
+  fi
   # The mock's credential, whatever was there.
   amp_secret_apply amp amp-model-credential credential "$AMP_DUMMY_CREDENTIAL" || return 1
   key_proxy_release "$AMP_ROOT/deploy/values/key-proxy-mock.yaml" || return 1
   rolled_out 180s || return 1
   # The token goes with the pod that holds it, so wait until that is gone.
   for _ in $(seq 60); do
-    pods=$(federated_pods) && [ -z "$pods" ] && return 0
+    if pods=$(federated_pods) && [ -z "$pods" ]; then
+      mark_leaving null
+      return
+    fi
     sleep 2
   done
   return 1
@@ -303,6 +319,8 @@ to_claude() {
     sleep 2
   done
   switching=0
+  # Left by a switch back that failed; with this name it says nothing any more.
+  mark_leaving null || true
   announce anthropic
   amp_did "the upstream is $(describe anthropic)"
   amp_info "Back to the mock model: deploy/upstream.sh mock"
@@ -312,10 +330,12 @@ case ${1:-status} in
   status)
     require_platform
     name=$(active_upstream)
-    pods=$(federated_pods) || amp_die "cannot tell whether a pod holds a real token"
-    if [ "$name" != anthropic ] && [ -n "$pods" ]; then
-      amp_warn "the switch to $name is not complete: $(tr '\n' ' ' <<<"$pods")still holds a real token"
-      amp_info "Run deploy/upstream.sh mock again."
+    { pods=$(federated_pods) && leaving=$(amp_upstream_field leaving); } ||
+      amp_die "cannot tell whether real Claude may still answer"
+    if [ "$name" != anthropic ] && [ -n "$pods$leaving" ]; then
+      amp_warn "the switch to $name is not complete: real Claude may still answer, which can cost money"
+      [ -z "$pods" ] || amp_info "$(tr '\n' ' ' <<<"$pods")still holds a real token."
+      amp_info "Finish it: deploy/upstream.sh mock"
     else
       amp_info "model upstream: $name, $(describe "$name")"
     fi

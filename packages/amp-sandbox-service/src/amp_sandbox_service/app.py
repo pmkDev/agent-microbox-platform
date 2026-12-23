@@ -7,8 +7,9 @@
   definition.
 - ``GET /runs`` lists runs, ``GET /runs/<id>`` shows one, and
   ``GET /runs/<id>/outputs/<patch|events|summary>`` serves one of its stored outputs.
-- ``GET /upstream`` names the model upstream the key proxy uses now, so that a caller can
-  show it before a run starts: with real Claude a run costs money.
+- ``GET /upstream`` names the model upstream the key proxy uses now, and the one that a
+  switch has not left yet (``leaving``), so that a caller can show it before a run starts:
+  with real Claude a run costs money.
 - ``POST /kill`` ends every running run and destroys every sandbox of the backend; until
   ``POST /kill/release``, no new run starts (503). ``amp kill`` calls it after pulling the
   key proxy's kill switch, ``amp kill --release`` releases both.
@@ -293,10 +294,10 @@ def create_app(
     store: ObjectStore,
     workers: int = 2,
     run_id: Callable[[], str] = new_run_id,
-    upstream_file: Path | None = None,
+    upstream_dir: Path | None = None,
 ) -> Starlette:
     """The sandbox service. Agent definitions come only from ``agents_file``. The key
-    proxy's active upstream is read from ``upstream_file`` on every request."""
+    proxy's active upstream is read from ``upstream_dir`` on every request."""
     agents = load_agent_definitions(agents_file)
     runs = _Runs(backend, store, workers)
 
@@ -337,7 +338,10 @@ def create_app(
         return Response(data, media_type=_OUTPUT_TYPES[name])
 
     async def get_upstream(_: Request) -> JSONResponse:
-        return JSONResponse({"name": _upstream_name(upstream_file)})
+        # The name first: the kubelet replaces both files at once, so if a switch goes on in
+        # between, `leaving` is only missing when the switch is complete.
+        name = _upstream_field(upstream_dir, "name")
+        return JSONResponse({"name": name, "leaving": _upstream_field(upstream_dir, "leaving")})
 
     async def kill(_: Request) -> JSONResponse:
         return JSONResponse(await run_in_threadpool(runs.kill))
@@ -366,12 +370,12 @@ def create_app(
     )
 
 
-def _upstream_name(file: Path | None) -> str | None:
-    """The upstream's name in ``file``; None when it cannot be told, never a guess."""
-    if file is None:
+def _upstream_field(directory: Path | None, field: str) -> str | None:
+    """``field`` of the mounted ConfigMap; None when it is not there, never a guess."""
+    if directory is None:
         return None
     try:
-        return file.read_text(encoding="utf-8").strip() or None
+        return (directory / field).read_text(encoding="utf-8").strip() or None
     except (OSError, UnicodeDecodeError):
         return None
 

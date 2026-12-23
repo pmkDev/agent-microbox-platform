@@ -100,12 +100,15 @@ is_wsl() { grep -qi microsoft /proc/sys/kernel/osrelease 2>/dev/null; }
 # off without a word. When the cluster answers but does not say which upstream it has,
 # setup stops too: its smoke tests must never cost money.
 if amp_cluster_reachable; then
-  deployed_upstream=$(amp_deployed_upstream) ||
+  { deployed_upstream=$(amp_upstream_field name) && leaving_upstream=$(amp_upstream_field leaving); } ||
     amp_die "cannot tell which model upstream the platform has" \
       "Look: KUBECONFIG=$AMP_KUBECONFIG k3s kubectl get configmap --namespace amp amp-key-proxy-upstream"
   [ "$deployed_upstream" != anthropic ] ||
     amp_die "real Claude is the active upstream" \
       "Switch back first (deploy/upstream.sh mock), then run ./setup, then switch on again."
+  [ -z "$leaving_upstream" ] ||
+    amp_die "a switch back to the mock model is not complete: real Claude may still answer" \
+      "Finish it first (deploy/upstream.sh mock), then run ./setup."
 fi
 
 # --- 1. KVM -----------------------------------------------------------------------------

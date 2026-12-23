@@ -365,12 +365,24 @@ def _show_upstream_at(url: str, err: TextIO) -> None:
 def _show_upstream(http: httpx2.Client, err: TextIO) -> None:
     """Name the active model upstream; "unknown" when the service cannot tell."""
     response = http.get("/upstream")
-    name: object = None
+    answer: dict[str, object] = {}
     if response.status_code == 200:
         try:
-            name = cast(dict[str, object], response.json()).get("name")
-        except (ValueError, AttributeError):
-            name = None
+            parsed: object = response.json()
+        except ValueError:
+            parsed = None
+        if isinstance(parsed, dict):
+            answer = cast(dict[str, object], parsed)
+    name, leaving = answer.get("name"), answer.get("leaving")
+    if name != "anthropic" and leaving == "anthropic":
+        # Until the pod with the token is gone, nobody can promise "no cost".
+        print(
+            f"amp: model upstream: the switch to {name} is not complete: real Claude may still "
+            "answer, and this run may cost money. Check with deploy/upstream.sh status, "
+            "finish with deploy/upstream.sh mock.",
+            file=err,
+        )
+        return
     shown = _UPSTREAMS.get(name, name) if isinstance(name, str) else "unknown"
     print(f"amp: model upstream: {shown}", file=err)
 

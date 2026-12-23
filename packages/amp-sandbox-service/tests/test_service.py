@@ -504,27 +504,50 @@ def test_the_service_does_not_start_when_microbox_would_run_as_the_agent_uid(
     assert "guest agent UID" in capsys.readouterr().err
 
 
+@pytest.fixture
+def upstream_dir(tmp_path: Path) -> Path:
+    """The key proxy chart's ConfigMap, mounted; the kubelet replaces its files when the
+    upstream is switched, without a restart of this service."""
+    directory = tmp_path / "upstream"
+    directory.mkdir()
+    return directory
+
+
 @pytest.mark.parametrize("name", ["mock", "ollama", "anthropic"])
 def test_the_service_names_the_active_model_upstream(
-    tmp_path: Path, agents_file: Path, backend: FakeBackend, store: InMemoryObjectStore, name: str
+    agents_file: Path,
+    backend: FakeBackend,
+    store: InMemoryObjectStore,
+    upstream_dir: Path,
+    name: str,
 ) -> None:
-    # The file is the key proxy chart's ConfigMap, mounted; the kubelet replaces it when the
-    # upstream is switched, without a restart of this service.
-    upstream = tmp_path / "upstream"
-    upstream.write_text("mock\n")
-    app = create_app(agents_file=agents_file, backend=backend, store=store, upstream_file=upstream)
+    (upstream_dir / "name").write_text("mock\n")
+    app = create_app(
+        agents_file=agents_file, backend=backend, store=store, upstream_dir=upstream_dir
+    )
     with TestClient(app) as client:
-        upstream.write_text(f"{name}\n")
-        assert client.get("/upstream").json() == {"name": name}
+        (upstream_dir / "name").write_text(f"{name}\n")
+        assert client.get("/upstream").json() == {"name": name, "leaving": None}
+
+
+def test_the_service_says_which_upstream_a_switch_has_not_left_yet(
+    agents_file: Path, backend: FakeBackend, store: InMemoryObjectStore, upstream_dir: Path
+) -> None:
+    (upstream_dir / "name").write_text("mock")
+    (upstream_dir / "leaving").write_text("anthropic")
+    app = create_app(
+        agents_file=agents_file, backend=backend, store=store, upstream_dir=upstream_dir
+    )
+    with TestClient(app) as client:
+        assert client.get("/upstream").json() == {"name": "mock", "leaving": "anthropic"}
 
 
 def test_an_upstream_the_service_cannot_tell_is_null_not_a_guess(
-    tmp_path: Path, agents_file: Path, backend: FakeBackend, store: InMemoryObjectStore
+    agents_file: Path, backend: FakeBackend, store: InMemoryObjectStore, upstream_dir: Path
 ) -> None:
-    app = create_app(
-        agents_file=agents_file, backend=backend, store=store, upstream_file=tmp_path / "missing"
-    )
-    with TestClient(app) as client:
-        assert client.get("/upstream").json() == {"name": None}
-    with TestClient(create_app(agents_file=agents_file, backend=backend, store=store)) as client:
-        assert client.get("/upstream").json() == {"name": None}
+    for directory in (upstream_dir, None):
+        app = create_app(
+            agents_file=agents_file, backend=backend, store=store, upstream_dir=directory
+        )
+        with TestClient(app) as client:
+            assert client.get("/upstream").json() == {"name": None, "leaving": None}

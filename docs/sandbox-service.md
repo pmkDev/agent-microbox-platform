@@ -31,7 +31,7 @@ Real git and a real child process per sandbox, in a temporary directory, with gi
 
 ```sh
 amp-sandbox-service --agents agents.toml --store-dir runs/ [--backend fake|container|microvm] [--wall-clock-limit 1800] [--host 127.0.0.1] [--port 8080]
-                    [--upstream-file FILE]                        # names the active model upstream
+                    [--upstream-dir DIR]                          # names the active model upstream
                     [--worker-url URL --worker-token-file FILE]   # --backend container
                     [--microvm-config FILE]                       # --backend microvm (in the cluster, its own token)
 ```
@@ -51,7 +51,7 @@ secret_source = "key-proxy"
 | `GET /runs` | All runs. |
 | `GET /runs/<id>` | One run: request fields (`scenario` is `null` when none was given), `status` (`running`, an agent-microbox status, or `killed`), `exit_code`, `error`, and `outputs` (object keys of `patch`, `events`, `summary`, `metadata`). 404 for an unknown id. |
 | `GET /runs/<id>/outputs/<patch\|events\|summary>` | The stored output itself. 404 for an unknown run or name, and for an output the run did not keep (a failed run has no patch). |
-| `GET /upstream` | The key proxy's active model upstream, `{"name": "mock" \| "ollama" \| "anthropic"}`, or `null` when the service cannot tell (`--upstream-file`, in the cluster the ConfigMap `amp-key-proxy-upstream`). |
+| `GET /upstream` | The key proxy's active model upstream, `{"name": "mock" \| "ollama" \| "anthropic", "leaving": null}`; `name` is `null` when the service cannot tell. `leaving` is `"anthropic"` while a switch back from real Claude is not complete, so real Claude may still answer (`--upstream-dir`, in the cluster the ConfigMap `amp-key-proxy-upstream`). |
 | `POST /kill` | Marks every running run `killed`, destroys every sandbox of the backend, and starts no new run until `POST /kill/release`: `POST /runs` is answered 503. Answers `{"killed_runs", "destroyed_sandboxes"}`. The killed state is the service's memory: a restart of its pod releases it (the key proxy's switch stays). |
 | `POST /kill/release` | Lets runs start again. Answers `{"released": true}`. |
 

@@ -10,6 +10,11 @@ const MAX_LIFETIME: Duration = Duration::from_secs(24 * 60 * 60);
 /// with, so the wall clock is looked at again at least this often.
 pub const TICK: Duration = Duration::from_secs(5);
 
+/// The time now, on both clocks.
+pub fn clocks() -> (SystemTime, Instant) {
+    (SystemTime::now(), Instant::now())
+}
+
 /// A point in time on two clocks. The wall clock goes on while the machine sleeps, as the
 /// token's lifetime does; the monotonic one does not, but nobody can set it back.
 pub struct Due {
@@ -29,8 +34,23 @@ impl Due {
         }
     }
 
+    /// Waits until it is due.
+    pub async fn passed(&self) {
+        self.passed_on(clocks).await;
+    }
+
+    async fn passed_on(&self, mut clocks: impl FnMut() -> (SystemTime, Instant)) {
+        loop {
+            let (wall, monotonic) = clocks();
+            let Some(wait) = self.wait(wall, monotonic) else {
+                return;
+            };
+            tokio::time::sleep(wait).await;
+        }
+    }
+
     /// How long to wait before looking again; None when it is due on either clock.
-    pub fn wait(&self, wall: SystemTime, monotonic: Instant) -> Option<Duration> {
+    fn wait(&self, wall: SystemTime, monotonic: Instant) -> Option<Duration> {
         let left = self
             .wall
             .duration_since(wall)
@@ -84,6 +104,37 @@ mod tests {
         // A wait begun before the machine sleeps ends at most this long after it wakes.
         let (due, wall, monotonic) = token(15 * MINUTE);
         assert_eq!(due.wait(wall, monotonic), Some(TICK));
+    }
+
+    /// A machine that sleeps during the first wait: the clocks as they are before, and as
+    /// they are when that wait ends.
+    #[tokio::test(start_paused = true)]
+    async fn the_wait_ends_with_the_first_look_at_the_clock_after_waking() {
+        let (due, wall, monotonic) = token(15 * MINUTE);
+        let mut looks = 0;
+        let clocks = || {
+            looks += 1;
+            let slept = if looks == 1 {
+                Duration::ZERO
+            } else {
+                20 * MINUTE
+            };
+            (wall + slept, monotonic)
+        };
+        let started = tokio::time::Instant::now();
+
+        due.passed_on(clocks).await;
+
+        assert_eq!(looks, 2);
+        assert_eq!(started.elapsed(), TICK);
+    }
+
+    #[test]
+    fn the_clocks_it_runs_on_go_on() {
+        let before = clocks();
+        std::thread::sleep(Duration::from_millis(5));
+        let after = clocks();
+        assert!(after.0 > before.0 && after.1 > before.1);
     }
 
     #[test]

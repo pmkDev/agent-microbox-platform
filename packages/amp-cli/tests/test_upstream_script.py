@@ -2,6 +2,7 @@
 with stand-ins for k3s and helm: what it says when something is missing, and that no
 failure leaves the platform on anything but the mock model."""
 
+import io
 import os
 import signal
 import subprocess
@@ -10,6 +11,11 @@ import time
 from pathlib import Path
 
 import pytest
+from amp_cli.main import main
+from amp_sandbox.fake import FakeBackend
+from amp_sandbox_service.app import create_app
+from amp_sandbox_service.storage import InMemoryObjectStore
+from starlette.testclient import TestClient
 
 ROOT = Path(__file__).resolve().parents[3]
 SCRIPT = ROOT / "deploy" / "upstream.sh"
@@ -31,15 +37,17 @@ AMP_CLUSTER_KEY_ID=key-one
 #: k3s kubectl against a cluster kept in files: the upstream, the refresher's log, the
 #: status the count_tokens probe gets (the probe's own code runs). It logs every call.
 #: ``lingers`` is how many more times the pod with the token is still there after a switch
-#: back; with ``stuck`` the key proxy's new pod never gets ready.
+#: back; with ``stuck`` the key proxy's new pod never gets ready, and with ``hangs`` the
+#: script is still waiting for it. ``configmap`` holds the files of the ConfigMap
+#: amp-key-proxy-upstream, as the sandbox service's volume shows them.
 K3S = """#!{python}
-import io, json, os, pathlib, sys, urllib.error, urllib.request
+import io, json, os, pathlib, sys, time, urllib.error, urllib.request
 cluster = pathlib.Path(os.environ["CLUSTER"])
 arguments = sys.argv[2:]
 line = " ".join(arguments)
 with (cluster / "calls").open("a") as calls:
     calls.write(line + "\\n")
-real = (cluster / "upstream").read_text() == "anthropic"
+real = (cluster / "configmap" / "name").read_text() == "anthropic"
 accepted = (cluster / "accepted").exists()
 lingers = int((cluster / "lingers").read_text())
 if "/readyz" in line:
@@ -52,7 +60,14 @@ elif "openid-configuration" in line:
 elif "get configmap" in line and "amp-key-proxy-upstream" in line:
     if (cluster / "forbidden").exists():
         sys.exit("Error from server (Forbidden)")
-    print((cluster / "upstream").read_text(), end="")
+    field = cluster / "configmap" / line.split("{{.data.")[1].split("}}")[0]
+    print(field.read_text() if field.exists() else "", end="")
+elif line.startswith("patch configmap") and "amp-key-proxy-upstream" in line:
+    for key, value in json.loads(arguments[-1])["data"].items():
+        if value is None:
+            (cluster / "configmap" / key).unlink(missing_ok=True)
+        else:
+            (cluster / "configmap" / key).write_text(value)
 elif "get pods" in line and "credential=federated" in line:
     if real or lingers:
         print("pod/amp-key-proxy-new")
@@ -61,6 +76,8 @@ elif "get pods" in line and "credential=federated" in line:
 elif line.startswith("logs"):
     print((cluster / "refresher.log").read_text(), end="")
 elif line.startswith("rollout status"):
+    while (cluster / "hangs").exists() and not real:
+        time.sleep(0.05)
     sys.exit(1 if (cluster / "stuck").exists() or (real and not accepted) else 0)
 elif line.startswith("exec") and "amp-pii-service" in line:
     def urlopen(request, timeout):
@@ -77,7 +94,8 @@ elif line.startswith("exec") and "amp-pii-service" in line:
     urllib.request.urlopen = urlopen
     exec(arguments[-1])
 elif line.startswith("exec") and "amp-sandbox-service" in line:
-    print((cluster / "upstream").read_text())
+    for file in sorted((cluster / "configmap").iterdir(), reverse=True):  # name, leaving
+        print(file.read_text(), end="")
 elif line.startswith("get secrets") or line.startswith("get secret"):
     pass
 if line.startswith(("create", "replace")):
@@ -94,14 +112,15 @@ if (cluster / "locked").exists():
 name = "anthropic" if "key-proxy-anthropic.yaml" in line else "mock"
 if name == "mock" and (cluster / "slow").exists():
     time.sleep(2)
-(cluster / "upstream").write_text(name)
+(cluster / "configmap" / "name").write_text(name)
 """
 
 
 class Cluster:
     def __init__(self, tmp_path: Path) -> None:
         self.directory = tmp_path / "cluster"
-        self.directory.mkdir()
+        self.configmap = self.directory / "configmap"
+        self.configmap.mkdir(parents=True)
         self.settings = tmp_path / "local" / "claude.env"
         self.state = tmp_path / "state"
         # lib.sh puts AMP's own tools first in PATH.
@@ -119,7 +138,8 @@ class Cluster:
         self.set("lingers", "0")
 
     def set(self, name: str, value: str) -> None:
-        (self.directory / name).write_text(value)
+        file = self.configmap / "name" if name == "upstream" else self.directory / name
+        file.write_text(value)
 
     def log(self, fixture: str) -> None:
         """The refresher failed so, and has waited for the next identity token since."""
@@ -127,7 +147,7 @@ class Cluster:
         self.set("refresher.log", (LOG_LINES / fixture).read_text() + waiting)
 
     def upstream(self) -> str:
-        return (self.directory / "upstream").read_text()
+        return (self.configmap / "name").read_text()
 
     def calls(self) -> list[str]:
         file = self.directory / "calls"
@@ -431,6 +451,91 @@ def test_a_second_interrupt_does_not_stop_the_way_back(
     assert cluster.upstream() == "mock"
     assert "switching back to the mock model" in output
     assert "The mock model is the upstream, as before." in output
+
+
+def amp_run_shows(cluster: Cluster, tmp_path: Path) -> str:
+    """What ``amp run`` says before it starts a run, with the sandbox service reading the
+    cluster's ConfigMap: the user's second terminal."""
+    agents = tmp_path / "agents.toml"
+    agents.write_text(
+        '[agents.claude-code]\nimage = "microbox-claude"\n'
+        'profiles = ["amp-host-service"]\nsecret_source = "key-proxy"\n'
+    )
+    app = create_app(
+        agents_file=agents,
+        backend=FakeBackend(model_credential="dummy-secret-0000", wall_clock_limit_s=30),
+        store=InMemoryObjectStore(),
+        upstream_dir=cluster.configmap,
+    )
+    err = io.StringIO()
+    with TestClient(app) as client:
+        argv = ["run", "--agent", "claude-code", "--workspace", "file:///nowhere"]
+        argv += ["--base", "0" * 40, "--task", "true"]
+        main(argv, client=client, out=io.StringIO(), err=err)  # type: ignore[arg-type]
+    return err.getvalue()
+
+
+def test_amp_run_does_not_promise_no_cost_while_a_switch_back_hangs(
+    cluster: Cluster, tmp_path: Path
+) -> None:
+    cluster.set("upstream", "anthropic")
+    cluster.set("hangs", "")
+    cluster.set("stuck", "")
+    switch = subprocess.Popen(  # noqa: S603
+        ["/bin/bash", str(SCRIPT), "mock"],
+        env=cluster.environment(),
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    deadline = time.monotonic() + 20
+    while cluster.upstream() != "mock":  # the release says mock, the old pod still serves
+        assert time.monotonic() < deadline
+        time.sleep(0.05)
+
+    while_it_hangs = amp_run_shows(cluster, tmp_path)
+    (cluster.directory / "hangs").unlink()  # it gives up
+    failed = switch.wait(timeout=60)
+    after_it_failed = amp_run_shows(cluster, tmp_path)
+
+    assert failed == 1
+    for shown in (while_it_hangs, after_it_failed):
+        assert "real Claude may still answer" in shown
+        assert "cost money" in shown
+        assert "deploy/upstream.sh status" in shown
+        assert "deploy/upstream.sh mock" in shown
+        assert "no cost" not in shown
+
+    (cluster.directory / "stuck").unlink()
+    finished, output = cluster.run("mock")
+    assert finished == 0, output
+    assert "model upstream: mock (scripted answers, no cost)" in amp_run_shows(cluster, tmp_path)
+
+
+def test_a_switch_to_claude_and_a_refused_one_leave_no_mark(
+    cluster: Cluster, tmp_path: Path
+) -> None:
+    cluster.configure()
+    cluster.log("refused.jsonl")
+    assert cluster.run("claude")[0] == 1
+    assert "no cost" in amp_run_shows(cluster, tmp_path)
+
+    # A switch back that failed, and then real Claude again instead of finishing it.
+    (cluster.configmap / "leaving").write_text("anthropic")
+    cluster.set("accepted", "")
+    assert cluster.run("claude")[0] == 0
+    assert [file.name for file in cluster.configmap.iterdir()] == ["name"]
+
+
+def test_setup_stops_while_a_switch_back_is_not_complete(cluster: Cluster) -> None:
+    cluster.set("upstream", "mock")
+    (cluster.configmap / "leaving").write_text("anthropic")
+
+    status, output = run_setup(cluster)
+
+    assert status == 1
+    assert "real Claude may still answer" in output
+    assert "deploy/upstream.sh mock" in output
+    assert "docker" not in output
 
 
 def test_status_does_not_promise_no_cost_while_a_pod_still_holds_the_token(
