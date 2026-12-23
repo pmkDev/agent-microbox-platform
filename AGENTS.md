@@ -30,6 +30,8 @@ Anyone reading the repository later must be able to follow how a feature came ab
 - The PR description names its ticket (`Closes #<n>`), and the ticket links to its spec.
 - Fix findings that come up along the way in the same PR when they belong to the change, and list them in the description. A finding that is a topic of its own gets its own issue.
 - A bug fix has two commits: first the regression test, which fails, then the fix. `main` gets one squashed commit per PR, so this proof stays readable in the PR.
+- The PR body follows Matt Pocock's [`pr` skill](https://github.com/mattpocock/skills/blob/main/skills/engineering/pr/SKILL.md). **Summary** shows the change with the smallest visual that makes it clear: a diff sketch, a tree, a call flow or a Mermaid diagram. **Evidence** shows before and after from real runs, and names what is not proven. **Merge Danger** names the door (one-way or two-way) and the blast radius, and any step the maintainer has to take.
+- Before the merge, reviewers who did not write the change check it on two separate axes: **Spec** (does it do what the ticket and its spec ask, no less and no more?) and **Standards** (does it follow this repository's rules?). Both reports go into the PR and are not merged into one.
 - Do not stack PRs. When a ticket builds on another one, wait until that one is merged.
 
 ## Commands
