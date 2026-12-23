@@ -1,0 +1,303 @@
+"""``deploy/upstream.sh`` switches the platform to real Claude and back (docs/real-claude.md),
+with stand-ins for k3s and helm: what it says when something is missing, and that no
+failure leaves the platform on anything but the mock model."""
+
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[3]
+SCRIPT = ROOT / "deploy" / "upstream.sh"
+
+RULE = "fdrl_dummy0000"
+ORGANIZATION = "00000000-0000-0000-0000-000000000000"
+ACCOUNT = "svac_dummy0000"
+SETUP = f"""\
+ANTHROPIC_FEDERATION_RULE_ID={RULE}
+ANTHROPIC_ORGANIZATION_ID={ORGANIZATION}
+ANTHROPIC_SERVICE_ACCOUNT_ID={ACCOUNT}
+ANTHROPIC_WORKSPACE_ID=
+AMP_CLUSTER_KEY_ID=key-one
+"""
+
+#: k3s kubectl against a cluster kept in files: the upstream, the refresher's log, the
+#: count_tokens probe's status. It logs every call.
+K3S = """#!{python}
+import json, os, pathlib, sys
+cluster = pathlib.Path(os.environ["CLUSTER"])
+arguments = sys.argv[2:]
+line = " ".join(arguments)
+with (cluster / "calls").open("a") as calls:
+    calls.write(line + "\\n")
+real = (cluster / "upstream").read_text() == "anthropic"
+accepted = (cluster / "accepted").exists()
+if "/readyz" in line:
+    sys.exit(0 if (cluster / "up").exists() else 1)
+elif "/openid/v1/jwks" in line:
+    key = {{"use": "sig", "kty": "RSA", "kid": (cluster / "kid").read_text(), "n": "AQAB"}}
+    print(json.dumps({{"keys": [key]}}, separators=(",", ":")))
+elif "openid-configuration" in line:
+    print('{{"issuer":"https://kubernetes.default.svc.cluster.local","jwks_uri":"https://x"}}')
+elif "get configmap" in line and "amp-key-proxy-upstream" in line:
+    print((cluster / "upstream").read_text(), end="")
+elif "get pods" in line and "credential=federated" in line:
+    print("pod/amp-key-proxy-new" if real else "", end="")
+elif line.startswith("logs"):
+    print((cluster / "refresher.log").read_text(), end="")
+elif line.startswith("rollout status"):
+    sys.exit(0 if accepted or not real else 1)
+elif line.startswith("exec") and "amp-pii-service" in line:
+    print(json.dumps({{"status": int((cluster / "probe").read_text()), "error": None}}))
+elif line.startswith("exec") and "amp-sandbox-service" in line:
+    print((cluster / "upstream").read_text())
+elif line.startswith("get secrets") or line.startswith("get secret"):
+    pass
+if line.startswith(("create", "replace")):
+    (cluster / "secret").write_text(sys.stdin.read())
+"""
+HELM = """#!{python}
+import os, pathlib, sys
+cluster = pathlib.Path(os.environ["CLUSTER"])
+line = " ".join(sys.argv[1:])
+with (cluster / "calls").open("a") as calls:
+    calls.write("helm " + line + "\\n")
+name = "anthropic" if "key-proxy-anthropic.yaml" in line else "mock"
+(cluster / "upstream").write_text(name)
+"""
+
+
+class Cluster:
+    def __init__(self, tmp_path: Path) -> None:
+        self.directory = tmp_path / "cluster"
+        self.directory.mkdir()
+        self.settings = tmp_path / "local" / "claude.env"
+        self.state = tmp_path / "state"
+        # lib.sh puts AMP's own tools first in PATH.
+        tools = self.state / "tools" / "bin"
+        tools.mkdir(parents=True)
+        (self.state / "kubeconfig").write_text("dummy\n")
+        for name, text in (("k3s", K3S), ("helm", HELM)):
+            (tools / name).write_text(text.format(python=sys.executable))
+            (tools / name).chmod(0o755)
+        self.set("up", "")
+        self.set("upstream", "mock")
+        self.set("kid", "key-one")
+        self.set("probe", "200")
+        self.set("refresher.log", "")
+
+    def set(self, name: str, value: str) -> None:
+        (self.directory / name).write_text(value)
+
+    def upstream(self) -> str:
+        return (self.directory / "upstream").read_text()
+
+    def calls(self) -> list[str]:
+        file = self.directory / "calls"
+        return file.read_text().splitlines() if file.exists() else []
+
+    def configure(self, text: str = SETUP) -> None:
+        self.settings.parent.mkdir(exist_ok=True)
+        self.settings.write_text(text)
+
+    def run(self, *arguments: str) -> tuple[int, str]:
+        done = subprocess.run(  # noqa: S603
+            ["/bin/bash", str(SCRIPT), *arguments],
+            env={
+                **os.environ,
+                "AMP_STATE_DIR": str(self.state),
+                "AMP_CLAUDE_ENV": str(self.settings),
+                "AMP_UPSTREAM_WAIT_SECONDS": "4",
+                "CLUSTER": str(self.directory),
+            },
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        return done.returncode, done.stdout + done.stderr
+
+
+@pytest.fixture
+def cluster(tmp_path: Path) -> Cluster:
+    return Cluster(tmp_path)
+
+
+def test_without_the_setup_it_names_everything_missing_and_changes_nothing(
+    cluster: Cluster,
+) -> None:
+    status, output = cluster.run("claude")
+
+    assert status == 1
+    for name in (
+        "ANTHROPIC_FEDERATION_RULE_ID",
+        "ANTHROPIC_ORGANIZATION_ID",
+        "ANTHROPIC_SERVICE_ACCOUNT_ID",
+    ):
+        assert name in output
+    assert "ANTHROPIC_WORKSPACE_ID" not in output  # optional
+    assert "docs/real-claude.md" in output
+    assert not any(call.startswith("helm") for call in cluster.calls())
+
+
+def test_it_names_only_what_is_missing_or_malformed(cluster: Cluster) -> None:
+    cluster.configure(SETUP.replace(RULE, "svac_wrong-kind").replace(ACCOUNT, ""))
+
+    status, output = cluster.run("claude")
+
+    assert status == 1
+    assert "ANTHROPIC_FEDERATION_RULE_ID" in output
+    assert "ANTHROPIC_SERVICE_ACCOUNT_ID" in output
+    assert "ANTHROPIC_ORGANIZATION_ID" not in output
+
+
+def test_a_new_cluster_has_a_new_identity_and_it_says_what_to_renew(cluster: Cluster) -> None:
+    cluster.configure()
+    cluster.set("kid", "key-two")
+
+    status, output = cluster.run("claude")
+
+    assert status == 1
+    assert "key-one" in output
+    assert "key-two" in output
+    assert "deploy/upstream.sh identity" in output
+    assert "issuer" in output
+    assert cluster.upstream() == "mock"
+    assert not any(call.startswith("helm") for call in cluster.calls())
+
+
+def test_identity_prints_what_the_console_asks_for_and_remembers_the_key(
+    cluster: Cluster,
+) -> None:
+    cluster.configure(SETUP.replace("key-one", "key-old"))
+
+    status, output = cluster.run("identity")
+
+    assert status == 0
+    assert "https://kubernetes.default.svc.cluster.local" in output
+    assert "system:serviceaccount:amp:amp-key-proxy" in output
+    assert "https://api.anthropic.com" in output
+    # The keys array alone, without its {"keys": ...} wrapper.
+    assert '[{"use":"sig","kty":"RSA","kid":"key-one","n":"AQAB"}]' in output.splitlines()
+    settings = cluster.settings.read_text()
+    assert "AMP_CLUSTER_KEY_ID=key-one\n" in settings
+    assert settings.count("AMP_CLUSTER_KEY_ID") == 1
+    assert f"ANTHROPIC_FEDERATION_RULE_ID={RULE}\n" in settings  # the rest is kept
+
+
+def test_identity_starts_the_settings_file_for_the_ids(cluster: Cluster) -> None:
+    status, _ = cluster.run("identity")
+
+    assert status == 0
+    lines = cluster.settings.read_text().splitlines()
+    assert "ANTHROPIC_FEDERATION_RULE_ID=" in lines
+    assert "ANTHROPIC_WORKSPACE_ID=" in lines
+    assert "AMP_CLUSTER_KEY_ID=key-one" in lines
+
+
+def test_it_switches_to_real_claude_and_says_that_runs_cost_money(cluster: Cluster) -> None:
+    cluster.configure()
+    cluster.set("accepted", "")
+
+    status, output = cluster.run("claude")
+
+    assert status == 0, output
+    assert cluster.upstream() == "anthropic"
+    assert "costs money" in output
+    [upgrade] = [call for call in cluster.calls() if call.startswith("helm")]
+    assert f"federation.ruleId={RULE}" in upgrade
+    assert "federation.enabled=true" in upgrade
+
+
+def test_a_refused_exchange_leaves_the_mock_model_and_names_the_usual_reasons(
+    cluster: Cluster,
+) -> None:
+    cluster.configure()
+    cluster.set(
+        "refresher.log",
+        '{"event": "refresh_failed", "step": "the token exchange", "status": 401,'
+        ' "error": "authentication_error"}\n',
+    )
+
+    status, output = cluster.run("claude")
+
+    assert status == 1
+    assert "401" in output
+    assert "platform.claude.com/keys/workload-identity" in output
+    assert cluster.upstream() == "mock"
+
+
+def test_no_answer_from_anthropic_leaves_the_mock_model(cluster: Cluster) -> None:
+    cluster.configure()
+    cluster.set(
+        "refresher.log",
+        '{"event": "refresh_failed", "step": "the token exchange", "status": null,'
+        ' "error": "ConnectError"}\n',
+    )
+
+    status, output = cluster.run("claude")
+
+    assert status == 1
+    assert "ConnectError" in output
+    assert cluster.upstream() == "mock"
+
+
+def test_a_token_that_anthropic_does_not_accept_for_the_api_leaves_the_mock_model(
+    cluster: Cluster,
+) -> None:
+    cluster.configure()
+    cluster.set("accepted", "")
+    cluster.set("probe", "403")
+
+    status, output = cluster.run("claude")
+
+    assert status == 1
+    assert "403" in output
+    assert cluster.upstream() == "mock"
+
+
+def test_mock_switches_back_and_restores_the_dummy(cluster: Cluster) -> None:
+    cluster.set("upstream", "anthropic")
+
+    status, output = cluster.run("mock")
+
+    assert status == 0, output
+    assert cluster.upstream() == "mock"
+    # The Secret holds dummy-secret-0000 (base64), whatever was in it.
+    assert "credential: ZHVtbXktc2VjcmV0LTAwMDA=" in (cluster.directory / "secret").read_text()
+    assert "no cost" in output
+
+
+@pytest.mark.parametrize(
+    ("name", "shown"),
+    [("mock", "no cost"), ("ollama", "no cost"), ("anthropic", "costs money")],
+)
+def test_status_names_the_active_upstream(cluster: Cluster, name: str, shown: str) -> None:
+    cluster.set("upstream", name)
+
+    status, output = cluster.run("status")
+
+    assert status == 0
+    assert name in output
+    assert shown in output
+
+
+def test_it_does_not_touch_an_ollama_upstream(cluster: Cluster) -> None:
+    cluster.configure()
+    cluster.set("upstream", "ollama")
+
+    status, output = cluster.run("claude")
+
+    assert status == 1
+    assert "./setup --upstream mock" in output
+    assert cluster.upstream() == "ollama"
+
+
+def test_without_a_platform_it_says_to_run_setup(cluster: Cluster) -> None:
+    (cluster.directory / "up").unlink()
+
+    status, output = cluster.run("claude")
+
+    assert status == 1
+    assert "./setup" in output

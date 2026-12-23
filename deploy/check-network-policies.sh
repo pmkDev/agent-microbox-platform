@@ -8,7 +8,8 @@
 #                            image fetch and signature check (full mode, ADR-0012); not
 #                            plain HTTP out, not the API server, nothing else in the cluster
 #   PII service           -> key proxy, its Redis, the API server; not the mock, not out
-#   key proxy             -> its upstream (the mock, or Ollama on the host) only
+#   key proxy             -> its upstream (the mock, Ollama on the host, or with real Claude
+#                            HTTPS to public addresses) only
 #   RAG agent             -> the PII service and its Postgres (and Langfuse's web server
 #                            with monitoring); not the key proxy, not out
 #   anything else         -> nothing (not the PII service, the key proxy, Redis, Postgres,
@@ -55,15 +56,21 @@ upstream_url=$("${kubectl[@]}" get configmap amp-key-proxy --namespace amp --out
   sed -n 's/^url = "\(.*\)"$/\1/p')
 ollama=()
 upstream=$mock
+outside_from_key_proxy=closed
 case $upstream_url in
   http://amp-mock-model.*) ;;
+  # deploy/upstream.sh claude: a policy cannot name Anthropic's host (docs/limits.md).
+  https://api.anthropic.com)
+    upstream=api.anthropic.com:443
+    outside_from_key_proxy=open
+    ;;
   http://*:11434)
     upstream=${upstream_url#http://}
     ollama=("$upstream=closed")
     ;;
   *) echo "unknown key proxy upstream: $upstream_url" >&2; exit 1 ;;
 esac
-# Not the upstream: the mock, when the upstream is Ollama.
+# Not the upstream: the mock, when the upstream is another one.
 others=()
 [ "$upstream" != "$mock" ] && others=("$mock=closed")
 echo "key proxy upstream: $upstream_url"
@@ -177,7 +184,8 @@ probe probe-runs-unlabelled amp-runs app.kubernetes.io/component=other \
 probe probe-as-pii-service amp app.kubernetes.io/name=amp-pii-service,app.kubernetes.io/instance=amp-pii-service \
   "$key_proxy=open" "$redis=open" "$api=open" "$mock=closed" "$outside=closed" ${ollama[@]+"${ollama[@]}"}
 probe probe-as-key-proxy amp app.kubernetes.io/name=amp-key-proxy,app.kubernetes.io/instance=amp-key-proxy \
-  "$upstream=open" ${others[@]+"${others[@]}"} "$pii=closed" "$redis=closed" "$api=closed" "$outside=closed"
+  "$upstream=open" ${others[@]+"${others[@]}"} "$pii=closed" "$redis=closed" "$api=closed" \
+  "$outside=$outside_from_key_proxy" "$outside_http=closed"
 if [ -z "$monitoring" ]; then
   probe probe-as-rag-agent amp app.kubernetes.io/name=amp-rag-agent,app.kubernetes.io/instance=amp-rag-agent \
     "$pii=open" "$postgres=open" "$key_proxy=closed" "$mock=closed" "$redis=closed" "$outside=closed" \

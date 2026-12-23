@@ -25,8 +25,8 @@ upstream:
       - {port: 8080, protocol: TCP}
 
 # The credential comes from a Secret that is NOT rendered by this chart, so its value never
-# passes through Helm values or release records. ./setup creates it with a dummy value;
-# a real value is injected at deploy time, only here, and never on a developer machine.
+# passes through Helm values or release records. ./setup creates it with a dummy value.
+# With `federation` below the Secret is not mounted at all.
 credential:
   # false for an upstream that needs no credential (Ollama): then the pod mounts no Secret
   # and the proxy injects nothing.
@@ -35,6 +35,29 @@ credential:
   secretKey: credential
   # x-api-key for an API key; authorization (Bearer) for a federated token.
   header: x-api-key
+
+# Real Claude without a stored key (deploy/upstream.sh claude, docs/real-claude.md,
+# ADR-0006). A sidecar, the token refresher, exchanges the pod's own projected
+# service-account token for a short-lived Anthropic token and writes it into a volume in
+# memory that only this pod's two containers mount: the token is in no Secret, ConfigMap or
+# Helm record and on no disk, and goes with the pod. The IDs are not secrets.
+federation:
+  enabled: false
+  # AMP's CLI image, which holds the refresher (packages/amp-cli/Dockerfile); image.tag above.
+  repository: localhost/amp/cli
+  ruleId: ""
+  organizationId: ""
+  serviceAccountId: ""
+  # Only needed when the federation rule covers more than one workspace.
+  workspaceId: ""
+  # The identity token's audience, which the federation rule requires too: a token for it
+  # opens nothing in this cluster, and the cluster's own tokens open nothing at Anthropic.
+  audience: https://api.anthropic.com
+  # Kubernetes's minimum. The kubelet replaces it after about 80% of its lifetime.
+  identityTokenSeconds: 600
+  resources:
+    requests: {cpu: 10m, memory: 48Mi}
+    limits: {memory: 128Mi}
 
 # The kill switch (amp kill): a ConfigMap, <release>-kill-switch, that the proxy watches.
 # While its key `state` is `active`, the proxy refuses every call with 503 and forwards

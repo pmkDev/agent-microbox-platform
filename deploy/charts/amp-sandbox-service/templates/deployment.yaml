@@ -39,6 +39,7 @@ spec:
             - --wall-clock-limit={{ .Values.wallClockLimitSeconds }}
             - --agents=/etc/amp-sandbox/agents.toml
             - --store-dir=/var/lib/amp-sandbox/runs
+            - --upstream-file=/etc/amp-upstream/name
             {{- if eq .Values.backend "container" }}
             - --worker-url=http://{{ required "worker.address is set by ./setup --mode lite" .Values.worker.address }}:{{ .Values.worker.port }}
             - --worker-token-file=/var/run/secrets/amp/worker/token
@@ -58,6 +59,8 @@ spec:
             # The run store, shared read-only with the exporter.
             - {name: runs, mountPath: /var/lib/amp-sandbox/runs}
             - {name: tmp, mountPath: /tmp}
+            # A directory mount, not subPath, so a switched upstream reaches the service.
+            - {name: upstream, mountPath: /etc/amp-upstream, readOnly: true}
             {{- if eq .Values.backend "container" }}
             - {name: worker-token, mountPath: /var/run/secrets/amp/worker, readOnly: true}
             {{- end }}
@@ -73,6 +76,12 @@ spec:
             claimName: {{ .Release.Name }}-runs
         - name: tmp
           emptyDir: {sizeLimit: 64Mi}
+        # The active upstream's name, from the key proxy's release (its chart's
+        # upstream-configmap.yaml). Optional: without it the service says it cannot tell.
+        - name: upstream
+          configMap:
+            name: amp-key-proxy-upstream
+            optional: true
         {{- if eq .Values.backend "container" }}
         - name: worker-token
           secret:

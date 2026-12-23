@@ -9,13 +9,48 @@ spec:
     matchLabels: {{- include "amp-key-proxy.selector" . | nindent 6 }}
   template:
     metadata:
-      labels: {{- include "amp-key-proxy.labels" . | nindent 8 }}
+      labels:
+        {{- include "amp-key-proxy.labels" . | nindent 8 }}
+        {{- if .Values.federation.enabled }}
+        # What deploy/upstream.sh finds the pods with a real token by.
+        amp.pmkdev.github.io/credential: federated
+        {{- end }}
       annotations:
         checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
     spec:
       serviceAccountName: {{ .Release.Name }}
       automountServiceAccountToken: false
       securityContext: {{- include "amp-key-proxy.podSecurityContext" . | nindent 8 }}
+      {{- if .Values.federation.enabled }}
+      initContainers:
+        # A sidecar: it starts before the key proxy, which does not start without a
+        # credential, and keeps running beside it. While no exchange succeeds this pod never
+        # gets ready, and the Deployment keeps the old one.
+        - name: token-refresher
+          image: {{ printf "%s:%s" .Values.federation.repository (required "image.tag is set by ./setup (helmfile state value images.tag)" .Values.image.tag) }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          restartPolicy: Always
+          command: [/opt/amp/venv/bin/amp-wif-token]
+          args: [--credential-file, /run/secrets/model-credential/{{ .Values.credential.secretKey }}]
+          env:
+            - {name: ANTHROPIC_IDENTITY_TOKEN_FILE, value: /var/run/secrets/anthropic.com/token}
+            - {name: ANTHROPIC_FEDERATION_RULE_ID, value: {{ required "federation.ruleId" .Values.federation.ruleId | quote }}}
+            - {name: ANTHROPIC_ORGANIZATION_ID, value: {{ required "federation.organizationId" .Values.federation.organizationId | quote }}}
+            - {name: ANTHROPIC_SERVICE_ACCOUNT_ID, value: {{ .Values.federation.serviceAccountId | quote }}}
+            - {name: ANTHROPIC_WORKSPACE_ID, value: {{ .Values.federation.workspaceId | quote }}}
+          startupProbe:
+            exec:
+              command: [test, -s, /run/secrets/model-credential/{{ .Values.credential.secretKey }}]
+            periodSeconds: 2
+            # 20 minutes: a restart would present the same identity token again, which
+            # Anthropic accepts only once. deploy/upstream.sh gives up long before.
+            failureThreshold: 600
+          securityContext: {{- include "amp-key-proxy.containerSecurityContext" . | nindent 12 }}
+          resources: {{- toYaml .Values.federation.resources | nindent 12 }}
+          volumeMounts:
+            - {name: identity, mountPath: /var/run/secrets/anthropic.com, readOnly: true}
+            - {name: credential, mountPath: /run/secrets/model-credential}
+      {{- end }}
       containers:
         - name: key-proxy
           image: {{ include "amp-key-proxy.image" . }}
@@ -42,7 +77,20 @@ spec:
         - name: config
           configMap:
             name: {{ .Release.Name }}
-        {{- if .Values.credential.enabled }}
+        {{- if .Values.federation.enabled }}
+        # Written by the refresher, read by the key proxy; in memory, gone with the pod.
+        - name: credential
+          emptyDir: {medium: Memory, sizeLimit: 1Mi}
+        # This pod's identity, for Anthropic only and for the refresher only.
+        - name: identity
+          projected:
+            defaultMode: 0440
+            sources:
+              - serviceAccountToken:
+                  audience: {{ .Values.federation.audience | quote }}
+                  expirationSeconds: {{ .Values.federation.identityTokenSeconds }}
+                  path: token
+        {{- else if .Values.credential.enabled }}
         - name: credential
           secret:
             secretName: {{ .Values.credential.secretName }}

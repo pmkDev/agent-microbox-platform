@@ -16,7 +16,7 @@ AMP (Agent Microbox Platform) is a self-hosted AI platform on k3s. It runs a RAG
 - Tests first at agreed seams (`/tdd`). Security behaviour is proven by a test, never by a comment.
 - A test that needs KVM fails when KVM is missing. Never skip it, never mark it ignored to get green.
 - New services are written in Python. agent-microbox stays in Rust and is consumed as a pinned, signed release.
-- Real secrets never live in the repo, on the developer machine or in WSL2. Use obvious dummies (`dummy-secret-0000`) in tests, fixtures and local config. Real values are injected at deploy time, only into the key proxy.
+- Real secrets never live in the repo, and never in a file, a Secret or an environment variable on the developer machine or in WSL2. Use obvious dummies (`dummy-secret-0000`) in tests, fixtures and local config. Real values are injected at deploy time, only into the key proxy. The one real credential a local cluster may hold is the short-lived token of `deploy/upstream.sh claude`, in the memory of the key proxy's pod only ([ADR-0006](docs/adr/0006-no-real-credential-on-developer-machine.md), [docs/real-claude.md](docs/real-claude.md)).
 - No new dependency without a reason in the PR description.
 - Update the affected doc in the same PR as the behaviour change.
 - Do not modify `.github/workflows/` unless the ticket explicitly asks for it.
@@ -60,6 +60,7 @@ git ls-files -z -- '*.sh' setup teardown | xargs -0 --no-run-if-empty shellcheck
 # Platform (T2: needs Docker, sudo and systemd, or a running k3s)
 ./setup --non-interactive --mode lite         # k3s, images, one helmfile apply, smoke test
 ./teardown --non-interactive                  # removes everything setup created
+deploy/upstream.sh [claude|mock|identity]     # which model answers; claude costs money (docs/real-claude.md)
 
 # Supply chain
 cargo deny --locked check                     # advisories, licenses, sources (deny.toml)

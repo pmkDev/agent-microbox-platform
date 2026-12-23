@@ -112,6 +112,36 @@ amp_secret_apply() {
   } | amp_kubectl "$verb" --filename - >/dev/null
 }
 
+# One count_tokens request from the PII service's pod (the key proxy's only allowed
+# caller) through the key proxy to its upstream: free, and no model runs. Prints the
+# status, the error type and the count as JSON, never a body or a header.
+amp_probe_key_proxy() {
+  amp_kubectl exec --namespace amp deploy/amp-pii-service --container pii-service -- python -c '
+import json, urllib.error, urllib.request
+body = json.dumps({"model": "claude-haiku-5-5",
+                   "messages": [{"role": "user", "content": "Say hello."}]}).encode()
+request = urllib.request.Request(
+    "http://amp-key-proxy.amp.svc:8080/v1/messages/count_tokens", data=body, method="POST",
+    headers={"content-type": "application/json", "anthropic-version": "2023-06-01"})
+status, answer = None, {}
+try:
+    with urllib.request.urlopen(request, timeout=30) as response:
+        status, answer = response.status, json.load(response)
+except urllib.error.HTTPError as error:
+    status = error.code
+    try:
+        answer = json.load(error)
+    except ValueError:
+        pass
+except OSError as error:
+    answer = {"error": {"type": type(error).__name__}}
+error = answer.get("error") if isinstance(answer, dict) else None
+print(json.dumps({"status": status,
+                  "error": error.get("type") if isinstance(error, dict) else None,
+                  "input_tokens": answer.get("input_tokens") if isinstance(answer, dict) else None}))
+'
+}
+
 amp_k3s_version() { k3s --version 2>/dev/null | awk 'NR == 1 { print $3 }'; }
 
 # --- Pinned tools -----------------------------------------------------------------------

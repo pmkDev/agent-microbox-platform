@@ -302,3 +302,43 @@ def test_amp_eval_runs_the_eval_without_the_sandbox_service(tmp_path: Path) -> N
 
     assert code == 2  # it reached `amp eval pii`, which needs the spaCy models
     assert "amp-pii-models install" in err.getvalue()
+
+
+@pytest.mark.parametrize(
+    ("name", "shown"),
+    [
+        ("mock", "model upstream: mock (scripted answers, no cost)"),
+        ("ollama", "model upstream: ollama (a local model, no cost)"),
+        ("anthropic", "model upstream: anthropic (real Claude: this run costs money)"),
+        (None, "model upstream: unknown"),
+    ],
+)
+def test_amp_run_shows_the_active_upstream_before_the_run_starts(
+    tmp_path: Path, backend: FakeBackend, workspace: list[str], name: str | None, shown: str
+) -> None:
+    agents, upstream = tmp_path / "agents.toml", tmp_path / "upstream"
+    agents.write_text(AGENTS_TOML)
+    if name is not None:
+        upstream.write_text(name)
+    app = create_app(
+        agents_file=agents, backend=backend, store=InMemoryObjectStore(), upstream_file=upstream
+    )
+    order: list[str] = []
+
+    class Err(io.StringIO):
+        def write(self, text: str) -> int:
+            order.append(text.strip())
+            return super().write(text)
+
+    with TestClient(app) as client:
+
+        def record(request: object) -> None:
+            order.append(f"{getattr(request, 'method', '')} {getattr(request, 'url', '')}")
+
+        client.event_hooks["request"].append(record)
+        argv = ["run", "--agent", "claude-code", *workspace, "--task", "true"]
+        assert main(argv, client=client, out=io.StringIO(), err=Err()) == 0  # type: ignore[arg-type]
+
+    announced = order.index(f"amp: {shown}")
+    started = next(i for i, entry in enumerate(order) if entry.startswith("POST"))
+    assert announced < started

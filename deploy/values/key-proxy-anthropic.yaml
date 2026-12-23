@@ -1,10 +1,10 @@
-# The key proxy's upstream for the CI evidence workflow's real-model run
-# (docs/ci-evidence.md): Anthropic's API, with the short-lived federated token as
-# `Authorization: Bearer`. Only CI applies it, after ./setup, with
-#   helm upgrade amp-key-proxy deploy/charts/amp-key-proxy --reuse-values --values <this>
-# (.github/ci-evidence/evidence.sh); ./setup never offers it, and nothing on a developer
-# machine holds a real credential (ADR-0006). The credential Secret is not touched here:
-# the workflow writes the token into it while the run lasts.
+# The key proxy's upstream when it is Anthropic's API, with a short-lived federated token
+# as `Authorization: Bearer`. ./setup never applies it. Two things do, after ./setup, with
+# `helm upgrade amp-key-proxy`:
+#   - deploy/upstream.sh claude, on a local cluster (docs/real-claude.md): the token comes
+#     from the pod's own refresher (`federation` in the chart's values);
+#   - .github/ci-evidence/evidence.sh, in CI (docs/ci-evidence.md): the workflow writes the
+#     token into the credential Secret while the run lasts.
 upstream:
   name: anthropic
   url: https://api.anthropic.com

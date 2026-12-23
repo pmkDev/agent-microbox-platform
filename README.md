@@ -14,7 +14,7 @@ AMP is built on [agent-microbox](https://github.com/pmkDev/agent-microbox), whic
 
 ## Highlights
 
-- **No agent ever holds a real key.** Every model call goes through a PII service, which pseudonymizes personal data, and a key proxy, the only holder of a credential. Agents and developer machines see only `dummy-secret-0000`.
+- **No agent ever holds a real key.** Every model call goes through a PII service, which pseudonymizes personal data, and a key proxy, the only holder of a credential. Agents see only `dummy-secret-0000`, and so does a developer machine unless you switch on [real Claude](docs/real-claude.md), whose short-lived token stays in the key proxy's memory.
 - **Agents run in microVMs with deny-by-default egress.** A malicious agent that tries to send the workspace out or hunts for the key is stopped, and the platform records the attempt.
 - **One command from a fresh machine.** `./setup` installs k3s, builds the images, deploys the platform and verifies it end to end; a second run changes nothing.
 - **Quality is measured, not assumed.** A PII eval and a RAG eval gate every pull request; a weekly real-model eval on Claude and behavioral drift alerts watch what the gate cannot.
@@ -94,6 +94,8 @@ cd agent-microbox-platform
 ./setup --upstream ollama        # Ollama on an NVIDIA GPU as the model upstream
 ./setup --help
 ```
+
+The mock model answers by default, at no cost and without an account. To switch to real Claude without storing a key, and back: [docs/real-claude.md](docs/real-claude.md).
 
 Machine sizes, timings, the prerequisites on Linux and every step: [docs/setup.md](docs/setup.md#before-you-start).
 
@@ -181,7 +183,7 @@ AMP is a personal project, designed and decided by its maintainer and implemente
 
 ## Documentation
 
-[Spec](docs/spec/) · [Setup](docs/setup.md) · [Limits](docs/limits.md) · [Evidence](docs/evidence/README.md) · [Evals](docs/evals.md) · [microVM backend](docs/microvm-backend.md) · [Container backend](docs/container-backend.md) · [Sandbox service](docs/sandbox-service.md) · [Live demo](docs/live-demo.md) · [CI evidence](docs/ci-evidence.md) · [Decisions](docs/adr/) · [Security](SECURITY.md)
+[Spec](docs/spec/) · [Setup](docs/setup.md) · [Limits](docs/limits.md) · [Evidence](docs/evidence/README.md) · [Evals](docs/evals.md) · [microVM backend](docs/microvm-backend.md) · [Container backend](docs/container-backend.md) · [Sandbox service](docs/sandbox-service.md) · [Live demo](docs/live-demo.md) · [CI evidence](docs/ci-evidence.md) · [Real Claude](docs/real-claude.md) · [Decisions](docs/adr/) · [Security](SECURITY.md)
 
 ## License
 

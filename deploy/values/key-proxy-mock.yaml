@@ -1,0 +1,24 @@
+# The mock model as the key proxy's upstream, spelled out: what deploy/upstream.sh mock
+# applies on top of the release's values, so that nothing of key-proxy-anthropic.yaml and
+# the federation stays. Equal to the chart's defaults, which ./setup applies (a T1 test in
+# packages/amp-charts keeps the two equal).
+upstream:
+  name: mock
+  url: http://amp-mock-model.amp.svc:8080
+  countTokens: true
+  egress:
+    to:
+      - podSelector:
+          matchLabels:
+            app.kubernetes.io/name: amp-mock-model
+    ports:
+      - {port: 8080, protocol: TCP}
+credential:
+  enabled: true
+  header: x-api-key
+federation:
+  enabled: false
+  ruleId: ""
+  organizationId: ""
+  serviceAccountId: ""
+  workspaceId: ""

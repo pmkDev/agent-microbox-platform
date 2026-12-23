@@ -502,3 +502,29 @@ def test_the_service_does_not_start_when_microbox_would_run_as_the_agent_uid(
 
     assert stopped.value.code == 2
     assert "guest agent UID" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("name", ["mock", "ollama", "anthropic"])
+def test_the_service_names_the_active_model_upstream(
+    tmp_path: Path, agents_file: Path, backend: FakeBackend, store: InMemoryObjectStore, name: str
+) -> None:
+    # The file is the key proxy chart's ConfigMap, mounted; the kubelet replaces it when the
+    # upstream is switched, without a restart of this service.
+    upstream = tmp_path / "upstream"
+    upstream.write_text("mock\n")
+    app = create_app(agents_file=agents_file, backend=backend, store=store, upstream_file=upstream)
+    with TestClient(app) as client:
+        upstream.write_text(f"{name}\n")
+        assert client.get("/upstream").json() == {"name": name}
+
+
+def test_an_upstream_the_service_cannot_tell_is_null_not_a_guess(
+    tmp_path: Path, agents_file: Path, backend: FakeBackend, store: InMemoryObjectStore
+) -> None:
+    app = create_app(
+        agents_file=agents_file, backend=backend, store=store, upstream_file=tmp_path / "missing"
+    )
+    with TestClient(app) as client:
+        assert client.get("/upstream").json() == {"name": None}
+    with TestClient(create_app(agents_file=agents_file, backend=backend, store=store)) as client:
+        assert client.get("/upstream").json() == {"name": None}

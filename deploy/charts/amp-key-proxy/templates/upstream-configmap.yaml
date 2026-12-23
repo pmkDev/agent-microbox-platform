@@ -1,0 +1,10 @@
+# The active upstream's name, for the sandbox service, which shows it before a run starts
+# (`GET /upstream`, `amp run`). A name only: the key proxy's own configuration is in the
+# ConfigMap {{ .Release.Name }}, which nothing but the key proxy mounts.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}-upstream
+  labels: {{- include "amp-key-proxy.labels" . | nindent 4 }}
+data:
+  name: {{ .Values.upstream.name | quote }}

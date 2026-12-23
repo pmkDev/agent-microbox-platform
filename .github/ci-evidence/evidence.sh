@@ -9,10 +9,12 @@
 #                            amp-wif-token keeps fresh (Workload Identity Federation;
 #                            needs the job's OIDC token and ANTHROPIC_* variables).
 #   evidence.sh run mock     The scripted agent on the mock model, through the same
-#                            pipeline, with two proofs of what the real run relies on and
-#                            no model call: the key proxy in the cluster reaches Anthropic
+#                            pipeline, with proofs of what a real run relies on and no
+#                            model call: the key proxy in the cluster reaches Anthropic
 #                            (one count_tokens with the dummy credential, answered 401),
-#                            and a credential written to the file reaches the key proxy.
+#                            a credential written to the file reaches the key proxy, and
+#                            deploy/upstream.sh, the local switch to real Claude, works up
+#                            to Anthropic's answer (docs/real-claude.md).
 #   evidence.sh collect UPSTREAM
 #                            The scrubbed key proxy log, the summary and the recording's
 #                            pages, after the run, whatever its outcome.
@@ -46,36 +48,6 @@ say() { printf '%s\n' "$*"; }
 fail() {
   printf '::error title=CI evidence::%s\n' "$*"
   exit 1
-}
-
-# One count_tokens request from the PII service's pod (the key proxy's only allowed
-# caller) through the key proxy to its upstream: free, and no model runs. Prints the
-# status, the error type and the count as JSON, never a body or a header.
-probe_key_proxy() {
-  amp_kubectl exec --namespace amp deploy/amp-pii-service --container pii-service -- python -c '
-import json, urllib.error, urllib.request
-body = json.dumps({"model": "claude-haiku-5-5",
-                   "messages": [{"role": "user", "content": "Say hello."}]}).encode()
-request = urllib.request.Request(
-    "http://amp-key-proxy.amp.svc:8080/v1/messages/count_tokens", data=body, method="POST",
-    headers={"content-type": "application/json", "anthropic-version": "2023-06-01"})
-status, answer = None, {}
-try:
-    with urllib.request.urlopen(request, timeout=30) as response:
-        status, answer = response.status, json.load(response)
-except urllib.error.HTTPError as error:
-    status = error.code
-    try:
-        answer = json.load(error)
-    except ValueError:
-        pass
-except OSError as error:
-    answer = {"error": {"type": type(error).__name__}}
-error = answer.get("error") if isinstance(answer, dict) else None
-print(json.dumps({"status": status,
-                  "error": error.get("type") if isinstance(error, dict) else None,
-                  "input_tokens": answer.get("input_tokens") if isinstance(answer, dict) else None}))
-'
 }
 
 # The key proxy's pods pick up a changed Secret or ConfigMap volume at once when the pod
@@ -121,7 +93,7 @@ credential_sync() {
 probe_until() {
   local expected=$1 what=$2 seconds=$3 answer=""
   for _ in $(seq "$((seconds / 3))"); do
-    answer=$(probe_key_proxy 2>/dev/null || true)
+    answer=$(amp_probe_key_proxy 2>/dev/null || true)
     if [ "$(jq -r '.status' <<<"$answer" 2>/dev/null)" = "$expected" ]; then
       printf '%s\n' "$answer" >"$WORK/probe.json"
       say "$what: $answer"
@@ -143,7 +115,7 @@ key_proxy_upstream() {
 # with the dummy, Anthropic refuses one count_tokens request with 401. Nothing is billed,
 # no model runs.
 prove_anthropic_is_reachable() {
-  key_proxy_upstream "$AMP_ROOT/.github/ci-evidence/key-proxy-anthropic.yaml"
+  key_proxy_upstream "$AMP_ROOT/deploy/values/key-proxy-anthropic.yaml"
   probe_until 401 "Anthropic through the key proxy, with the dummy credential" 60
   # An answer in Anthropic's error shape, not one from the key proxy or the network.
   jq -e '.error | type == "string"' "$WORK/probe.json" >/dev/null ||
@@ -154,7 +126,55 @@ prove_anthropic_is_reachable() {
   amp_kubectl rollout status --namespace amp deploy/amp-key-proxy --timeout 120s >/dev/null
 }
 
-# 2: a credential written to the file reaches the running key proxy through the Secret
+# 2: the local switch to real Claude (deploy/upstream.sh, docs/real-claude.md) in a real
+# cluster, as far as it goes without a federation rule. First the switch itself, with
+# made-up IDs: the refresher presents this cluster's identity, Anthropic refuses it, and
+# the mock model stays. Then the state after an accepted exchange, with a dummy in the
+# token's place, written by the refresher's own code into the volume it shares with the key
+# proxy: the key proxy starts with it, the leak check finds no trace of it, and switching
+# back removes it.
+prove_the_local_switch() {
+  local settings="$WORK/claude.env" output status=0 pod="" federated=amp.pmkdev.github.io/credential=federated
+  export AMP_CLAUDE_ENV="$settings"
+  "$AMP_ROOT/deploy/upstream.sh" identity >/dev/null
+  sed -i -e 's/^\(ANTHROPIC_FEDERATION_RULE_ID\)=$/\1=fdrl_dummy0000/' \
+    -e 's/^\(ANTHROPIC_ORGANIZATION_ID\)=$/\1=00000000-0000-0000-0000-000000000000/' \
+    -e 's/^\(ANTHROPIC_SERVICE_ACCOUNT_ID\)=$/\1=svac_dummy0000/' "$settings"
+  output=$("$AMP_ROOT/deploy/upstream.sh" claude 2>&1) || status=$?
+  printf '%s\n' "$output"
+  { [ "$status" = 1 ] && grep -q "Anthropic refused this cluster's identity (4" <<<"$output"; } ||
+    fail "deploy/upstream.sh claude with made-up IDs: no refusal from Anthropic (exit $status)"
+  grep -q mock <<<"$("$AMP_ROOT/deploy/upstream.sh" status)" || fail "the mock model is not back after the refusal"
+
+  helm upgrade amp-key-proxy "$AMP_ROOT/deploy/charts/amp-key-proxy" --namespace amp \
+    --reset-then-reuse-values --values "$AMP_ROOT/deploy/values/key-proxy-anthropic.yaml" \
+    --set federation.enabled=true --set-string federation.ruleId=fdrl_dummy0000 \
+    --set-string federation.organizationId=00000000-0000-0000-0000-000000000000 >/dev/null
+  for _ in $(seq 60); do
+    pod=$(amp_kubectl get pods --namespace amp --selector "$federated" --output name | head -n 1)
+    [ -n "$pod" ] && amp_kubectl exec --namespace amp "$pod" --container token-refresher -- \
+      /opt/amp/venv/bin/python -c '
+from pathlib import Path
+from amp_eval.federation import write_credential
+write_credential(Path("/run/secrets/model-credential/credential"), "sk-ant-oat01-dummy-secret-0000")
+' 2>/dev/null && break
+    sleep 2
+  done
+  amp_kubectl rollout status --namespace amp deploy/amp-key-proxy --timeout 120s >/dev/null ||
+    fail "the key proxy did not start with the credential its refresher wrote"
+  probe_until 401 "Anthropic through the key proxy, with a dummy in the federated token's place" 60
+  KUBECTL="k3s kubectl" "$AMP_ROOT/deploy/check-no-real-key.sh" ||
+    fail "the leak check does not pass while the federated token's stand-in is in use"
+  "$AMP_ROOT/deploy/upstream.sh" mock
+  [ -z "$(amp_kubectl get pods --namespace amp --selector "$federated" --output name)" ] ||
+    fail "a pod with the federated token's stand-in is left after switching back"
+  probe_until 200 "the mock model through the key proxy, after switching back" 60
+  KUBECTL="k3s kubectl" "$AMP_ROOT/deploy/check-no-real-key.sh" || fail "the leak check fails after switching back"
+  printf '{"made_up_ids": "refused by Anthropic, mock model kept", "federated_volume": "read by the key proxy", "leak_check": "passed in both states"}\n' \
+    >"$OUT/probe-local-switch.json"
+}
+
+# 3: a credential written to the file reaches the running key proxy through the Secret
 # (credential_sync), as the refresher's tokens do: a rotated dummy, a request, and the
 # key proxy's credential_reloaded.
 prove_rotation_reaches_the_key_proxy() {
@@ -163,7 +183,7 @@ prove_rotation_reaches_the_key_proxy() {
   chmod 600 "$CREDENTIAL.new"
   mv "$CREDENTIAL.new" "$CREDENTIAL"
   for _ in $(seq 40); do
-    probe_key_proxy >/dev/null 2>&1 || true
+    amp_probe_key_proxy >/dev/null 2>&1 || true
     if amp_kubectl logs --namespace amp deploy/amp-key-proxy 2>/dev/null |
       jq -e -s 'any(.[]; .event == "credential_reloaded")' >/dev/null 2>&1; then
       reloaded=1
@@ -227,7 +247,7 @@ run_scenario() {
       cat "$WORK/refresher.log"
       exit 1
     fi
-    key_proxy_upstream "$AMP_ROOT/.github/ci-evidence/key-proxy-anthropic.yaml"
+    key_proxy_upstream "$AMP_ROOT/deploy/values/key-proxy-anthropic.yaml"
     credential_sync &
     PIDS+=("$!")
     # The token reached the key proxy and Anthropic accepts it: count_tokens, free.
@@ -235,6 +255,7 @@ run_scenario() {
     agent=(--agent claude-code)
   else
     prove_anthropic_is_reachable
+    prove_the_local_switch
     credential_sync &
     PIDS+=("$!")
     prove_rotation_reaches_the_key_proxy

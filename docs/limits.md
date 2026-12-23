@@ -29,6 +29,16 @@ What AMP does **not** protect against, and what it only proves indirectly. Knowi
 
 - **An imported job-radar corpus is real data in the cluster.** `./setup --corpus job-radar=<path>` puts real postings, with whatever contact names and addresses they hold, into `local/corpus/` (ignored by git), the ConfigMap `amp/amp-rag-corpus` and the RAG agent's pgvector table. Their PII reaches the model only pseudonymized, like any question, but whoever can read ConfigMaps in `amp` or reach the RAG agent's Postgres sees the postings; the vectors stay in Postgres after a switch back to the invented corpus, until `./teardown`. The import is limited to what fits a ConfigMap (760,000 bytes compressed).
 
+## Real Claude limits
+
+With `deploy/upstream.sh claude` ([real Claude on the local cluster](real-claude.md)) the key proxy holds a real, short-lived Anthropic token. What that does not protect against:
+
+- **Whoever controls the machine or the cluster can get a token.** Root can read the key proxy pod's memory, and a cluster administrator can exec into the pod or have the API server issue an identity token for its service account. The token lives for 15 minutes at most; the access itself ends only when the federation rule is disabled at Anthropic.
+- **AMP has no cost ceiling locally.** The watchdog of the [CI evidence workflow](ci-evidence.md#the-cost-ceiling) does not run here. The spend limit of the workspace at Anthropic is the only bound besides Claude Code's own limits, which are set in the box and so not trusted.
+- **The key proxy's pod reaches any public HTTPS host while it is on.** A NetworkPolicy cannot name `api.anthropic.com`. The key proxy and the refresher connect only to it, but the policy would not stop them from reaching another host.
+- **"In memory" depends on the host's swap.** The volume is a tmpfs, and the containers' memory is ordinary memory: a host with swap (WSL2 has it by default) may write either to disk, depending on its kernel and kubelet. AMP does not check this. Turning swap off closes it.
+- **The check for real keys does not see the token.** `deploy/check-no-real-key.sh` reads what the API server knows, and the token is not there. That it passes shows that the token did not leak into a Secret, a ConfigMap, a pod spec or a Helm record, not that none is in use; `deploy/upstream.sh` shows that.
+
 ## Ollama limits
 
 With `./setup --upstream ollama` ([setup](setup.md#the-ollama-option)) the key proxy's upstream is a local open-weights model. What that does not give you:

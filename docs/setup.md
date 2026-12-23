@@ -229,6 +229,10 @@ The images add about 1.6 GB to download (Grafana 0.5 GB, ClickHouse 0.3 GB, Lang
 
 Without `--corpus`, the invented corpus is used: the ConfigMap goes, the agent restarts on the corpus in its image, and `local/corpus/` stays until `./teardown`. A compressed import over 760,000 bytes does not fit a ConfigMap (1 MiB, base64-encoded); setup stops and asks for a smaller snapshot. The imported postings carry no PII labels and never take part in an eval; real-data results are not public evidence.
 
+## Real Claude
+
+`./setup` never switches to real Claude. On a deployed platform `deploy/upstream.sh claude` does, without a stored key, and `deploy/upstream.sh mock` switches back: [Real Claude on the local cluster](real-claude.md). While it is on, `./setup` stops at step 4b, because its smoke tests would cost money. `local/claude.env` holds the IDs of the setup at Anthropic (no secret); `./teardown` leaves it, so that a new cluster only needs its keys registered.
+
 ## The Ollama option
 
 `./setup --upstream ollama` makes Ollama on this machine the key proxy's upstream, so coding agents and the RAG agent run against a real open-weights model, with no key anywhere (spec, user story 11). It needs an NVIDIA GPU that `nvidia-smi` sees (on WSL2, through the Windows driver). Without `--upstream`, setup asks when it finds a GPU and defaults to the mock model; the choice is kept for later runs.

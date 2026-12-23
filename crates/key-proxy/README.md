@@ -31,6 +31,7 @@ count_tokens = true                   # whether the upstream supports count_toke
 file = "/run/secrets/model-credential"
 header = "x-api-key"                  # x-api-key: <credential>, for an API key
 # header = "authorization"            # authorization: Bearer <credential>, for a federated token
+                                      # (docs/real-claude.md, docs/ci-evidence.md)
 
 [kill_switch]                         # optional: without it the proxy has no kill switch
 file = "/run/amp/kill-switch/state"   # active or released; no file: released

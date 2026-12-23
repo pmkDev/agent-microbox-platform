@@ -4,11 +4,16 @@ Anthropic's documented Workload Identity Federation exchange (``POST /v1/oauth/t
 the RFC 7523 ``jwt-bearer`` grant) and GitHub's OIDC token endpoint are fakes here,
 behind an HTTP mock transport; the clock and the sleep are fakes too. The refresher's
 only output is the key proxy's credential file.
+
+On a local cluster the identity is the pod's own service-account token, a file the kubelet
+rotates (docs/real-claude.md).
 """
 
 import io
 import json
 import stat
+import subprocess
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -19,6 +24,7 @@ from amp_eval.federation import (
     ExchangeError,
     FederationConfig,
     GitHubOidc,
+    IdentityTokenFile,
     TokenRefresher,
 )
 
@@ -226,3 +232,130 @@ def test_the_federation_is_configured_only_with_rule_and_organization() -> None:
             "ANTHROPIC_WORKSPACE_ID": WORKSPACE,
         }
     ) == FederationConfig(RULE, ORG, None, WORKSPACE)
+
+
+def cluster_refresher(
+    fakes: Fakes, identity: Path, credential: Path, time: FakeTime, log: io.StringIO | None = None
+) -> TokenRefresher:
+    """The refresher as the key proxy's pod runs it, with the pod's projected token."""
+    return TokenRefresher(
+        config(),
+        identity=IdentityTokenFile(identity).token,
+        credential_file=credential,
+        http=fakes.http(),
+        clock=time.clock,
+        sleep=time.sleep,
+        log=log if log is not None else io.StringIO(),
+    )
+
+
+def test_the_clusters_identity_token_is_exchanged_and_read_again_after_its_rotation(
+    tmp_path: Path,
+) -> None:
+    fakes, time = Fakes(), FakeTime()
+    identity, credential = tmp_path / "token", tmp_path / "credential"
+    identity.write_text("jwt-cluster-1\n")
+    refresher = cluster_refresher(fakes, identity, credential, time)
+
+    refresher.refresh()
+    identity.write_text("jwt-cluster-2\n")
+    refresher.refresh()
+
+    assert [e["assertion"] for e in fakes.exchanges] == ["jwt-cluster-1", "jwt-cluster-2"]
+    assert credential.read_text() == "sk-ant-oat01-dummy-0002\n"
+
+
+def test_an_identity_token_anthropic_answered_is_not_presented_again(tmp_path: Path) -> None:
+    # Anthropic accepts each identity token once; the kubelet replaces the file later.
+    fakes, time, log = Fakes(), FakeTime(), io.StringIO()
+    identity, credential = tmp_path / "token", tmp_path / "credential"
+    identity.write_text("jwt-cluster-1")
+    refreshes = iter(range(3))
+    cluster_refresher(fakes, identity, credential, time, log).run(
+        stop=lambda: next(refreshes, None) is None
+    )
+
+    assert [e["assertion"] for e in fakes.exchanges] == ["jwt-cluster-1"]
+    assert time.slept == [480.0, 5.0, 5.0]
+    assert credential.read_text() == "sk-ant-oat01-dummy-0001\n"
+    assert json.loads(log.getvalue().splitlines()[-1]) == {
+        "event": "refresh_failed",
+        "step": "the identity token",
+        "status": None,
+        "error": "not rotated yet",
+    }
+
+
+def test_a_refused_identity_token_is_not_presented_again_either(tmp_path: Path) -> None:
+    fakes, identity = Fakes(exchange_status=[401]), tmp_path / "token"
+    identity.write_text("jwt-cluster-1")
+    refreshes = iter(range(3))
+    cluster_refresher(fakes, identity, tmp_path / "credential", FakeTime()).run(
+        stop=lambda: next(refreshes, None) is None
+    )
+    assert len(fakes.exchanges) == 1
+
+
+@pytest.mark.parametrize("status", [429, 503])
+def test_an_identity_token_is_presented_again_when_anthropic_was_busy(
+    tmp_path: Path, status: int
+) -> None:
+    fakes, identity = Fakes(exchange_status=[status, 200]), tmp_path / "token"
+    identity.write_text("jwt-cluster-1")
+    refreshes = iter(range(2))
+    cluster_refresher(fakes, identity, tmp_path / "credential", FakeTime()).run(
+        stop=lambda: next(refreshes, None) is None
+    )
+    assert [e["assertion"] for e in fakes.exchanges] == ["jwt-cluster-1", "jwt-cluster-1"]
+
+
+def test_an_identity_token_is_presented_again_when_anthropic_was_unreachable(
+    tmp_path: Path,
+) -> None:
+    attempts: list[str] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        attempts.append(json.loads(request.content)["assertion"])
+        raise httpx2.ConnectError("no route", request=request)
+
+    identity = tmp_path / "token"
+    identity.write_text("jwt-cluster-1")
+    refreshes = iter(range(2))
+    TokenRefresher(
+        config(),
+        identity=IdentityTokenFile(identity).token,
+        credential_file=tmp_path / "credential",
+        http=httpx2.Client(transport=httpx2.MockTransport(handler)),
+        sleep=FakeTime().sleep,
+        log=io.StringIO(),
+    ).run(stop=lambda: next(refreshes, None) is None)
+    assert attempts == ["jwt-cluster-1", "jwt-cluster-1"]
+
+
+@pytest.mark.parametrize("content", [None, "", "  \n"])
+def test_a_missing_or_empty_identity_token_is_a_failed_refresh(
+    tmp_path: Path, content: str | None
+) -> None:
+    identity = tmp_path / "token"
+    if content is not None:
+        identity.write_text(content)
+    fakes = Fakes()
+    with pytest.raises(ExchangeError, match="the identity token"):
+        cluster_refresher(fakes, identity, tmp_path / "credential", FakeTime()).refresh()
+    assert fakes.exchanges == []
+
+
+def test_the_refresher_loads_without_the_evals_dependencies() -> None:
+    # The CLI image runs it in the key proxy's pod with amp-eval's code but none of its
+    # dependencies (packages/amp-cli/Dockerfile): only httpx2 is there.
+    code = (
+        "import sys\n"
+        "class Refuse:\n"
+        "    def find_spec(self, name, path=None, target=None):\n"
+        "        if name.split('.')[0] in {'anthropic', 'langfuse', 'spacy', 'presidio_analyzer',"
+        " 'amp_pii_service', 'amp_rag_agent', 'amp_mock_model', 'amp_corpus'}:\n"
+        "            raise ImportError(name)\n"
+        "sys.meta_path.insert(0, Refuse())\n"
+        "import amp_eval.federation\n"
+    )
+    subprocess.run([sys.executable, "-c", code], check=True)  # noqa: S603
