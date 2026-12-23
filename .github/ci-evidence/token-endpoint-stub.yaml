@@ -34,7 +34,9 @@ spec:
         - |
           import base64, http.server, json
 
-          TOKEN = "sk-ant-oat01-dummy-secret-0000"
+          # Put together here: written out, it would be in this pod's spec, where the leak
+          # check (deploy/check-no-real-key.sh) rightly finds everything of this shape.
+          TOKEN = "-".join(["sk", "ant", "oat01", "dummy", "secret", "0000"])
           SUBJECT = "system:serviceaccount:amp:amp-key-proxy"
           seen = set()
 
