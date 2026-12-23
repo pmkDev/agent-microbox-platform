@@ -18,6 +18,7 @@ credential:
   header: x-api-key
 federation:
   enabled: false
+  url: https://api.anthropic.com
   ruleId: ""
   organizationId: ""
   serviceAccountId: ""

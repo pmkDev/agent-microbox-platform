@@ -14,7 +14,8 @@
 #                            (one count_tokens with the dummy credential, answered 401),
 #                            a credential written to the file reaches the key proxy, and
 #                            deploy/upstream.sh, the local switch to real Claude, works up
-#                            to Anthropic's answer (docs/real-claude.md).
+#                            to Anthropic's answer, and with a stand-in for Anthropic
+#                            beyond it (docs/real-claude.md).
 #   evidence.sh collect UPSTREAM
 #                            The scrubbed key proxy log, the summary and the recording's
 #                            pages, after the run, whatever its outcome.
@@ -127,14 +128,14 @@ prove_anthropic_is_reachable() {
 }
 
 # 2: the local switch to real Claude (deploy/upstream.sh, docs/real-claude.md) in a real
-# cluster, as far as it goes without a federation rule. First the switch itself, with
-# made-up IDs: the refresher sends this cluster's identity token, Anthropic refuses the IDs
-# (400, so it does not come to judge the identity), and the mock model stays. Then the state after an accepted exchange, with a dummy in the
-# token's place, written by the refresher's own code into the volume it shares with the key
-# proxy: the key proxy starts with it, the leak check finds no trace of it, and switching
-# back removes it.
+# cluster, as far as it goes without an account. First the switch itself, with made-up
+# IDs: the refresher sends this cluster's identity token to Anthropic, which refuses the
+# IDs (400, so it does not come to judge the identity), and the mock model stays. Then a
+# whole exchange with a stand-in for Anthropic (token-endpoint-stub.yaml): the kubelet's
+# identity token goes in, the token that comes out reaches the upstream through the key
+# proxy, the leak check finds no trace of it, and switching back removes it.
 prove_the_local_switch() {
-  local settings="$WORK/claude.env" output status=0 pod="" federated=amp.pmkdev.github.io/credential=federated
+  local settings="$WORK/claude.env" output status=0 image stub federated=amp.pmkdev.github.io/credential=federated
   export AMP_CLAUDE_ENV="$settings"
   "$AMP_ROOT/deploy/upstream.sh" identity >/dev/null
   sed -i -e 's/^\(ANTHROPIC_FEDERATION_RULE_ID\)=$/\1=fdrl_dummy0000/' \
@@ -148,31 +149,38 @@ prove_the_local_switch() {
     fail "deploy/upstream.sh claude did not switch back after the refusal"
   grep -q mock <<<"$("$AMP_ROOT/deploy/upstream.sh" status)" || fail "the mock model is not back after the refusal"
 
+  image=$(amp_kubectl get configmap amp-smoke --namespace amp-runs --output jsonpath='{.data.image}')
+  sed "s|IMAGE|$image|" "$AMP_ROOT/.github/ci-evidence/token-endpoint-stub.yaml" |
+    amp_kubectl apply --filename - >/dev/null
+  amp_kubectl wait --namespace amp --for=jsonpath='{.status.phase}'=Running \
+    pod/amp-token-endpoint-stub --timeout=120s >/dev/null
+  stub="http://$(amp_kubectl get pod --namespace amp amp-token-endpoint-stub --output jsonpath='{.status.podIP}'):8080"
   helm upgrade amp-key-proxy "$AMP_ROOT/deploy/charts/amp-key-proxy" --namespace amp \
-    --reset-then-reuse-values --values "$AMP_ROOT/deploy/values/key-proxy-anthropic.yaml" \
-    --set federation.enabled=true --set-string federation.ruleId=fdrl_dummy0000 \
+    --reset-then-reuse-values --values "$AMP_ROOT/deploy/values/key-proxy-mock.yaml" \
+    --set-string "upstream.url=$stub" --set-string credential.header=authorization \
+    --set federation.enabled=true --set-string "federation.url=$stub" \
+    --set-string federation.ruleId=fdrl_dummy0000 \
     --set-string federation.organizationId=00000000-0000-0000-0000-000000000000 >/dev/null
-  for _ in $(seq 60); do
-    pod=$(amp_kubectl get pods --namespace amp --selector "$federated" --output name | head -n 1)
-    [ -n "$pod" ] && amp_kubectl exec --namespace amp "$pod" --container token-refresher -- \
-      /opt/amp/venv/bin/python -c '
-from pathlib import Path
-from amp_eval.federation import write_credential
-write_credential(Path("/run/secrets/model-credential/credential"), "sk-ant-oat01-dummy-secret-0000")
-' 2>/dev/null && break
-    sleep 2
-  done
-  amp_kubectl rollout status --namespace amp deploy/amp-key-proxy --timeout 120s >/dev/null ||
-    fail "the key proxy did not start with the credential its refresher wrote"
-  probe_until 401 "Anthropic through the key proxy, with a dummy in the federated token's place" 60
+  if ! amp_kubectl rollout status --namespace amp deploy/amp-key-proxy --timeout 180s >/dev/null; then
+    amp_kubectl logs --namespace amp --selector "$federated" --container token-refresher || true
+    amp_kubectl logs --namespace amp amp-token-endpoint-stub || true
+    fail "the key proxy did not start with the token its refresher got"
+  fi
+  # 4900 tokens is the stand-in's answer, which it gives only for the token it handed out.
+  probe_until 200 "the stand-in for Anthropic through the key proxy, with the exchanged token" 60
+  [ "$(jq -r .input_tokens "$WORK/probe.json")" = 4900 ] || fail "not the stand-in's answer: $(cat "$WORK/probe.json")"
+  # The release says mock, a pod still holds a token: the status must not promise "no cost".
+  grep -q "still holds a real token" <<<"$("$AMP_ROOT/deploy/upstream.sh" status 2>&1)" ||
+    fail "deploy/upstream.sh status does not see the pod that holds a token"
   KUBECTL="k3s kubectl" "$AMP_ROOT/deploy/check-no-real-key.sh" ||
-    fail "the leak check does not pass while the federated token's stand-in is in use"
+    fail "the leak check does not pass while the exchanged token is in use"
   "$AMP_ROOT/deploy/upstream.sh" mock
   [ -z "$(amp_kubectl get pods --namespace amp --selector "$federated" --output name)" ] ||
-    fail "a pod with the federated token's stand-in is left after switching back"
+    fail "a pod with the exchanged token is left after switching back"
+  amp_kubectl delete pod --namespace amp amp-token-endpoint-stub >/dev/null
   probe_until 200 "the mock model through the key proxy, after switching back" 60
   KUBECTL="k3s kubectl" "$AMP_ROOT/deploy/check-no-real-key.sh" || fail "the leak check fails after switching back"
-  printf '{"made_up_ids": "refused by Anthropic before it judged the identity, mock model kept", "federated_volume": "read by the key proxy", "leak_check": "passed in both states"}\n' \
+  printf '{"made_up_ids": "refused by Anthropic before it judged the identity, mock model kept", "exchange_with_a_stand_in": "token reached the upstream through the key proxy", "leak_check": "passed in both states"}\n' \
     >"$OUT/probe-local-switch.json"
 }
 

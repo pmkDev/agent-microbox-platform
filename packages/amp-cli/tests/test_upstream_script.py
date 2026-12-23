@@ -13,6 +13,9 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[3]
 SCRIPT = ROOT / "deploy" / "upstream.sh"
+#: The token refresher's log lines. Its own tests compare them with what the binary writes
+#: (crates/token-refresher/tests/refresher.rs), so both sides hold the same format.
+LOG_LINES = ROOT / "crates" / "token-refresher" / "tests" / "fixtures"
 
 RULE = "fdrl_dummy0000"
 ORGANIZATION = "00000000-0000-0000-0000-000000000000"
@@ -26,11 +29,11 @@ AMP_CLUSTER_KEY_ID=key-one
 """
 
 #: k3s kubectl against a cluster kept in files: the upstream, the refresher's log, the
-#: count_tokens probe's status. It logs every call. ``lingers`` is how many more times the
-#: pod with the token is still there after a switch back; with ``stuck`` the key proxy's new
-#: pod never gets ready.
+#: status the count_tokens probe gets (the probe's own code runs). It logs every call.
+#: ``lingers`` is how many more times the pod with the token is still there after a switch
+#: back; with ``stuck`` the key proxy's new pod never gets ready.
 K3S = """#!{python}
-import json, os, pathlib, sys
+import io, json, os, pathlib, sys, urllib.error, urllib.request
 cluster = pathlib.Path(os.environ["CLUSTER"])
 arguments = sys.argv[2:]
 line = " ".join(arguments)
@@ -60,7 +63,19 @@ elif line.startswith("logs"):
 elif line.startswith("rollout status"):
     sys.exit(1 if (cluster / "stuck").exists() or (real and not accepted) else 0)
 elif line.startswith("exec") and "amp-pii-service" in line:
-    print(json.dumps({{"status": int((cluster / "probe").read_text()), "error": None}}))
+    def urlopen(request, timeout):
+        # The first status in the file is used up; the last one stays.
+        status, _, later = (cluster / "probe").read_text().partition(" ")
+        if later:
+            (cluster / "probe").write_text(later)
+        if status != "200":
+            body = io.BytesIO(b'{{"type": "error", "error": {{"type": "some_error"}}}}')
+            raise urllib.error.HTTPError(request.full_url, int(status), "", {{}}, body)
+        answer = io.BytesIO(b'{{"input_tokens": 3}}')
+        answer.status = 200
+        return answer
+    urllib.request.urlopen = urlopen
+    exec(arguments[-1])
 elif line.startswith("exec") and "amp-sandbox-service" in line:
     print((cluster / "upstream").read_text())
 elif line.startswith("get secrets") or line.startswith("get secret"):
@@ -105,6 +120,11 @@ class Cluster:
 
     def set(self, name: str, value: str) -> None:
         (self.directory / name).write_text(value)
+
+    def log(self, fixture: str) -> None:
+        """The refresher failed so, and has waited for the next identity token since."""
+        waiting = '{"event":"waiting_for_identity_token"}\n'
+        self.set("refresher.log", (LOG_LINES / fixture).read_text() + waiting)
 
     def upstream(self) -> str:
         return (self.directory / "upstream").read_text()
@@ -235,11 +255,7 @@ def test_a_refused_exchange_leaves_the_mock_model_and_names_the_usual_reasons(
     cluster: Cluster,
 ) -> None:
     cluster.configure()
-    cluster.set(
-        "refresher.log",
-        '{"event": "refresh_failed", "step": "the token exchange", "status": 401,'
-        ' "error": "authentication_error"}\n',
-    )
+    cluster.log("refused.jsonl")
 
     status, output = cluster.run("claude")
 
@@ -258,11 +274,7 @@ def test_ids_anthropic_does_not_know_are_named_as_the_reason_not_the_clusters_ke
 ) -> None:
     # What Anthropic answered to made-up IDs in CI: it never came to judge the identity.
     cluster.configure()
-    cluster.set(
-        "refresher.log",
-        '{"event": "refresh_failed", "step": "the token exchange", "status": 400,'
-        ' "error": "invalid_request_error"}\n',
-    )
+    cluster.log("unknown-ids.jsonl")
 
     status, output = cluster.run("claude")
 
@@ -276,16 +288,12 @@ def test_ids_anthropic_does_not_know_are_named_as_the_reason_not_the_clusters_ke
 
 def test_no_answer_from_anthropic_leaves_the_mock_model(cluster: Cluster) -> None:
     cluster.configure()
-    cluster.set(
-        "refresher.log",
-        '{"event": "refresh_failed", "step": "the token exchange", "status": null,'
-        ' "error": "ConnectError"}\n',
-    )
+    cluster.log("unreachable.jsonl")
 
     status, output = cluster.run("claude")
 
     assert status == 1
-    assert "ConnectError" in output
+    assert "unreachable" in output
     assert cluster.upstream() == "mock"
     assert "The mock model is the upstream, as before." in output
 
@@ -303,6 +311,37 @@ def test_a_token_that_anthropic_does_not_accept_for_the_api_leaves_the_mock_mode
     assert "403" in output
     assert cluster.upstream() == "mock"
     assert "The mock model is the upstream, as before." in output
+
+
+def test_after_the_machine_slept_it_waits_for_the_next_token(cluster: Cluster) -> None:
+    cluster.configure()
+    cluster.set("upstream", "anthropic")
+    cluster.set("accepted", "")
+    cluster.set("probe", "401 200")  # the old token has expired, then comes the next
+
+    status, output = cluster.run("claude")
+
+    assert status == 0, output
+    assert cluster.upstream() == "anthropic"
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        '{"status": 401, "error": "authentication_error"}',
+        '{"error":"authentication_error","event":"refresh_failed","status":401}',
+    ],
+)
+def test_the_script_reads_a_field_wherever_it_stands(line: str) -> None:
+    code = '. "$1/deploy/lib.sh"; amp_json_field "$2" <<<"$3"'
+    for field, value in (("status", "401"), ("error", "authentication_error")):
+        done = subprocess.run(  # noqa: S603
+            ["/bin/bash", "-c", "AMP_ROOT=$1; " + code, "read", str(ROOT), field, line],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        assert done.stdout == value + "\n"
 
 
 def test_mock_switches_back_and_restores_the_dummy(cluster: Cluster) -> None:

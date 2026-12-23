@@ -9,9 +9,9 @@
 #   deploy/upstream.sh identity   print this cluster's identity for the one-time setup at
 #                                 Anthropic, and again after a new cluster
 #
-# With real Claude the key proxy's pod gets a second container, the token refresher, which
-# exchanges the pod's own identity for short-lived Anthropic tokens. A token lives only in
-# that pod's memory: never on this machine's disk, in a Secret, in Helm's records or in
+# With real Claude the key proxy's pod gets a second container, the token refresher
+# (crates/token-refresher), which exchanges the pod's own identity for short-lived
+# Anthropic tokens. A token lives only in that pod's memory: never on this machine's disk, in a Secret, in Helm's records or in
 # this script. Switching back removes the pod and the token with it.
 #
 # A switch that fails, or is interrupted, goes back to the mock model.
@@ -234,18 +234,19 @@ check_cluster() {
       "The rule, the service account and the IDs stay ($GUIDE, A new cluster)."
 }
 
-# The refresher's last failure as "<status> <error>"; nothing without one.
+# The refresher's last failure to get a token, as "<status> <error>"; nothing without one.
 last_refusal() {
-  local pod
+  local pod line
   pod=$(federated_pods 2>/dev/null | head -n 1)
   [ -n "$pod" ] || return 0
-  amp_kubectl logs --namespace amp "$pod" --container token-refresher 2>/dev/null |
-    sed -n 's/^{"event": "refresh_failed", .*"status": \([^,]*\), "error": "\([^"]*\)"}$/\1 \2/p' |
-    grep -v 'not rotated yet$' | tail -n 1 || true
+  line=$(amp_kubectl logs --namespace amp "$pod" --container token-refresher 2>/dev/null |
+    grep '"refresh_failed"' | tail -n 1 || true)
+  [ -n "$line" ] || return 0
+  printf '%s %s' "$(amp_json_field status <<<"$line")" "$(amp_json_field error <<<"$line")"
 }
 
 to_claude() {
-  local name refusal="" deadline status
+  local name refusal="" deadline status=""
   require_platform
   name=$(active_upstream)
   case $name in
@@ -289,16 +290,18 @@ to_claude() {
         "Look: KUBECONFIG=$AMP_KUBECONFIG k3s kubectl get pods --namespace amp"
     sleep 1
   done
-  # Free, and no model runs: Anthropic accepts the token for the API itself.
-  status=""
-  for _ in 1 2 3; do
-    status=$(amp_probe_key_proxy 2>/dev/null | sed -n 's/^{"status": \([^,]*\),.*/\1/p' || true)
+  # Free, and no model runs: Anthropic accepts the token for the API itself. A 401 can also
+  # be a token that expired while the machine slept, when real Claude was on already: the
+  # refresher replaces it as soon as the kubelet has a new identity token, so wait for that.
+  while :; do
+    status=$(amp_probe_key_proxy 2>/dev/null | amp_json_field status || true)
     [ "$status" = 200 ] && break
+    if [ "$SECONDS" -ge "$deadline" ] || ! [[ $status =~ ^(401|None|null|)$ ]]; then
+      amp_die "Anthropic gave a token but does not accept it for the API (HTTP ${status:-no answer})" \
+        "Check the rule's scope (workspace:developer), the workspace and its spend limit."
+    fi
     sleep 2
   done
-  [ "$status" = 200 ] ||
-    amp_die "Anthropic gave a token but does not accept it for the API (HTTP ${status:-no answer})" \
-      "Check the rule's scope (workspace:developer), the workspace and its spend limit."
   switching=0
   announce anthropic
   amp_did "the upstream is $(describe anthropic)"

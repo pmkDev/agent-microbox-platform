@@ -312,6 +312,7 @@ amp_upstream_configure
 amp_step "AMP images"
 images=(
   "key-proxy crates/key-proxy/Dockerfile"
+  "token-refresher crates/token-refresher/Dockerfile"
   "mock-model packages/amp-mock-model/Dockerfile"
   "pii-service packages/amp-pii-service/Dockerfile"
   "sandbox-service packages/amp-sandbox-service/Dockerfile"

@@ -9,7 +9,7 @@ deploy/upstream.sh mock       # back to the mock model
 deploy/upstream.sh identity   # this cluster's identity, for the setup at Anthropic
 ```
 
-Status: the switch, its refusals and the way back are tested without an account, in CI up to Anthropic's own refusal of made-up IDs ([what is proven](#what-is-proven)). **A run with real Claude on a local cluster has not been recorded yet**: it needs the setup below.
+Status: the switch, its refusals and the way back are tested without an account, in CI up to Anthropic's own refusal of made-up IDs ([what is proven](#what-is-proven)). **A run with real Claude on a local cluster has not been recorded yet**: it needs the setup below (ticket [#72](https://github.com/pmkDev/agent-microbox-platform/issues/72)).
 
 ## The one-time setup at Anthropic
 
@@ -88,7 +88,7 @@ The rollback may bring real Claude back, so the second command is needed in ever
 
 ## Where the token lives
 
-`deploy/upstream.sh claude` adds a second container to the key proxy's pod, the token refresher (`amp-wif-token`, the one CI uses).
+`deploy/upstream.sh claude` adds a second container to the key proxy's pod, the token refresher ([`crates/token-refresher`](../crates/token-refresher/README.md)): Rust, in an image without a shell, as the key proxy is.
 
 - The kubelet gives the refresher, and only it, an identity token of the pod's service account, valid for ten minutes and only for the audience `https://api.anthropic.com`.
 - The refresher exchanges it for an Anthropic token and writes that into a volume in memory which only the pod's two containers mount. The key proxy reads it there and sends it to `https://api.anthropic.com` only.
@@ -97,18 +97,18 @@ The rollback may bring real Claude back, so the second command is needed in ever
 
 ### Lifetimes
 
-Anthropic accepts each identity token once, and its own token lives for the shorter of the rule's 900 seconds and twice what is left of the identity token. The kubelet replaces the identity token after about eight of its ten minutes. The refresher asks for the next Anthropic token two minutes before the old one expires; if the kubelet has no new identity token yet, it waits for it and does not present the old one again. If the refresher's container restarts, the key proxy goes on with the token it has.
+Anthropic accepts each identity token once, and its own token lives for the shorter of the rule's 900 seconds and twice what is left of the identity token. The kubelet replaces the identity token after about eight of its ten minutes. The refresher asks for the next Anthropic token two minutes before the old one expires; if the kubelet has no new identity token yet, it waits for it and does not present the old one again. If the refresher's container restarts, the key proxy goes on with the token it has. After the machine slept, the token may have expired: the refresher notices within seconds and asks for a new one as soon as the kubelet has a new identity token, a minute or two after waking.
 
 ## Plan credits
 
-Whether the monthly API credits of a Max or Team plan cover federated tokens is **not known yet**. Anthropic's pages (read on 2026-12-23) say that all Claude API usage in the Console organization linked to the plan draws from the credits ([API credits](https://platform.claude.com/docs/en/about-claude/api-credits-for-subscribers)), and that `claude -p` is covered with an API key of that organization ([support article](https://support.claude.com/en/articles/17154008-api-credits-for-max-and-team-plans)); neither names federated tokens. To find out: note the balance under Promotional credits on the Console's Billing page, run the coding scenario, and compare. Then replace this paragraph with the result.
+Whether the monthly API credits of a Max or Team plan cover federated tokens is **not known yet**. Anthropic's pages (read on 2026-12-23) say that all Claude API usage in the Console organization linked to the plan draws from the credits ([API credits](https://platform.claude.com/docs/en/about-claude/api-credits-for-subscribers)), and that `claude -p` is covered with an API key of that organization ([support article](https://support.claude.com/en/articles/17154008-api-credits-for-max-and-team-plans)); neither names federated tokens. To find out: note the balance under Promotional credits on the Console's Billing page, run the coding scenario, and compare. Then replace this paragraph with the result (ticket [#72](https://github.com/pmkDev/agent-microbox-platform/issues/72)).
 
 ## What is proven
 
 | Claim | Where |
 |---|---|
-| The refresher exchanges the pod's identity token, never presents one twice, and logs no token | T1, `packages/amp-eval/tests/test_federation.py` |
+| The refresher exchanges the pod's identity token, never presents one twice, stays up after a refusal, exchanges at once after the machine slept, and logs no token | T1, `crates/token-refresher` against a stand-in for Anthropic |
 | The token's only place is the pod's memory; only the refresher holds the identity; switching back leaves nothing | T1 on the rendered chart, `packages/amp-charts/tests/test_key_proxy_federation.py` |
 | Missing setup, a new cluster, a refusal and a token the API does not accept each say what is wrong and leave the mock model | T1 with stand-ins, `packages/amp-cli/tests/test_upstream_script.py` |
-| In a real cluster the refresher reaches Anthropic with the identity token, made-up IDs are refused (400, before the identity is judged) and the mock model stays; the key proxy starts with what the refresher wrote; the leak check passes in both states; switching back removes the pod | T2, the mock path of the [CI evidence workflow](ci-evidence.md#the-mock-path) |
-| Anthropic accepts a local cluster's identity, and the coding scenario runs with real Claude | **not yet**: needs the setup above |
+| In a real cluster made-up IDs are refused by Anthropic (400, before the identity is judged) and the mock model stays. With a stand-in for Anthropic the whole way works: the kubelet's identity token is exchanged, and the token reaches the upstream through the key proxy; the leak check passes in both states; switching back removes the pod | T2, the mock path of the [CI evidence workflow](ci-evidence.md#the-mock-path) |
+| Anthropic accepts a local cluster's identity, and the coding scenario runs with real Claude | **not yet**: needs the setup above ([#72](https://github.com/pmkDev/agent-microbox-platform/issues/72)) |

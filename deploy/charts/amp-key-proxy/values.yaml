@@ -43,8 +43,10 @@ credential:
 # Helm record and on no disk, and goes with the pod. The IDs are not secrets.
 federation:
   enabled: false
-  # AMP's CLI image, which holds the refresher (packages/amp-cli/Dockerfile); image.tag above.
-  repository: localhost/amp/cli
+  # The refresher's own image (crates/token-refresher), like the key proxy's; image.tag above.
+  repository: localhost/amp/token-refresher
+  # Where the exchange happens. Only a T2 proof with a stand-in ever sets another.
+  url: https://api.anthropic.com
   ruleId: ""
   organizationId: ""
   serviceAccountId: ""
@@ -56,8 +58,8 @@ federation:
   # Kubernetes's minimum. The kubelet replaces it after about 80% of its lifetime.
   identityTokenSeconds: 600
   resources:
-    requests: {cpu: 10m, memory: 48Mi}
-    limits: {memory: 128Mi}
+    requests: {cpu: 10m, memory: 16Mi}
+    limits: {memory: 64Mi}
 
 # The kill switch (amp kill): a ConfigMap, <release>-kill-switch, that the proxy watches.
 # While its key `state` is `active`, the proxy refuses every call with 503 and forwards

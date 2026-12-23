@@ -119,6 +119,11 @@ amp_deployed_upstream() {
     --output 'jsonpath={.data.name}'
 }
 
+# amp_json_field <name>: that field of each flat JSON object on stdin, one per line,
+# whatever the order of the fields; a string without its quotes. For values without a quote,
+# a comma or a brace in them: the token refresher's log lines and the probe below.
+amp_json_field() { sed -n 's/.*"'"$1"'": *"\{0,1\}\([^",}]*\).*/\1/p'; }
+
 # One count_tokens request from the PII service's pod (the key proxy's only allowed
 # caller) through the key proxy to its upstream: free, and no model runs. Prints the
 # status, the error type and the count as JSON, never a body or a header.

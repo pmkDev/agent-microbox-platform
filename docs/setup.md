@@ -118,7 +118,7 @@ One chart per AMP service under [`deploy/charts/`](../deploy/charts/) and one he
 |---|---|---|
 | `amp-base` | `amp-base` | Default deny (ingress and egress) and cluster DNS for both namespaces, the `forwarder` service account in `amp-runs`, and run pods' egress to the PII service. |
 | `amp-mock-model` | `amp-mock-model` | The mock model, the key proxy's upstream. As a service it echoes messages that start with `Echo: `. |
-| `amp-key-proxy` | `amp-key-proxy` | The key proxy, its configuration, and the credential mounted from `amp-model-credential`. |
+| `amp-key-proxy` | `amp-key-proxy` | The key proxy, its configuration, and the credential mounted from `amp-model-credential`; with [real Claude](real-claude.md) the token refresher beside it, and no Secret. |
 | `amp-pii-redis` | `cloudpirates/redis` 0.42.6 | Redis for the pseudonym mapping: one instance, no persistence, no password. |
 | `amp-pii-service` | `amp-pii-service` | The PII service, a cluster role that can only create TokenReviews, and the policy that closes its Redis to everyone else. |
 | `amp-rag-postgres` | `cloudpirates/postgres` 0.24.1 | Postgres with pgvector (the image CI pins), no persistence: the RAG agent ingests the corpus at every start. |
@@ -288,6 +288,7 @@ Pull requests (from forks too) build and scan only: no push, no signature, no OI
 | Image | Built from | Used by |
 |---|---|---|
 | `ghcr.io/pmkdev/amp-key-proxy` | `crates/key-proxy/Dockerfile` | the key proxy |
+| `ghcr.io/pmkdev/amp-token-refresher` | `crates/token-refresher/Dockerfile` | the key proxy's pod, with [real Claude](real-claude.md) |
 | `ghcr.io/pmkdev/amp-forwarder` | `crates/forwarder/Dockerfile` | full mode's run pods |
 | `ghcr.io/pmkdev/amp-mock-model` | `packages/amp-mock-model/Dockerfile` | the mock model |
 | `ghcr.io/pmkdev/amp-pii-service` | `packages/amp-pii-service/Dockerfile` | the PII service (and the live demo's) |

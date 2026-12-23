@@ -20,7 +20,7 @@ Rejected routes:
 - Each run's Job pod has a **forwarder** on loopback. The box reaches it as `host.microsandbox.internal:<port>` through a typed host-service rule with a CA scoped to that upstream, added to agent-microbox by its own ADR and contract test.
 - The forwarder drops the agent's authentication, adds `X-Run-Id` and the pod's projected, audience-bound service-account token, and passes the call to the **PII service**.
 - The PII service pseudonymizes the request and re-identifies the response, also while it streams, and passes the call to the **key proxy**.
-- The key proxy is the only component that holds a real credential. It injects it and reaches only its configured upstream.
+- The key proxy is the only component that holds a real credential. It injects it and reaches only its configured upstream. (Amended 2026-12-23, ticket #49: with real Claude on a local cluster a second container in the key proxy's pod, the **token refresher**, holds the pod's identity token, exchanges it, and holds each short-lived Anthropic token until it has handed it over. The key proxy stays the only component that uses a real credential, and nothing outside its pod ever has one: [ADR-0006](0006-no-real-credential-on-developer-machine.md#amendment-2026-12-23-real-claude-on-the-local-cluster-without-a-stored-key).)
 - The agent holds a dummy key only. The RAG agent enters at the PII service with its in-cluster identity.
 - NetworkPolicies: forwarder egress only to the PII service; key proxy ingress only from the PII service, egress only to the upstream.
 

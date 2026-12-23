@@ -34,7 +34,7 @@ Anyone reading the repository later must be able to follow how a feature came ab
 
 ## Commands
 
-Python is a uv workspace: shared libraries and services are members under `packages/` (`packages/amp-common` holds shared helpers). Rust is a Cargo workspace under `crates/` (`crates/amp-secret` holds the secret type for the credential path, `crates/amp-hop` what the key proxy and the forwarder share). Each service has a `Dockerfile` next to it; `deploy/` holds the Helm charts, `deploy/helmfile.yaml` and what `./setup` and `./teardown` share ([docs/setup.md](docs/setup.md)).
+Python is a uv workspace: shared libraries and services are members under `packages/` (`packages/amp-common` holds shared helpers). Rust is a Cargo workspace under `crates/` (`crates/amp-secret` holds the secret type for the credential path, `crates/amp-hop` what the key proxy, the token refresher and the forwarder share). Each service has a `Dockerfile` next to it; `deploy/` holds the Helm charts, `deploy/helmfile.yaml` and what `./setup` and `./teardown` share ([docs/setup.md](docs/setup.md)).
 
 ```sh
 # Python

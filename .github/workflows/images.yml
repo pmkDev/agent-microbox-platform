@@ -54,6 +54,7 @@ jobs:
         # backend's sandbox image, which wrangler builds from its Dockerfile.
         include:
           - {name: key-proxy, dockerfile: crates/key-proxy/Dockerfile, context: .}
+          - {name: token-refresher, dockerfile: crates/token-refresher/Dockerfile, context: .}
           - {name: forwarder, dockerfile: crates/forwarder/Dockerfile, context: .}
           - {name: mock-model, dockerfile: packages/amp-mock-model/Dockerfile, context: .}
           - {name: pii-service, dockerfile: packages/amp-pii-service/Dockerfile, context: .}
@@ -164,7 +165,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        name: [key-proxy, forwarder, mock-model, pii-service, sandbox-service, exporter, rag-agent, cli, microvm-runner, sandbox-image]
+        name: [key-proxy, token-refresher, forwarder, mock-model, pii-service, sandbox-service, exporter, rag-agent, cli, microvm-runner, sandbox-image]
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -274,7 +275,7 @@ jobs:
         id: verify
         env:
           GH_TOKEN: ${{ github.token }}
-          IMAGES: key-proxy forwarder mock-model pii-service sandbox-service exporter rag-agent cli microvm-runner sandbox-image
+          IMAGES: key-proxy token-refresher forwarder mock-model pii-service sandbox-service exporter rag-agent cli microvm-runner sandbox-image
           IDENTITY: https://github.com/pmkDev/agent-microbox-platform/.github/workflows/images.yml@refs/heads/main
           ISSUER: https://token.actions.githubusercontent.com
           SIGNER_REPOSITORY: pmkDev/agent-microbox-platform

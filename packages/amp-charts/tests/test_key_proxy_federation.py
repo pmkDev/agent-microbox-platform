@@ -97,26 +97,48 @@ def test_the_refresher_runs_beside_the_key_proxy_under_the_same_restrictions(
 
     assert refresher["restartPolicy"] == "Always"  # a sidecar: started first, kept running
     assert refresher["securityContext"] == proxy["securityContext"]
-    assert refresher["image"] == "localhost/amp/cli:src-test"
-    environment = {entry["name"]: entry["value"] for entry in refresher["env"]}
-    assert environment["ANTHROPIC_FEDERATION_RULE_ID"] == "fdrl_dummy0000"
-    token = environment["ANTHROPIC_IDENTITY_TOKEN_FILE"]
-    assert token == mounts(refresher)["identity"]["mountPath"] + "/token"
+    assert refresher["image"] == "localhost/amp/token-refresher:src-test"
+    assert "env" not in refresher
+    # No shell in its image: the probe is the binary itself, with the configuration the
+    # image's entry point names (crates/token-refresher/Dockerfile).
+    probe = refresher["startupProbe"]["exec"]["command"]
+    assert probe[1:] == ["--config", "/etc/token-refresher/config.toml", "--check"]
+    entry_point = ", ".join(f'"{word}"' for word in probe[:-1])
+    dockerfile = DEPLOY.parent / "crates" / "token-refresher" / "Dockerfile"
+    assert f"ENTRYPOINT [{entry_point}]" in dockerfile.read_text()
+
+
+def toml(manifests: list[dict[str, Any]], configmap: str) -> dict[str, Any]:
+    [found] = [
+        m for m in manifests if m["kind"] == "ConfigMap" and m["metadata"]["name"] == configmap
+    ]
+    return tomllib.loads(found["data"]["config.toml"])
+
+
+def test_the_refresher_sends_the_identity_to_anthropic_and_nowhere_else(
+    helm: Path, switched: tuple[Path, Path]
+) -> None:
+    manifests = key_proxy(helm, *switched)
+    config = toml(manifests, "amp-key-proxy-token-refresher")
+    [refresher] = pod_spec(manifests)["initContainers"]
+
+    assert config["exchange"] == {
+        "url": "https://api.anthropic.com",
+        "federation_rule_id": "fdrl_dummy0000",
+        "organization_id": "00000000-0000-0000-0000-000000000000",
+        "service_account_id": "svac_dummy0000",
+    }
+    assert config["identity_token_file"] == mounts(refresher)["identity"]["mountPath"] + "/token"
 
 
 def test_the_key_proxy_reads_the_file_the_refresher_writes(
     helm: Path, switched: tuple[Path, Path]
 ) -> None:
     manifests = key_proxy(helm, *switched)
-    [configmap] = [
-        m
-        for m in manifests
-        if m["kind"] == "ConfigMap" and m["metadata"]["name"] == "amp-key-proxy"
-    ]
-    config = tomllib.loads(configmap["data"]["config.toml"])
-    [refresher] = pod_spec(manifests)["initContainers"]
+    config = toml(manifests, "amp-key-proxy")
+    refresher = toml(manifests, "amp-key-proxy-token-refresher")
 
-    assert refresher["args"] == ["--credential-file", config["credential"]["file"]]
+    assert refresher["credential_file"] == config["credential"]["file"]
     assert config["credential"]["header"] == "authorization"
 
 

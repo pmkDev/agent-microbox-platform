@@ -28,3 +28,6 @@ upstream:
 credential:
   enabled: true
   header: authorization
+# Where the token refresher sends the pod's identity, when `federation` is on.
+federation:
+  url: https://api.anthropic.com

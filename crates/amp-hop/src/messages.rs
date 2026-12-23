@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use http_body_util::combinators::BoxBody;
 use http_body_util::{BodyExt, Full};
-use hyper::body::{Bytes, Incoming};
+use hyper::body::{Body, Bytes, Incoming};
 use hyper::header::{self, HeaderMap, HeaderName, HeaderValue};
 use hyper::{Method, Response, StatusCode};
 use hyper_rustls::{HttpsConnector, HttpsConnectorBuilder};
@@ -48,11 +48,15 @@ const MAX_LOGGED_PATH: usize = 256;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub type HopBody = BoxBody<Bytes, hyper::Error>;
-pub type HopClient = Client<HttpsConnector<HttpConnector>, Incoming>;
+pub type HopClient<B = Incoming> = Client<HttpsConnector<HttpConnector>, B>;
 
 /// Builds the client a hop forwards with: HTTP/1.1, plain or TLS (rustls with the system's
 /// roots).
-pub fn client() -> std::io::Result<HopClient> {
+pub fn client<B>() -> std::io::Result<HopClient<B>>
+where
+    B: Body + Send,
+    B::Data: Send,
+{
     let mut http = HttpConnector::new();
     http.enforce_http(false);
     http.set_connect_timeout(Some(CONNECT_TIMEOUT));

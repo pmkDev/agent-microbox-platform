@@ -17,6 +17,9 @@ spec:
         {{- end }}
       annotations:
         checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+        {{- if .Values.federation.enabled }}
+        checksum/token-refresher: {{ include (print $.Template.BasePath "/token-refresher-configmap.yaml") . | sha256sum }}
+        {{- end }}
     spec:
       serviceAccountName: {{ .Release.Name }}
       automountServiceAccountToken: false
@@ -30,17 +33,9 @@ spec:
           image: {{ printf "%s:%s" .Values.federation.repository (required "image.tag is set by ./setup (helmfile state value images.tag)" .Values.image.tag) }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           restartPolicy: Always
-          command: [/opt/amp/venv/bin/amp-wif-token]
-          args: [--credential-file, /run/secrets/model-credential/{{ .Values.credential.secretKey }}]
-          env:
-            - {name: ANTHROPIC_IDENTITY_TOKEN_FILE, value: /var/run/secrets/anthropic.com/token}
-            - {name: ANTHROPIC_FEDERATION_RULE_ID, value: {{ required "federation.ruleId" .Values.federation.ruleId | quote }}}
-            - {name: ANTHROPIC_ORGANIZATION_ID, value: {{ required "federation.organizationId" .Values.federation.organizationId | quote }}}
-            - {name: ANTHROPIC_SERVICE_ACCOUNT_ID, value: {{ .Values.federation.serviceAccountId | quote }}}
-            - {name: ANTHROPIC_WORKSPACE_ID, value: {{ .Values.federation.workspaceId | quote }}}
           startupProbe:
             exec:
-              command: [test, -s, /run/secrets/model-credential/{{ .Values.credential.secretKey }}]
+              command: [/usr/local/bin/token-refresher, --config, /etc/token-refresher/config.toml, --check]
             periodSeconds: 2
             # 20 minutes: a restart would present the same identity token again, which
             # Anthropic accepts only once. deploy/upstream.sh gives up long before.
@@ -48,6 +43,7 @@ spec:
           securityContext: {{- include "amp-key-proxy.containerSecurityContext" . | nindent 12 }}
           resources: {{- toYaml .Values.federation.resources | nindent 12 }}
           volumeMounts:
+            - {name: token-refresher, mountPath: /etc/token-refresher, readOnly: true}
             - {name: identity, mountPath: /var/run/secrets/anthropic.com, readOnly: true}
             - {name: credential, mountPath: /run/secrets/model-credential}
       {{- end }}
@@ -81,6 +77,9 @@ spec:
         # Written by the refresher, read by the key proxy; in memory, gone with the pod.
         - name: credential
           emptyDir: {medium: Memory, sizeLimit: 1Mi}
+        - name: token-refresher
+          configMap:
+            name: {{ .Release.Name }}-token-refresher
         # This pod's identity, for Anthropic only and for the refresher only.
         - name: identity
           projected:

@@ -645,6 +645,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "token-refresher"
+version = "0.1.0"
+dependencies = [
+ "amp-hop",
+ "amp-secret",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "serde",
+ "serde_json",
+ "tokio",
+ "zeroize",
+]
+
+[[package]]
 name = "tokio"
 version = "1.54.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"

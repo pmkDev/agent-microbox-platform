@@ -205,7 +205,7 @@ def test_every_image_amp_builds_is_published_under_one_name() -> None:
     assert {image["dockerfile"] for image in built} == dockerfiles
     assert len(set(names)) == len(names)
     # ./setup's images keep their names: localhost/amp/<name> is ghcr.io/pmkdev/amp-<name>.
-    assert len(setup) == 9
+    assert len(setup) == 10
     assert setup.items() <= {(image["name"], image["dockerfile"]) for image in built}
     assert _jobs()["publish"]["strategy"]["matrix"]["name"] == names
     assert (

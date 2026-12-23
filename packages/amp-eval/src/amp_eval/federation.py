@@ -1,18 +1,10 @@
-"""The token refresher: Workload Identity Federation for the key proxy.
+"""The token refresher: Workload Identity Federation for the key proxy in CI.
 
 ``amp-wif-token --credential-file PATH`` keeps the key proxy's credential file holding a
-short-lived Anthropic access token. It runs in two places, which differ only in where the
-identity token comes from:
-
-- **In CI** the identity is the job's, from GitHub's OIDC token endpoint (below).
-- **In a cluster** (``deploy/upstream.sh claude``) it is a sidecar of the key proxy, and
-  the identity is the pod's own: ``ANTHROPIC_IDENTITY_TOKEN_FILE`` names its projected
-  service-account token, which the kubelet replaces before it expires
-  (manage-claude/wif-providers/kubernetes).
-
-In CI it follows what Anthropic documents for GitHub Actions (platform.claude.com/docs:
-manage-claude/wif-providers/github-actions, manage-claude/wif-reference "Token exchange
-request", manage-claude/workload-identity-federation "Token lifetime and refresh"):
+short-lived Anthropic access token, obtained the way Anthropic documents for GitHub
+Actions (platform.claude.com/docs: manage-claude/wif-providers/github-actions,
+manage-claude/wif-reference "Token exchange request", manage-claude/
+workload-identity-federation "Token lifetime and refresh"):
 
 1. A fresh GitHub OIDC token from the job's token endpoint: ``GET
    $ACTIONS_ID_TOKEN_REQUEST_URL&audience=https://api.anthropic.com`` with
@@ -30,13 +22,6 @@ request", manage-claude/workload-identity-federation "Token lifetime and refresh
    twice as long as the GitHub token presented (about five minutes), and GitHub tokens
    carry a ``jti`` that Anthropic accepts only once, so every exchange fetches a new one.
    A failed refresh is retried after five seconds, again with a new GitHub token.
-
-Kubernetes's tokens carry a ``jti`` too, but the kubelet decides when a new one is there.
-An identity token that Anthropic answered is therefore never presented again: the
-refresher waits for the next one, while the Anthropic token it already has stays valid
-(docs/real-claude.md, Lifetimes). One that never got an answer, or only "busy" (429 or
-5xx), is presented again. A sidecar does not exit when its first exchange fails: started
-again, it would present the same token.
 
 The token is never printed or logged; the log names only events, ``expires_in`` and
 ``scope``. With ``--actions-mask`` each new token is first registered with the Actions
@@ -138,22 +123,6 @@ def _error_of(response: httpx2.Response) -> tuple[str, str]:
     return (kind if isinstance(kind, str) else ""), (message if isinstance(message, str) else "")
 
 
-class IdentityTokenFile:
-    """The identity token in ``path``, read again on every call: the kubelet replaces it."""
-
-    def __init__(self, path: Path) -> None:
-        self._path = path
-
-    def token(self) -> str:
-        try:
-            token = self._path.read_text(encoding="ascii").strip()
-        except (OSError, UnicodeDecodeError) as problem:
-            raise ExchangeError("the identity token", None, type(problem).__name__) from None
-        if not token:
-            raise ExchangeError("the identity token", None, "empty")
-        return token
-
-
 class GitHubOidc:
     """A new GitHub Actions OIDC token for ``audience`` on every call."""
 
@@ -222,8 +191,6 @@ class TokenRefresher:
         self._sleep = sleep
         self._log = log
         self._on_token = on_token
-        #: The last identity token Anthropic answered for: accepted once, so spent.
-        self._spent: str | None = None
 
     def _event(self, event: str, **fields: object) -> None:
         print(json.dumps({"event": event, **fields}), file=self._log, flush=True)
@@ -232,15 +199,11 @@ class TokenRefresher:
         """One exchange; the credential file holds the new token. Returns the seconds
         until the next refresh is due. Raises :class:`ExchangeError`."""
         assertion = self._identity()
-        if assertion == self._spent:
-            raise ExchangeError("the identity token", None, "not rotated yet")
         url = self._config.api_base.rstrip("/") + "/v1/oauth/token"
         try:
             response = self._http.post(url, json=self._config.grant(assertion))
         except httpx2.HTTPError as problem:
             raise ExchangeError("the token exchange", None, type(problem).__name__) from None
-        if response.status_code != 429 and response.status_code < 500:
-            self._spent = assertion
         if response.status_code != 200:
             kind, message = _error_of(response)
             raise ExchangeError("the token exchange", response.status_code, kind, message)
@@ -264,7 +227,7 @@ class TokenRefresher:
         return float(expires_in) - min(REFRESH_MARGIN_SECONDS, expires_in / 2)
 
     def run(self, stop: Callable[[], bool], *, first_wait: float | None = None) -> None:
-        """Refresh until ``stop()``; after a failure, retry soon."""
+        """Refresh until ``stop()``; after a failure, retry soon with a new GitHub token."""
         if first_wait is not None:
             self._sleep(first_wait)
         while not stop():
@@ -299,13 +262,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             file=sys.stderr,
         )
         return EXIT_NOT_CONFIGURED
-    identity_file = os.environ.get("ANTHROPIC_IDENTITY_TOKEN_FILE", "")
     request_url = os.environ.get("ACTIONS_ID_TOKEN_REQUEST_URL", "")
     request_token = os.environ.get("ACTIONS_ID_TOKEN_REQUEST_TOKEN", "")
-    if not identity_file and not (request_url and request_token):
+    if not request_url or not request_token:
         print(
-            "amp-wif-token: no identity: neither ANTHROPIC_IDENTITY_TOKEN_FILE nor a GitHub "
-            "OIDC token endpoint (in CI the job needs id-token: write)",
+            "amp-wif-token: no GitHub OIDC token endpoint; the job needs id-token: write",
             file=sys.stderr,
         )
         return EXIT_NOT_CONFIGURED
@@ -321,22 +282,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
     with httpx2.Client(timeout=_TIMEOUT_SECONDS, trust_env=False) as http:
-        identity = (
-            IdentityTokenFile(Path(identity_file)).token
-            if identity_file
-            else GitHubOidc(request_url, request_token, AUDIENCE, http).token
-        )
         refresher = TokenRefresher(
             config,
-            identity=identity,
+            identity=GitHubOidc(request_url, request_token, AUDIENCE, http).token,
             credential_file=args.credential_file,
             http=http,
             sleep=lambda seconds: (stopping.wait(seconds), None)[1],
             on_token=mask if args.actions_mask else lambda token: None,
         )
-        if identity_file and not args.once:
-            refresher.run(stopping.is_set)
-            return 0
         try:
             first_wait = refresher.refresh()
         except ExchangeError as problem:
