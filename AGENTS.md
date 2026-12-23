@@ -27,7 +27,7 @@ Anyone reading the repository later must be able to follow how a feature came ab
 
 - One ticket, one PR, directly against `main`. No integration branch and no collective PR that brings in several tickets at once.
 - A feature starts as a spec, split into sub-issues. Cut each ticket by what it delivers, not by a number of lines: it is one piece of behaviour that can be reviewed and reverted on its own.
-- The PR body fills in the [pull request template](.github/pull_request_template.md) and names its ticket (`Closes #<n>`); the ticket links to its spec.
+- The PR body fills in the [pull request template](docs/pull_request_template.md) and names its ticket (`Closes #<n>`); the ticket links to its spec.
 - Fix findings that come up along the way in the same PR when they belong to the change, and list them in the description. A finding that is a topic of its own gets its own issue.
 - A bug fix has two commits: first the regression test, which fails, then the fix. `main` gets one squashed commit per PR, so this proof stays readable in the PR.
 - Do not stack PRs. When a ticket builds on another one, wait until that one is merged.
