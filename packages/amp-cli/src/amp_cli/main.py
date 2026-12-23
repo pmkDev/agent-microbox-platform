@@ -20,9 +20,9 @@ The service is cluster-internal; ``--url`` (or ``AMP_SANDBOX_URL``) points at it
 port-forward, by default ``http://127.0.0.1:8080``. ``amp run`` waits for the run
 and exits with its agent-microbox exit code (a killed run exits 1, like
 ``internal_error``); with ``--no-wait`` it exits 0 once the run is accepted. A
-refused request exits 2, an unreachable service 1. Before a run or a sandbox scenario
-starts, ``amp run`` names the active model upstream on stderr, because with real Claude
-(``deploy/upstream.sh claude``) the run costs money.
+refused request exits 2, an unreachable service 1. Before a run or a
+scenario starts, ``amp run`` names the active model upstream on stderr, because with real
+Claude (``deploy/upstream.sh claude``) it costs money.
 
 ``amp kill`` halts the platform: it pulls the key proxy's kill switch, so the key proxy
 refuses every model call, then has the sandbox service end every run and start none
@@ -93,6 +93,7 @@ KEY_PROXY_SELECTOR = "app.kubernetes.io/name=amp-key-proxy"
 _KILL_SWITCH_ANNOTATION = "amp/kill-switch"
 _EXIT_KILL_SWITCH_FAILED = 1
 _KUBECTL_TIMEOUT_S = 60.0
+_UPSTREAM_TIMEOUT_S = 3.0
 
 
 #: What a run costs with each upstream of the key proxy (the names in its configuration).
@@ -254,6 +255,7 @@ def _scenario(
     except OSError as error:
         print(f"amp: cannot read the token file {args.token_file}: {error}", file=err)
         return _EXIT_UNREACHABLE
+    _show_upstream_at(args.url, err)
     run_id = args.run_id or f"scenario-{uuid.uuid4().hex[:12]}"
     own_client = client is None
     http = client if client is not None else httpx2.Client(base_url=args.pii_url, timeout=60.0)
@@ -348,6 +350,16 @@ def _json(response: httpx2.Response) -> object:
             message = response.text
         raise _RefusedError(f"the sandbox service refused ({response.status_code}): {message}")
     return response.json()
+
+
+def _show_upstream_at(url: str, err: TextIO) -> None:
+    """:func:`_show_upstream` for a scenario that does not need the sandbox service, and in
+    ``./setup``'s smoke test cannot reach it: then the upstream is "unknown"."""
+    with httpx2.Client(base_url=url, timeout=_UPSTREAM_TIMEOUT_S) as http:
+        try:
+            _show_upstream(http, err)
+        except httpx2.TransportError:
+            print("amp: model upstream: unknown", file=err)
 
 
 def _show_upstream(http: httpx2.Client, err: TextIO) -> None:

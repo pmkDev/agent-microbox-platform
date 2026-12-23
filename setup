@@ -95,6 +95,19 @@ LITE_CORES=6 LITE_RAM_GB=24 LITE_DISK_GB=60
 
 is_wsl() { grep -qi microsoft /proc/sys/kernel/osrelease 2>/dev/null; }
 
+# --- 0. Not while real Claude is on ------------------------------------------------------
+# Real Claude is switched on and off by deploy/upstream.sh only. This setup would switch it
+# off without a word. When the cluster answers but does not say which upstream it has,
+# setup stops too: its smoke tests must never cost money.
+if amp_cluster_reachable; then
+  deployed_upstream=$(amp_deployed_upstream) ||
+    amp_die "cannot tell which model upstream the platform has" \
+      "Look: KUBECONFIG=$AMP_KUBECONFIG k3s kubectl get configmap --namespace amp amp-key-proxy-upstream"
+  [ "$deployed_upstream" != anthropic ] ||
+    amp_die "real Claude is the active upstream" \
+      "Switch back first (deploy/upstream.sh mock), then run ./setup, then switch on again."
+fi
+
 # --- 1. KVM -----------------------------------------------------------------------------
 amp_step "KVM (full mode runs coding agents in microVMs)"
 kvm_ok=0
@@ -226,13 +239,6 @@ fi
 
 # --- 4b. Model upstream -----------------------------------------------------------------
 amp_step "Model upstream: the mock model, or Ollama on an NVIDIA GPU"
-# Real Claude is switched on and off by deploy/upstream.sh only. This setup would switch it
-# off without a word, and its smoke tests would call it and cost money before that.
-if amp_cluster_reachable && [ "$(amp_kubectl get configmap --namespace amp amp-key-proxy-upstream \
-  --output 'jsonpath={.data.name}' 2>/dev/null || true)" = anthropic ]; then
-  amp_die "real Claude is the active upstream" \
-    "Switch back first (deploy/upstream.sh mock), then run ./setup, then switch on again."
-fi
 amp_upstream_choose "$upstream"
 
 # --- 4c. Monitoring ---------------------------------------------------------------------

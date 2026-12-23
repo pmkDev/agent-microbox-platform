@@ -70,10 +70,21 @@ The rule, the service account, the workspace and the IDs stay. Two clusters at t
 ## While it is on
 
 - **Every call costs money**: coding agents and the RAG agent use the same key proxy. `amp run` names the active upstream before it starts a run.
-- `./setup` refuses to run, because its smoke tests would call real Claude. Switch back first.
-- `amp run pii-round-trip` needs the mock model's echo and does not pass with Claude.
+- `./setup` refuses to run, because it would switch real Claude off without a word. Switch back first.
+- `amp run pii-round-trip` needs the mock model's echo and does not pass with Claude, but its call costs money.
 - `amp kill` stops real Claude like any upstream.
 - To end the access for good, disable the rule in the Console.
+
+### If a switch is cut off
+
+Ctrl-C during a switch goes back to the mock model, and a second one does not stop that. After a power loss or a killed helm, Helm can refuse every further switch with "another operation (install/upgrade/rollback) is in progress". Make sure that no helm runs any more, then:
+
+```sh
+KUBECONFIG=~/.local/state/amp/kubeconfig ~/.local/state/amp/tools/bin/helm rollback amp-key-proxy --namespace amp
+deploy/upstream.sh mock
+```
+
+The rollback may bring real Claude back, so the second command is needed in every case. `deploy/upstream.sh` says so when the switch is not complete because a pod still holds a real token.
 
 ## Where the token lives
 

@@ -112,6 +112,13 @@ amp_secret_apply() {
   } | amp_kubectl "$verb" --filename - >/dev/null
 }
 
+# The name of the deployed key proxy's upstream; empty when there is no platform yet or it
+# is older than the name. Fails when the cluster cannot say, which is not the same.
+amp_deployed_upstream() {
+  amp_kubectl get configmap --namespace amp amp-key-proxy-upstream --ignore-not-found \
+    --output 'jsonpath={.data.name}'
+}
+
 # One count_tokens request from the PII service's pod (the key proxy's only allowed
 # caller) through the key proxy to its upstream: free, and no model runs. Prints the
 # status, the error type and the count as JSON, never a body or a header.

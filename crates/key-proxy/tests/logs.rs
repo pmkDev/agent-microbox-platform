@@ -13,7 +13,7 @@ use hyper::Response;
 use hyper::body::Bytes;
 use support::{
     ASK, Answer, CALLER_SECRET, COUNT_TOKENS, ChannelBody, DUMMY_SECRET, KeyProxy, MESSAGES,
-    Upstream, caller_headers, json_response, request, send,
+    Upstream, caller_headers, config, json_response, request, send,
 };
 use tokio::sync::mpsc;
 
@@ -193,8 +193,19 @@ async fn upstream_errors_pass_through_unchanged() {
     assert!(line["input_tokens"].is_null());
 }
 
+/// An API key, as with a key of one's own.
 #[tokio::test]
-async fn the_dummy_credential_never_appears_in_any_log_line_or_response() {
+async fn an_api_key_never_appears_in_any_log_line_or_response() {
+    the_credential_never_appears("no-leak-api-key", "x-api-key").await;
+}
+
+/// A bearer token, as with a federated token (docs/real-claude.md).
+#[tokio::test]
+async fn a_bearer_token_never_appears_in_any_log_line_or_response() {
+    the_credential_never_appears("no-leak-bearer", "authorization").await;
+}
+
+async fn the_credential_never_appears(name: &str, header: &str) {
     const UNAUTHORIZED: &str =
         r#"{"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}}"#;
     let upstream = chunking_upstream(
@@ -208,10 +219,15 @@ async fn the_dummy_credential_never_appears_in_any_log_line_or_response() {
     )
     .await;
     let rejecting = Upstream::start(|_| json_response(401, UNAUTHORIZED)).await;
-    let proxy = KeyProxy::start("no-leak", &upstream.url, DUMMY_SECRET);
-    let rejected = KeyProxy::start("no-leak-rejected", &rejecting.url, DUMMY_SECRET);
+    let start = |case: &str, url: &str| {
+        KeyProxy::start_with(&format!("{name}-{case}"), DUMMY_SECRET, |dir| {
+            config(dir, url, header, true)
+        })
+    };
+    let proxy = start("answered", &upstream.url);
+    let rejected = start("rejected", &rejecting.url);
     // Nothing listens on port 9 (discard) on loopback in a test environment.
-    let unreachable = KeyProxy::start("no-leak-unreachable", "http://127.0.0.1:9", DUMMY_SECRET);
+    let unreachable = start("unreachable", "http://127.0.0.1:9");
     let headers = caller_headers();
 
     let mut answers: Vec<Answer> = Vec::new();
@@ -232,6 +248,9 @@ async fn the_dummy_credential_never_appears_in_any_log_line_or_response() {
     std::fs::write(rejected.dir.join("credential"), "").unwrap();
     answers.push(send(request("POST", &rejected.url(MESSAGES), &headers, ASK)).await);
 
+    // The credential was really sent, in this header: there was something to leak.
+    let sent = &upstream.received()[0].headers[header];
+    assert!(sent.to_str().unwrap().ends_with(DUMMY_SECRET));
     let statuses: Vec<u16> = answers.iter().map(|a| a.status).collect();
     assert_eq!(statuses, [200, 200, 200, 405, 404, 401, 502, 200, 401]);
     let unreachable_body: serde_json::Value = serde_json::from_slice(&answers[6].body).unwrap();

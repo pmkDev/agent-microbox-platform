@@ -231,7 +231,7 @@ Without `--corpus`, the invented corpus is used: the ConfigMap goes, the agent r
 
 ## Real Claude
 
-`./setup` never switches to real Claude. On a deployed platform `deploy/upstream.sh claude` does, without a stored key, and `deploy/upstream.sh mock` switches back: [Real Claude on the local cluster](real-claude.md). While it is on, `./setup` stops at step 4b, because its smoke tests would cost money. `local/claude.env` holds the IDs of the setup at Anthropic (no secret); `./teardown` leaves it, so that a new cluster only needs its keys registered.
+`./setup` never switches to real Claude. On a deployed platform `deploy/upstream.sh claude` does, without a stored key, and `deploy/upstream.sh mock` switches back: [Real Claude on the local cluster](real-claude.md). While it is on, `./setup` stops before it does anything, because it would switch real Claude off without a word; it stops too when the cluster cannot say which upstream it has. `local/claude.env` holds the IDs of the setup at Anthropic (no secret); `./teardown` leaves it, so that a new cluster only needs its keys registered.
 
 ## The Ollama option
 

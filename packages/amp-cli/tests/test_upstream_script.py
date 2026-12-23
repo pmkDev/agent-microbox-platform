@@ -3,8 +3,10 @@ with stand-ins for k3s and helm: what it says when something is missing, and tha
 failure leaves the platform on anything but the mock model."""
 
 import os
+import signal
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -24,7 +26,9 @@ AMP_CLUSTER_KEY_ID=key-one
 """
 
 #: k3s kubectl against a cluster kept in files: the upstream, the refresher's log, the
-#: count_tokens probe's status. It logs every call.
+#: count_tokens probe's status. It logs every call. ``lingers`` is how many more times the
+#: pod with the token is still there after a switch back; with ``stuck`` the key proxy's new
+#: pod never gets ready.
 K3S = """#!{python}
 import json, os, pathlib, sys
 cluster = pathlib.Path(os.environ["CLUSTER"])
@@ -34,6 +38,7 @@ with (cluster / "calls").open("a") as calls:
     calls.write(line + "\\n")
 real = (cluster / "upstream").read_text() == "anthropic"
 accepted = (cluster / "accepted").exists()
+lingers = int((cluster / "lingers").read_text())
 if "/readyz" in line:
     sys.exit(0 if (cluster / "up").exists() else 1)
 elif "/openid/v1/jwks" in line:
@@ -42,13 +47,18 @@ elif "/openid/v1/jwks" in line:
 elif "openid-configuration" in line:
     print('{{"issuer":"https://kubernetes.default.svc.cluster.local","jwks_uri":"https://x"}}')
 elif "get configmap" in line and "amp-key-proxy-upstream" in line:
+    if (cluster / "forbidden").exists():
+        sys.exit("Error from server (Forbidden)")
     print((cluster / "upstream").read_text(), end="")
 elif "get pods" in line and "credential=federated" in line:
-    print("pod/amp-key-proxy-new" if real else "", end="")
+    if real or lingers:
+        print("pod/amp-key-proxy-new")
+    if lingers and not real:
+        (cluster / "lingers").write_text(str(lingers - 1))
 elif line.startswith("logs"):
     print((cluster / "refresher.log").read_text(), end="")
 elif line.startswith("rollout status"):
-    sys.exit(0 if accepted or not real else 1)
+    sys.exit(1 if (cluster / "stuck").exists() or (real and not accepted) else 0)
 elif line.startswith("exec") and "amp-pii-service" in line:
     print(json.dumps({{"status": int((cluster / "probe").read_text()), "error": None}}))
 elif line.startswith("exec") and "amp-sandbox-service" in line:
@@ -59,12 +69,16 @@ if line.startswith(("create", "replace")):
     (cluster / "secret").write_text(sys.stdin.read())
 """
 HELM = """#!{python}
-import os, pathlib, sys
+import os, pathlib, sys, time
 cluster = pathlib.Path(os.environ["CLUSTER"])
 line = " ".join(sys.argv[1:])
 with (cluster / "calls").open("a") as calls:
     calls.write("helm " + line + "\\n")
+if (cluster / "locked").exists():
+    sys.exit("Error: UPGRADE FAILED: another operation (install/upgrade/rollback) is in progress")
 name = "anthropic" if "key-proxy-anthropic.yaml" in line else "mock"
+if name == "mock" and (cluster / "slow").exists():
+    time.sleep(2)
 (cluster / "upstream").write_text(name)
 """
 
@@ -87,6 +101,7 @@ class Cluster:
         self.set("kid", "key-one")
         self.set("probe", "200")
         self.set("refresher.log", "")
+        self.set("lingers", "0")
 
     def set(self, name: str, value: str) -> None:
         (self.directory / name).write_text(value)
@@ -102,21 +117,27 @@ class Cluster:
         self.settings.parent.mkdir(exist_ok=True)
         self.settings.write_text(text)
 
+    def environment(self) -> dict[str, str]:
+        return {
+            **os.environ,
+            "AMP_STATE_DIR": str(self.state),
+            "AMP_CLAUDE_ENV": str(self.settings),
+            "AMP_UPSTREAM_WAIT_SECONDS": "4",
+            "CLUSTER": str(self.directory),
+        }
+
     def run(self, *arguments: str) -> tuple[int, str]:
         done = subprocess.run(  # noqa: S603
             ["/bin/bash", str(SCRIPT), *arguments],
-            env={
-                **os.environ,
-                "AMP_STATE_DIR": str(self.state),
-                "AMP_CLAUDE_ENV": str(self.settings),
-                "AMP_UPSTREAM_WAIT_SECONDS": "4",
-                "CLUSTER": str(self.directory),
-            },
+            env=self.environment(),
             capture_output=True,
             text=True,
             check=False,
         )
         return done.returncode, done.stdout + done.stderr
+
+    def helm_calls(self) -> int:
+        return sum(call.startswith("helm") for call in self.calls())
 
 
 @pytest.fixture
@@ -225,6 +246,9 @@ def test_a_refused_exchange_leaves_the_mock_model_and_names_the_usual_reasons(
     assert status == 1
     assert "401" in output
     assert "platform.claude.com/keys/workload-identity" in output
+    # Every usual reason, also those that are not about the cluster's keys.
+    for reason in ("keys", "subject", "rule's ID", "archived", "ANTHROPIC_WORKSPACE_ID"):
+        assert reason in output
     assert cluster.upstream() == "mock"
     assert "The mock model is the upstream, as before." in output
 
@@ -325,3 +349,139 @@ def test_without_a_platform_it_says_to_run_setup(cluster: Cluster) -> None:
 
     assert status == 1
     assert "./setup" in output
+
+
+def test_mock_returns_only_when_the_pod_with_the_token_is_gone(cluster: Cluster) -> None:
+    cluster.set("upstream", "anthropic")
+    cluster.set("lingers", "2")
+
+    status, output = cluster.run("mock")
+
+    assert status == 0, output
+    assert (cluster.directory / "lingers").read_text() == "0"
+
+
+@pytest.mark.parametrize("stop", [signal.SIGINT, signal.SIGTERM])
+def test_a_second_interrupt_does_not_stop_the_way_back(
+    cluster: Cluster, stop: signal.Signals
+) -> None:
+    cluster.configure()
+    cluster.set("slow", "")
+    process = subprocess.Popen(  # noqa: S603
+        ["/bin/bash", str(SCRIPT), "claude"],
+        env={**cluster.environment(), "AMP_UPSTREAM_WAIT_SECONDS": "60"},
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        start_new_session=True,
+    )
+
+    def interrupt_after(helm_calls: int) -> None:
+        deadline = time.monotonic() + 20
+        while cluster.helm_calls() < helm_calls:
+            assert time.monotonic() < deadline, "helm was not called"
+            time.sleep(0.05)
+        time.sleep(0.3)
+        os.killpg(process.pid, stop)  # as a terminal does: the whole foreground group
+
+    interrupt_after(1)  # while it waits for real Claude
+    interrupt_after(2)  # while helm switches back
+    output, _ = process.communicate(timeout=60)
+
+    assert process.returncode == 130
+    assert cluster.upstream() == "mock"
+    assert "switching back to the mock model" in output
+    assert "The mock model is the upstream, as before." in output
+
+
+def test_status_does_not_promise_no_cost_while_a_pod_still_holds_the_token(
+    cluster: Cluster,
+) -> None:
+    cluster.set("upstream", "anthropic")
+    cluster.set("stuck", "")
+    cluster.set("lingers", "1000")
+    failed, _ = cluster.run("mock")
+
+    status, output = cluster.run("status")
+
+    assert failed == 1
+    assert status == 0
+    assert "still holds a real token" in output
+    assert "no cost" not in output
+
+
+@pytest.mark.parametrize("command", ["mock", "claude"])
+def test_a_helm_operation_that_was_cut_off_names_the_way_out(
+    cluster: Cluster, command: str
+) -> None:
+    cluster.configure()
+    cluster.set("upstream", "anthropic" if command == "mock" else "mock")
+    cluster.set("locked", "")
+
+    status, output = cluster.run(command)
+
+    assert status == 1
+    assert "another operation" in output
+    assert "helm rollback amp-key-proxy --namespace amp" in output
+
+
+#: ./setup asks docker first thing after the machine checks and stops there without it, so
+#: no test run can go on to install anything.
+DOCKER_DOWN = "#!/bin/bash\nexit 1\n"
+
+
+def run_setup(cluster: Cluster) -> tuple[int, str]:
+    docker = cluster.state / "tools" / "bin" / "docker"
+    docker.write_text(DOCKER_DOWN)
+    docker.chmod(0o755)
+    done = subprocess.run(  # noqa: S603
+        [
+            "/bin/bash",
+            str(ROOT / "setup"),
+            "--non-interactive",
+            "--mode",
+            "lite",
+            "--allow-undersized",
+        ],
+        env=cluster.environment(),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return done.returncode, done.stdout + done.stderr
+
+
+def test_setup_stops_before_anything_else_while_real_claude_is_on(cluster: Cluster) -> None:
+    cluster.set("upstream", "anthropic")
+
+    status, output = run_setup(cluster)
+
+    assert status == 1
+    assert "real Claude is the active upstream" in output
+    assert "deploy/upstream.sh mock" in output
+    assert "docker" not in output
+
+
+def test_setup_stops_when_it_cannot_tell_the_upstream(cluster: Cluster) -> None:
+    cluster.set("forbidden", "")
+
+    status, output = run_setup(cluster)
+
+    assert status == 1
+    assert "cannot tell" in output
+    assert "docker" not in output
+
+
+@pytest.mark.parametrize("deployed", ["mock", "", None])
+def test_setup_goes_on_with_another_upstream_an_older_platform_or_none(
+    cluster: Cluster, deployed: str | None
+) -> None:
+    if deployed is None:
+        (cluster.directory / "up").unlink()
+    else:
+        cluster.set("upstream", deployed)
+
+    _, output = run_setup(cluster)
+
+    assert "real Claude" not in output
+    assert "docker is installed but its daemon cannot be reached" in output

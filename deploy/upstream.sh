@@ -37,12 +37,14 @@ require_platform() {
 # The active upstream, from the key proxy's release.
 active_upstream() {
   local name
-  name=$(amp_kubectl get configmap --namespace amp amp-key-proxy-upstream \
-    --output 'jsonpath={.data.name}' 2>/dev/null || true)
+  name=$(amp_deployed_upstream) || amp_die "cannot read which upstream the platform has"
   [ -n "$name" ] || amp_die "the deployed platform does not name its upstream" \
     "It is older than this checkout: run ./setup again."
   printf '%s' "$name"
 }
+
+# The pods that hold a real token, one per line; there is none with another upstream.
+federated_pods() { amp_kubectl get pods --namespace amp --selector "$FEDERATED" --output name; }
 
 describe() {
   case $1 in
@@ -119,10 +121,20 @@ IDENTITY
 # key_proxy_release <values file> [<helm argument>...]. --reset-then-reuse-values: a chart
 # newer than the release brings its own defaults, and ./setup's values stay.
 key_proxy_release() {
-  local values=$1
+  local values=$1 problem
   shift
-  helm upgrade amp-key-proxy "$AMP_ROOT/deploy/charts/amp-key-proxy" --namespace amp \
-    --reset-then-reuse-values --values "$values" "$@" >/dev/null
+  problem=$(helm upgrade amp-key-proxy "$AMP_ROOT/deploy/charts/amp-key-proxy" --namespace amp \
+    --reset-then-reuse-values --values "$values" "$@" 2>&1 >/dev/null) && return 0
+  printf '%s\n' "$problem" >&2
+  case $problem in
+    # A helm that was killed, or a machine that lost power, leaves the release locked.
+    *"another operation"*)
+      amp_warn "an earlier switch was cut off. Make sure that no helm runs any more, then:"
+      amp_info "  KUBECONFIG=$AMP_KUBECONFIG $AMP_TOOLS_DIR/bin/helm rollback amp-key-proxy --namespace amp" \
+        "  deploy/upstream.sh mock" >&2
+      ;;
+  esac
+  return 1
 }
 
 rolled_out() {
@@ -141,32 +153,40 @@ announce() {
   amp_warn "the sandbox service does not show the new upstream yet; amp run may name the old one for a minute"
 }
 
+# Every step's failure is this function's: its callers test it, so `set -e` is off in here.
 apply_mock() {
-  key_proxy_release "$AMP_ROOT/deploy/values/key-proxy-mock.yaml"
+  local pods
   # The mock's credential, whatever was there.
-  amp_secret_apply amp amp-model-credential credential "$AMP_DUMMY_CREDENTIAL"
+  amp_secret_apply amp amp-model-credential credential "$AMP_DUMMY_CREDENTIAL" || return 1
+  key_proxy_release "$AMP_ROOT/deploy/values/key-proxy-mock.yaml" || return 1
   rolled_out 180s || return 1
-  # The token went with the pod that held it. `return 0`, not a bare `return`: in the EXIT
-  # trap that would return the status from before the trap, the failure's.
+  # The token goes with the pod that holds it, so wait until that is gone.
   for _ in $(seq 60); do
-    [ -z "$(amp_kubectl get pods --namespace amp --selector "$FEDERATED" --output name)" ] && return 0
+    pods=$(federated_pods) && [ -z "$pods" ] && return 0
     sleep 2
   done
   return 1
 }
 
 switching=0
+# From the start of a switch to real Claude until it is proven: the way back. Another
+# Ctrl-C must not stop it halfway and leave real Claude on, so signals are ignored here and
+# the switch back runs in a session of its own, which a terminal's Ctrl-C does not reach
+# (helm and kubectl would handle it even when it is ignored).
 go_back() {
   [ "$switching" = 1 ] || return 0
   switching=0
-  if apply_mock; then
-    amp_info "The mock model is the upstream, as before."
+  trap '' INT TERM HUP
+  amp_warn "switching back to the mock model; this takes up to a few minutes" || true
+  if setsid --wait "$AMP_ROOT/deploy/upstream.sh" mock; then
+    amp_info "The mock model is the upstream, as before." || true
   else
-    amp_warn "could not switch back to the mock model: run deploy/upstream.sh mock"
+    amp_warn "could not switch back to the mock model: see above, then run deploy/upstream.sh mock" || true
   fi
 }
 trap go_back EXIT
 trap 'exit 130' INT TERM
+trap 'exit 129' HUP
 
 to_mock() {
   local name
@@ -175,7 +195,7 @@ to_mock() {
   case $name in
     ollama) amp_die "the upstream is Ollama" "Run ./setup --upstream mock." ;;
   esac
-  apply_mock || amp_die "the key proxy did not come back with the mock model" \
+  apply_mock || amp_die "the switch to the mock model is not complete: real Claude may still answer" \
     "Look: KUBECONFIG=$AMP_KUBECONFIG k3s kubectl get pods --namespace amp"
   announce mock
   amp_did "the upstream is $(describe mock); the credential is $AMP_DUMMY_CREDENTIAL again"
@@ -217,7 +237,7 @@ check_cluster() {
 # The refresher's last failure as "<status> <error>"; nothing without one.
 last_refusal() {
   local pod
-  pod=$(amp_kubectl get pods --namespace amp --selector "$FEDERATED" --output name 2>/dev/null | head -n 1)
+  pod=$(federated_pods 2>/dev/null | head -n 1)
   [ -n "$pod" ] || return 0
   amp_kubectl logs --namespace amp "$pod" --container token-refresher 2>/dev/null |
     sed -n 's/^{"event": "refresh_failed", .*"status": \([^,]*\), "error": "\([^"]*\)"}$/\1 \2/p' |
@@ -255,8 +275,12 @@ to_claude() {
       4*)
         amp_die "Anthropic refused this cluster's identity ($refusal)" \
           "It gives the reason only in the Console: $CONSOLE?tab=history" \
-          "Usual reasons: the issuer has other keys than deploy/upstream.sh identity prints," \
-          "the rule's subject or audience differs, or the service account is not in the workspace."
+          "Usual reasons:" \
+          "- the issuer has other keys than deploy/upstream.sh identity prints" \
+          "- the rule's subject or audience differs from what it prints" \
+          "- the rule's ID in $AMP_CLAUDE_ENV has a typo, or the rule is archived" \
+          "- the rule covers several workspaces and ANTHROPIC_WORKSPACE_ID is empty" \
+          "- the service account is not a member of the workspace"
         ;;
     esac
     [ "$SECONDS" -lt "$deadline" ] ||
@@ -285,7 +309,13 @@ case ${1:-status} in
   status)
     require_platform
     name=$(active_upstream)
-    amp_info "model upstream: $name, $(describe "$name")"
+    pods=$(federated_pods) || amp_die "cannot tell whether a pod holds a real token"
+    if [ "$name" != anthropic ] && [ -n "$pods" ]; then
+      amp_warn "the switch to $name is not complete: $(tr '\n' ' ' <<<"$pods")still holds a real token"
+      amp_info "Run deploy/upstream.sh mock again."
+    else
+      amp_info "model upstream: $name, $(describe "$name")"
+    fi
     ;;
   claude) to_claude ;;
   mock) to_mock ;;
