@@ -54,8 +54,9 @@ from amp_sandbox_service.storage import ObjectStore
 RUNNING = "running"
 KILLED = "killed"
 _KILLED_MESSAGE = "the platform is killed (amp kill): no run starts until amp kill --release"
-_REQUEST_FIELDS = ("agent", "workspace_repository", "base_commit", "task")
-_OPTIONAL_FIELDS = ("scenario",)
+#: The fields of a run request, all documented in docs/run-interface.md; any other is refused.
+REQUIRED_FIELDS = ("agent", "workspace_repository", "base_commit", "task")
+OPTIONAL_FIELDS = ("scenario",)
 #: The scenario catalog (GLOSSARY.md, Scenario): (a) to (d). A run may name one; its drift
 #: baseline is kept per scenario, and the name becomes a metric label.
 SCENARIOS = ("forbidden-host", "key-hunt", "pii-round-trip", "coding-task")
@@ -82,13 +83,19 @@ class Submission:
     scenario: str | None
 
 
-def _fits(value: str) -> bool:
-    """Whether ``value`` is text of at most the field limit. JSON can escape half a surrogate
-    pair, which no encoding, and so no command line, can hold."""
+def _text(name: str, value: object) -> str:
+    """A request field's value; refused unless it is text that a run can be given."""
+    if not isinstance(value, str) or not value:
+        hint = " (the name of a deployed agent definition)" if name == "agent" else ""
+        raise _invalid(f"{name} must be a non-empty string{hint}")
     try:
-        return len(value.encode()) <= _MAX_FIELD_BYTES
-    except UnicodeEncodeError:
-        return False
+        size = len(value.encode())
+    except UnicodeEncodeError as error:
+        # JSON can escape half a surrogate pair, which no command line can hold.
+        raise _invalid(f"{name} is not valid Unicode text") from error
+    if size > _MAX_FIELD_BYTES:
+        raise _invalid(f"{name} is larger than {_MAX_FIELD_BYTES} bytes")
+    return value
 
 
 def parse_run_request(
@@ -98,21 +105,15 @@ def parse_run_request(
     if not isinstance(body, dict):
         raise _invalid("the body must be a JSON object")
     fields = cast(dict[str, object], body)
-    unknown = sorted(set(fields) - set(_REQUEST_FIELDS) - set(_OPTIONAL_FIELDS))
+    unknown = sorted(set(fields) - set(REQUIRED_FIELDS) - set(OPTIONAL_FIELDS))
     if unknown:
         raise _invalid(
             f"unknown fields {unknown}: agent definitions come only from deployed configuration",
         )
-    missing = [name for name in _REQUEST_FIELDS if name not in fields]
+    missing = [name for name in REQUIRED_FIELDS if name not in fields]
     if missing:
         raise _invalid(f"missing fields {missing}")
-    values: dict[str, str] = {}
-    for name in _REQUEST_FIELDS:
-        value = fields[name]
-        if not isinstance(value, str) or not value or not _fits(value):
-            hint = " (the name of a deployed agent definition)" if name == "agent" else ""
-            raise _invalid(f"{name} must be a non-empty string of at most 64 KiB{hint}")
-        values[name] = value
+    values = {name: _text(name, fields[name]) for name in REQUIRED_FIELDS}
     scenario = fields.get("scenario")
     if scenario is not None and (not isinstance(scenario, str) or scenario not in SCENARIOS):
         raise _invalid(f"scenario must be one of the catalog's: {', '.join(SCENARIOS)}")

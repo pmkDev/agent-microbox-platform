@@ -17,7 +17,8 @@ from starlette.responses import JSONResponse
 #: The version of the run interface this service speaks: the first segment of every path.
 VERSION = "v1"
 
-_VERSION_SEGMENT = re.compile(r"[vV][0-9]+")
+#: What looks like a version, known or not: v2, V1, v1.1, v1beta.
+_VERSION_SEGMENT = re.compile(r"[vV][0-9].*")
 
 
 class ErrorCode(Enum):

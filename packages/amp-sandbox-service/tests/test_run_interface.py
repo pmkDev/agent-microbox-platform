@@ -16,7 +16,7 @@ import httpx2
 import pytest
 from amp_sandbox.backend import RunOutputs, RunStatus, SandboxId
 from amp_sandbox.fake import FakeBackend
-from amp_sandbox_service.app import SCENARIOS, create_app
+from amp_sandbox_service.app import OPTIONAL_FIELDS, REQUIRED_FIELDS, SCENARIOS, create_app
 from amp_sandbox_service.interface import ErrorCode
 from amp_sandbox_service.storage import InMemoryObjectStore
 from starlette.applications import Starlette
@@ -100,8 +100,10 @@ def test_an_unknown_version_is_refused_with_the_versions_the_service_speaks(
     assert client.get("/v1/runs").json() == []
 
 
-def test_the_refusal_names_the_version_that_was_asked_for(client: TestClient) -> None:
-    assert client.get("/v2/runs").json()["error"].startswith("unknown interface version 'v2'")
+@pytest.mark.parametrize("version", ["v2", "v1.1", "v1beta"])
+def test_the_refusal_names_the_version_that_was_asked_for(client: TestClient, version: str) -> None:
+    error = client.get(f"/{version}/runs").json()["error"]
+    assert error.startswith(f"unknown interface version '{version}'")
 
 
 # --- Its documentation -------------------------------------------------------------------
@@ -150,6 +152,11 @@ def test_a_run_has_exactly_the_documented_fields(
     assert listed == run
     [outputs] = [row["Meaning"] for row in table("A run") if row["Field"] == "`outputs`"]
     assert set(cast(dict[str, object], run["outputs"])) == set(names(outputs)) - {"null"}
+
+
+def test_every_request_field_the_service_accepts_is_documented() -> None:
+    accepted = dict.fromkeys(REQUIRED_FIELDS, "yes") | dict.fromkeys(OPTIONAL_FIELDS, "no")
+    assert {field: row["Required"] for field, row in REQUEST_FIELDS.items()} == accepted
 
 
 @pytest.mark.parametrize("field", REQUEST_FIELDS)
@@ -208,6 +215,28 @@ def test_a_running_and_a_killed_run_are_documented_with_their_exit_codes(
     assert (killed["status"], str(killed["exit_code"])) == ("killed", STATUSES["killed"])
     # Nothing is documented that no run can have.
     assert set(STATUSES) == {"running", "killed", *(status.label for status in RunStatus)}
+
+
+def test_a_run_killed_after_its_outputs_were_collected_keeps_its_patch(
+    agents_file: Path, body: dict[str, object]
+) -> None:
+    class KilledLate(FakeBackend):
+        """The kill arrives once the outputs are collected, before they are stored."""
+
+        def collect(self, sandbox: SandboxId) -> RunOutputs:
+            outputs = super().collect(sandbox)
+            assert client.post("/v1/kill").status_code == 200
+            return outputs
+
+    backend = KilledLate(model_credential="dummy-planted-credential-0000", wall_clock_limit_s=30)
+    app = create_app(agents_file=agents_file, backend=backend, store=InMemoryObjectStore())
+    with TestClient(app) as client:
+        run = finished(client, {**body, "task": "echo changed > README.md"})
+        patch = client.get(f"/v1/runs/{run['run_id']}/outputs/patch")
+
+    # So a caller goes by the status, as the page says, not by the patch.
+    assert run["status"] == "killed"
+    assert patch.status_code == 200
 
 
 def test_every_output_is_served_as_documented(client: TestClient, body: dict[str, object]) -> None:

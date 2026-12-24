@@ -1,6 +1,6 @@
 # The run interface, version 1
 
-Everything that starts or reads runs does it over this HTTP interface of the sandbox service: the [`amp` command](sandbox-service.md#amp), the scenarios, `./setup`'s smoke test and, later, the factory. It is the boundary between AMP and its callers ([ADR-0015](adr/0015-versioned-run-interface.md)): a caller builds on this page and on nothing else of AMP. Only the exporter, a part of AMP, reads the stored runs from their volume instead.
+Everything that starts or reads runs does it over this HTTP interface of the sandbox service: the [`amp` command](sandbox-service.md#amp), the scenarios, `./setup`'s smoke test and, later, the factory. It is the boundary between AMP and its callers ([ADR-0015](adr/0015-versioned-run-interface.md)): a caller builds on this page and on nothing else of AMP. Two parts of AMP do without it: the exporter reads the stored runs from their volume, and the [live demo](live-demo.md) on Cloudflare, where there is no sandbox service, has an API of its own.
 
 The tables here are read by a test (`packages/amp-sandbox-service/tests/test_run_interface.py`), which asks the service for every operation, field, status and error in them and fails when one is missing here or answers differently.
 
@@ -23,20 +23,35 @@ Every path starts with the version, `/v1`. A path with another version, or with 
 {"error": "unknown interface version 'v2': this service speaks v1 (for example /v1/runs)", "code": "unknown_version", "versions": ["v1"]}
 ```
 
-Version 1 may grow without a new number: new operations, new optional request fields, a required request field that becomes optional, new fields in an answer, new outputs, new final statuses, new error codes. So a caller
+### What may change within version 1
 
-- ignores fields it does not know;
+These rules are proposed and await the maintainer's approval ([ADR-0015](adr/0015-versioned-run-interface.md)). This list is the only one; the ADR refers to it.
+
+Version 1 may grow without a new number:
+
+- new operations, and new optional query parameters; without them an operation answers as before (no operation has one today, and any is ignored);
+- new optional request fields, and a required request field that becomes optional; the run's field of the same name is then `null` when the request left it out;
+- new values where this page lists some, for example an upstream or a scenario, and higher size limits;
+- new fields in an answer, new outputs, new final statuses, new error codes;
+- runs from before the service's last start in the list and by their id;
+- an output that is removed some time after the run has ended;
+- new event types in `events`, and new fields in its events and in `summary`, as long as their `schema_version` stays 1;
+- the wording of `error`.
+
+So a caller
+
+- ignores fields and event types it does not know, and expects values it does not know;
 - treats every `status` but `running` as final: a run that has not ended is always `running`;
 - goes by the HTTP status when it does not know an error's `code`.
 
-Anything else that a caller could notice (a field, a status or an operation that goes away or changes its meaning, a new required field) needs version 2.
+Anything else that a caller could notice needs version 2: a field, a status or an operation that goes away or changes its meaning, a new required field, or another `schema_version` in `events` or `summary`, which agent-microbox raises only for a breaking change.
 
 ## Operations
 
 | Operation | Does | Success | Answer | Errors |
 |---|---|---|---|---|
 | `POST /v1/runs` | [Starts a run](#starting-a-run). | 202 | `run_id`, `status` | `invalid_json`, `body_too_large`, `invalid_request`, `platform_killed` |
-| `GET /v1/runs` | Lists every run since the service started, oldest first. | 200 | An array of [runs](#a-run) | none |
+| `GET /v1/runs` | Lists the runs the service knows, oldest first. | 200 | An array of [runs](#a-run) | none |
 | `GET /v1/runs/<run id>` | Reads one run. | 200 | A [run](#a-run) | `unknown_run` |
 | `GET /v1/runs/<run id>/outputs/<output>` | Fetches an output of a run. | 200 | The [output](#outputs) itself | `unknown_run`, `unknown_output` |
 | `GET /v1/upstream` | Names the model upstream, to show before a run starts: with real Claude a run costs money. | 200 | `name`, `leaving` | none |
@@ -44,6 +59,7 @@ Anything else that a caller could notice (a field, a status or an operation that
 | `POST /v1/kill/release` | Lets runs start again. | 200 | `released` | none |
 
 - **Starting:** the accepted run's `status` is always `running`.
+- **Known runs:** today the service forgets its runs when it restarts, so it knows those since its last start.
 - **Upstream:** `name` is `mock`, `ollama` or `anthropic`, and `null` when the service cannot tell. `leaving` is `anthropic` while a switch back from real Claude is not complete, so real Claude may still answer and cost money; otherwise `null`.
 - **Kill:** `killed_runs` holds the ids of the ended runs, `destroyed_sandboxes` is a number, `released` is always `true`. The killed state is the service's memory: a restart of its pod releases it (the key proxy's [switch](sandbox-service.md#amp) stays).
 
@@ -100,13 +116,13 @@ curl -s http://127.0.0.1:8080/v1/runs -d '{"agent": "scripted", "workspace_repos
 
 ### Outputs
 
-Stored when the run has ended. A run that ended without one answers `unknown_output` for it: only a run that succeeded has a patch, and a killed run may have nothing.
+Stored when the run has ended. An output the run does not have is `null` in the run and answers `unknown_output`. Whether a run succeeded is in its `status`, not in what it kept: a run that changed nothing succeeds without a patch, and one that was killed late may have a patch.
 
 | Output | Content type | Content |
 |---|---|---|
-| `patch` | `text/x-diff` | `git diff --binary` against the base commit. Not there when nothing changed. |
-| `events` | `application/jsonl` | The event file, in agent-microbox's event schema. |
-| `summary` | `application/json` | The run summary, the facts of agent-microbox's `run_finished` event. |
+| `patch` | `text/x-diff` | `git diff --binary` against the base commit. Not there when nothing changed or none was collected. |
+| `events` | `application/jsonl` | The event file, in agent-microbox's [event schema](https://github.com/pmkDev/agent-microbox/blob/main/docs/configuration.md#events), `schema_version` 1. |
+| `summary` | `application/json` | The run summary, the facts of agent-microbox's `run_finished` event, `schema_version` 1. |
 
 `metadata` is AMP's own record for the exporter and is not served; what a caller needs of it is in the run.
 
@@ -124,5 +140,5 @@ Every refusal is a JSON object with `error`, a sentence for people, and `code`, 
 | `body_too_large` | 413 | The body is larger than 256 KiB. |
 | `invalid_request` | 422 | A field is missing, unknown, or has a value that is not allowed; no run was started. |
 | `platform_killed` | 503 | The platform is killed; runs start again after `POST /v1/kill/release`. |
-| `unknown_run` | 404 | No run with this id since the service started. |
-| `unknown_output` | 404 | There is no output of this name, or this run has not kept it. |
+| `unknown_run` | 404 | The service knows no run with this id. |
+| `unknown_output` | 404 | There is no output of this name, or this run does not have it (any more). |
