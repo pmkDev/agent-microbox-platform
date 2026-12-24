@@ -9,15 +9,13 @@ renders the evidence. With neither the test fails; it is never skipped.
 """
 
 import json
-import os
-import shutil
 import subprocess
 from collections.abc import Callable
 from pathlib import Path
 
 import httpx2
 import pytest
-from amp_cli.evidence import PLAYWRIGHT_IMAGE
+from amp_cli.testing import browser_command
 from amp_sandbox.fake import FakeBackend
 from amp_sandbox_service.app import create_app
 from amp_sandbox_service.storage import InMemoryObjectStore
@@ -27,34 +25,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 ROOT = Path(__file__).resolve().parents[3]
 SCRIPT = "packages/amp-sandbox-service/tests/web_page.cjs"
-#: The locked Playwright package, of the image's version (docs/evidence/playwright).
-PACKAGE = "docs/evidence/playwright"
 Attempts = dict[str, dict[str, str]]
-
-
-def browser_command() -> list[str]:
-    """What runs the script with a browser: ``node`` here, or in the pinned image."""
-    has_browser = (
-        "process.exit(require('fs').existsSync(require('playwright').chromium.executablePath())"
-        " ? 0 : 1)"
-    )
-    node = shutil.which("node")
-    if node and subprocess.run([node, "-e", has_browser], capture_output=True).returncode == 0:  # noqa: S603
-        return [node, str(ROOT / SCRIPT)]
-    docker = shutil.which("docker")
-    assert docker, "this test needs a browser: Playwright with Chromium, or Docker"
-    inside = (
-        f"mkdir /tmp/playwright && cp {PACKAGE}/package*.json /tmp/playwright && "
-        "npm ci --prefix /tmp/playwright --ignore-scripts --no-audit --no-fund >/dev/null && "
-        f'NODE_PATH=/tmp/playwright/node_modules exec node {SCRIPT} "$1"'
-    )
-    return [
-        docker, "run", "--rm", "--ipc=host", "--network", "host",
-        "--user", f"{os.getuid()}:{os.getgid()}",
-        "--env", "HOME=/tmp", "--env", "npm_config_cache=/tmp/.npm",
-        "--volume", f"{ROOT}:/work:ro", "--workdir", "/work",
-        PLAYWRIGHT_IMAGE, "sh", "-c", inside, "sh",
-    ]  # fmt: skip
 
 
 class Watched:
@@ -112,7 +83,11 @@ class Web:
         self.service.answers.clear()
         config = json.dumps({"pages": self.pages, "attempts": attempts})
         done = subprocess.run(  # noqa: S603
-            [*browser_command(), config], capture_output=True, text=True, timeout=300, check=False
+            [*browser_command(ROOT, SCRIPT), config],
+            capture_output=True,
+            text=True,
+            timeout=300,
+            check=False,
         )
         assert done.returncode == 0, done.stderr
         # Each request reached the service: it is the service that refuses, not the browser.
