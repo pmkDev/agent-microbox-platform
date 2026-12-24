@@ -5,11 +5,13 @@ service was given, looked at from outside.
 """
 
 import asyncio
+import socket
 import threading
 import time
 from collections.abc import AsyncIterator, Callable, Iterator
 from pathlib import Path
 
+import httpx2
 import pytest
 from amp_sandbox.backend import BackendError, ExecResult, RunRequest, SandboxId
 from amp_sandbox.fake import FakeBackend
@@ -20,6 +22,7 @@ from amp_sandbox_service.interface import ErrorCode, RefusedError
 from amp_sandbox_service.repositories import Repositories
 from amp_sandbox_service.storage import InMemoryObjectStore
 from starlette.testclient import TestClient
+from starlette.types import ASGIApp
 
 MIB = 1024 * 1024
 JSON = {"Content-Type": "application/json"}
@@ -417,6 +420,34 @@ def test_a_repository_no_run_asks_for_is_gone_after_a_while(
         assert client.post("/v1/runs", json=run_on(unused, bundle[1])).status_code == 404
         # A repository whose run has started is that run's, however long it takes.
         assert ended(client, used)["status"] == "succeeded"
+
+
+def test_an_upload_that_stalls_ends_with_its_time(
+    agents_file: Path, backend: FakeBackend, handover: Path, serve: Callable[[ASGIApp], int]
+) -> None:
+    """Else it would keep its file open, and the disk space taken, for as long as the
+    caller holds the connection."""
+    port = serve(
+        create_app(
+            agents_file=agents_file,
+            backend=backend,
+            store=InMemoryObjectStore(),
+            handover=handover,
+            repository_ttl_s=0.5,
+        )
+    )
+    base = f"http://127.0.0.1:{port}/v1/repositories"
+    announced = httpx2.post(base, json={"size_bytes": 10}).json()["repository_id"]
+
+    with socket.create_connection(("127.0.0.1", port), timeout=10) as connection:
+        connection.sendall(
+            f"PUT /v1/repositories/{announced} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n"
+            "Content-Length: 10\r\n\r\nx".encode()
+        )
+        answer = connection.recv(64 * 1024)
+
+    assert answer.startswith(b"HTTP/1.1 404"), answer
+    assert not stored(handover)
 
 
 def test_an_upload_that_outlasts_its_time_is_refused_and_not_kept(tmp_path: Path) -> None:

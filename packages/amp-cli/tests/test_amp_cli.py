@@ -275,7 +275,11 @@ def test_amp_run_repository_leaves_uncommitted_changes_out_and_says_so(
     (repository.path / "new.txt").write_text("changed\n")
     (repository.path / "staged.txt").write_text("staged\n")
     git(repository.path, "add", "staged.txt")
-    (repository.path / "untracked.txt").write_text("untracked\n")
+    (repository.path / "folder").mkdir()
+    (repository.path / "folder" / "untracked.txt").write_text("untracked\n")
+    (repository.path / "folder" / "another.txt").write_text("untracked\n")
+    # The user's own setting, for whom `git status` is too slow with them.
+    git(repository.path, "config", "status.showUntrackedFiles", "no")
 
     code, out, err = amp(
         "run", "--agent", "claude-code", "--repository", str(repository.path),
@@ -283,10 +287,10 @@ def test_amp_run_repository_leaves_uncommitted_changes_out_and_says_so(
     )  # fmt: skip
 
     assert code == 0, err
-    assert "3 uncommitted changes are left out" in err
+    assert "4 uncommitted changes are left out" in err
     patch = patch_of(amp, out)
     assert "+new\n" in patch
-    for left_out in ("changed", "staged.txt", "untracked.txt"):
+    for left_out in ("changed", "staged.txt", "folder"):
         assert left_out not in patch
 
 

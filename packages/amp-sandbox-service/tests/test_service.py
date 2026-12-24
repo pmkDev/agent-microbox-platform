@@ -7,9 +7,11 @@ import socket
 import subprocess
 import sys
 import time
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import cast
 
+import httpx2
 import pytest
 from amp_exporter.metrics import RunHistoryCollector
 from amp_exporter.store import SandboxServiceRunStore
@@ -467,51 +469,80 @@ def test_the_service_does_not_start_when_microbox_would_run_as_the_agent_uid(
     assert "guest agent UID" in capsys.readouterr().err
 
 
+@pytest.fixture
+def start_service(
+    agents_file: Path, handover: Path, tmp_path: Path
+) -> Iterator[Callable[[], tuple[subprocess.Popen[bytes], int]]]:
+    """Starts the service's command as a process of its own, each time with the same
+    directories; answers it and the port it will serve."""
+    with contextlib.ExitStack() as stop:
+
+        def start() -> tuple[subprocess.Popen[bytes], int]:
+            with socket.create_server(("127.0.0.1", 0)) as free:
+                port = int(free.getsockname()[1])
+            command = [
+                *(sys.executable, "-c", "from amp_sandbox_service.server import main; main()"),
+                *("--agents", str(agents_file), "--store-dir", str(tmp_path / "runs")),
+                *("--handover-dir", str(handover), "--port", str(port)),
+            ]
+            process = subprocess.Popen(command)  # noqa: S603 - the service's own command
+            stop.callback(process.wait)
+            stop.callback(process.kill)
+            return process, port
+
+        yield start
+
+
+def serves(port: int, within: float) -> bool:
+    deadline = time.monotonic() + within
+    while time.monotonic() < deadline:
+        with contextlib.suppress(OSError), socket.create_connection(("127.0.0.1", port)):
+            return True
+        time.sleep(0.05)
+    return False
+
+
 def test_a_second_service_waits_until_the_first_has_ended(
-    agents_file: Path, tmp_path: Path
+    start_service: Callable[[], tuple[subprocess.Popen[bytes], int]], handover: Path
 ) -> None:
     """An update starts the new pod while the old one still ends. A service that starts
     destroys the runs and repositories it finds, so it must not start beside another."""
-    handover = tmp_path / "handover"
-    handover.mkdir()
+    first, first_port = start_service()
+    assert serves(first_port, within=30)
+    (handover / "repo-of-the-first").mkdir()
 
-    def service() -> tuple[subprocess.Popen[bytes], int]:
-        with socket.create_server(("127.0.0.1", 0)) as free:
-            port = int(free.getsockname()[1])
-        command = [
-            *(sys.executable, "-c", "from amp_sandbox_service.server import main; main()"),
-            *("--agents", str(agents_file), "--store-dir", str(tmp_path / "runs")),
-            *("--handover-dir", str(handover), "--port", str(port)),
-        ]
-        return subprocess.Popen(command), port  # noqa: S603 - the service's own command
+    _, second_port = start_service()
+    assert not serves(second_port, within=4)
+    assert (handover / "repo-of-the-first").exists()
 
-    def serves(port: int, within: float) -> bool:
-        deadline = time.monotonic() + within
-        while time.monotonic() < deadline:
-            with contextlib.suppress(OSError), socket.create_connection(("127.0.0.1", port)):
-                return True
-            time.sleep(0.05)
-        return False
+    first.kill()  # however it ends
 
-    first, first_port = service()
-    try:
-        assert serves(first_port, within=30)
-        (handover / "repo-of-the-first").mkdir()
-        second, second_port = service()
-        try:
-            assert not serves(second_port, within=4)
-            assert (handover / "repo-of-the-first").exists()
+    assert serves(second_port, within=30)
+    assert not (handover / "repo-of-the-first").exists()
 
-            first.kill()  # however it ends
 
-            assert serves(second_port, within=30)
-            assert not (handover / "repo-of-the-first").exists()
-        finally:
-            second.kill()
-            second.wait()
-    finally:
-        first.kill()
-        first.wait()
+def test_a_caller_that_stalls_does_not_keep_the_service_from_ending(
+    start_service: Callable[[], tuple[subprocess.Popen[bytes], int]], handover: Path
+) -> None:
+    """Kubernetes kills it after 30 seconds, and then it would clean up nothing."""
+    service, port = start_service()
+    assert serves(port, within=30)
+    base = f"http://127.0.0.1:{port}/v1/repositories"
+    announced = httpx2.post(base, json={"size_bytes": 10}).json()["repository_id"]
+
+    with socket.create_connection(("127.0.0.1", port)) as caller:
+        caller.sendall(
+            f"PUT /v1/repositories/{announced} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n"
+            "Content-Length: 10\r\n\r\nx".encode()
+        )
+        deadline = time.monotonic() + 10
+        while not list(handover.iterdir()):
+            assert time.monotonic() < deadline
+            time.sleep(0.02)
+        service.terminate()
+        service.wait(timeout=20)
+
+    assert not list(handover.iterdir())
 
 
 @pytest.fixture
