@@ -1,7 +1,11 @@
 """The sandbox service at its HTTP interface, with the fake backend (seam 2, T1)."""
 
+import contextlib
 import dataclasses
 import json
+import socket
+import subprocess
+import sys
 import time
 from pathlib import Path
 from typing import cast
@@ -461,6 +465,53 @@ def test_the_service_does_not_start_when_microbox_would_run_as_the_agent_uid(
 
     assert stopped.value.code == 2
     assert "guest agent UID" in capsys.readouterr().err
+
+
+def test_a_second_service_waits_until_the_first_has_ended(
+    agents_file: Path, tmp_path: Path
+) -> None:
+    """An update starts the new pod while the old one still ends. A service that starts
+    destroys the runs and repositories it finds, so it must not start beside another."""
+    handover = tmp_path / "handover"
+    handover.mkdir()
+
+    def service() -> tuple[subprocess.Popen[bytes], int]:
+        with socket.create_server(("127.0.0.1", 0)) as free:
+            port = int(free.getsockname()[1])
+        command = [
+            *(sys.executable, "-c", "from amp_sandbox_service.server import main; main()"),
+            *("--agents", str(agents_file), "--store-dir", str(tmp_path / "runs")),
+            *("--handover-dir", str(handover), "--port", str(port)),
+        ]
+        return subprocess.Popen(command), port  # noqa: S603 - the service's own command
+
+    def serves(port: int, within: float) -> bool:
+        deadline = time.monotonic() + within
+        while time.monotonic() < deadline:
+            with contextlib.suppress(OSError), socket.create_connection(("127.0.0.1", port)):
+                return True
+            time.sleep(0.05)
+        return False
+
+    first, first_port = service()
+    try:
+        assert serves(first_port, within=30)
+        (handover / "repo-of-the-first").mkdir()
+        second, second_port = service()
+        try:
+            assert not serves(second_port, within=4)
+            assert (handover / "repo-of-the-first").exists()
+
+            first.kill()  # however it ends
+
+            assert serves(second_port, within=30)
+            assert not (handover / "repo-of-the-first").exists()
+        finally:
+            second.kill()
+            second.wait()
+    finally:
+        first.kill()
+        first.wait()
 
 
 @pytest.fixture

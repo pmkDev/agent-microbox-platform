@@ -107,12 +107,18 @@ def test_the_hand_over_storage_is_one_directory_that_setup_creates_for_both_side
     assert f"AMP_HANDOVER_OWNER={owner}\n" in script
 
 
-def test_a_second_service_never_runs_beside_the_first(manifests: list[Manifest]) -> None:
-    """The one that starts would destroy the runs of the one that still serves."""
+def test_an_update_ends_the_old_service_first_and_works_on_an_installation(
+    manifests: list[Manifest],
+) -> None:
+    """Never ``Recreate``: an installed Deployment has a ``rollingUpdate``, which Helm leaves
+    in place and the API server refuses beside ``Recreate``, so every update would fail."""
     deployment = find(manifests, "Deployment", "amp-sandbox-service")
 
     assert deployment["spec"]["replicas"] == 1
-    assert deployment["spec"]["strategy"] == {"type": "Recreate"}
+    assert deployment["spec"]["strategy"] == {
+        "type": "RollingUpdate",
+        "rollingUpdate": {"maxSurge": 0, "maxUnavailable": 1},
+    }
 
 
 def _render_sandbox_service(
