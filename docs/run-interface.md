@@ -25,7 +25,7 @@ Every path starts with the version, `/v1`. A path with another version, or with 
 
 ### What may change within version 1
 
-These rules are proposed and await the maintainer's approval ([ADR-0015](adr/0015-versioned-run-interface.md)). This list is the only one; the ADR refers to it.
+These rules are a maintainer decision of 2026-12-24 ([ADR-0015](adr/0015-versioned-run-interface.md)). This list is the only one; the ADR refers to it.
 
 Version 1 may grow without a new number:
 
