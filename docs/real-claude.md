@@ -26,7 +26,7 @@ Status: both switches, their refusals and the way back are tested without an acc
 
 What AMP does about the rest:
 
-- The command reads the key from the terminal only, once and without echo. It refuses one as an argument and ignores one that is piped in or in the environment (`ANTHROPIC_API_KEY`): those have been in your shell's history, a file or the process list.
+- The command reads the key from the terminal only, once and without echo. It refuses one as an argument and ignores one that is piped in or in the environment (`ANTHROPIC_API_KEY`): those have been in your shell's history, a file or the process list. Ctrl-Z does nothing while the command runs, because the shell would show what you type afterwards; get the key in another window.
 - The key is in one Secret, `amp/amp-own-api-key`, which only the key proxy's pod mounts. It goes there through a pipe: it is in no argument, environment variable, file or log, and not in Helm's records. The Secret with the dummy stays as it is.
 - The key proxy sends it to `https://api.anthropic.com` only. Agents, the PII service and the RAG agent never see it.
 - A key that Anthropic does not accept is removed again, and the mock model comes back. Until then model calls fail.
@@ -99,11 +99,21 @@ The rule, the service account, the workspace and the IDs stay. Two clusters at t
 - `amp run pii-round-trip` needs the mock model's echo and does not pass with Claude, but its call costs money.
 - `amp kill` stops real Claude like any upstream.
 - To change from one way to the other, switch back to the mock model first.
+- Before `./teardown` switch back too. It removes the Secret with your API key along with everything else, but only if the cluster answers: a k3s that was there before `./setup` and is stopped keeps it. And it does not remind you that the key stays valid at Anthropic.
 - To end the access for good, disable the rule or delete the API key in the Console.
 
 ### If a switch is cut off
 
-Ctrl-C during a switch goes back to the mock model, and a second one does not stop that. After a power loss or a killed helm, Helm can refuse every further switch with "another operation (install/upgrade/rollback) is in progress". Make sure that no helm runs any more, then:
+Until the command says `the upstream is real Claude`, everything that ends it goes back to the mock model and removes your API key: an error, Ctrl-C, Ctrl-\, `kill`, a closed terminal, or the end of a pipe such as `2>&1 | tee log`. It takes up to a few minutes, and a second Ctrl-C does not stop it. Ctrl-Z does nothing. A switch back (`deploy/upstream.sh mock`) that you interrupt says that it is not complete; closing its terminal does not stop it.
+
+After a `kill -9`, a power loss or a shut-down WSL2 nothing can go back by itself: real Claude may stay on and your key stored. Look, and switch back:
+
+```sh
+deploy/upstream.sh status
+deploy/upstream.sh mock
+```
+
+After a power loss or a killed helm, Helm can also refuse every further switch with "another operation (install/upgrade/rollback) is in progress". Make sure that no helm runs any more, then:
 
 ```sh
 KUBECONFIG=~/.local/state/amp/kubeconfig ~/.local/state/amp/tools/bin/helm rollback amp-key-proxy --namespace amp
@@ -137,7 +147,7 @@ Whether the monthly API credits of a Max or Team plan cover federated tokens is 
 | The token's only place is the pod's memory; only the refresher holds the identity; switching back leaves nothing | T1 on the rendered chart, `packages/amp-charts/tests/test_key_proxy_federation.py` |
 | Missing setup, a new cluster, a refusal and a token the API does not accept each say what is wrong and leave the mock model | T1 with stand-ins, `packages/amp-cli/tests/test_upstream_script.py` |
 | In a real cluster made-up IDs are refused by Anthropic (400, before the identity is judged) and the mock model stays. With a stand-in for Anthropic the whole way works: the kubelet's identity token is exchanged, and the token reaches the upstream through the key proxy; the leak check passes in both states; switching back removes the pod | T2, the mock path of the [CI evidence workflow](ci-evidence.md#the-mock-path) |
-| Your own key is read from a terminal without echo, and is in no argument or environment of any process, not on the terminal, in the shell's history or a file, only in its Secret; a wrong one leaves the mock model and no key | T1 with stand-ins, typed at a real terminal, `packages/amp-cli/tests/test_upstream_script.py` |
+| Your own key is read from a terminal without echo, and is in no argument or environment of any process, not on the terminal, in the shell's history or a file, only in its Secret; a wrong one leaves the mock model and no key. It stays unseen after the command was suspended at the prompt; Ctrl-C, Ctrl-\, `kill`, a closed terminal and the end of the output's reader leave the mock model and no key, until real Claude is announced | T1 with stand-ins, typed at a real terminal, `packages/amp-cli/tests/test_upstream_script.py` |
 | Only the key proxy's pod mounts that Secret, and Helm renders no key | T1 on the rendered chart, `packages/amp-charts/tests/test_key_proxy_federation.py` |
 | In a real cluster Anthropic refuses a made-up key (401), and the mock model stays. With a stand-in that accepts one dummy key, the coding scenario and the key hunt pass in microVMs, and the key is in no log, event, run output, API object, process or file; switching back removes it | T2, the mock path of the [CI evidence workflow](ci-evidence.md#the-mock-path) |
 | Anthropic accepts a real API key this way, and a run with it works | **not yet**: needs a real key |

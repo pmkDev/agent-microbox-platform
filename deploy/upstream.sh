@@ -22,7 +22,9 @@
 # prompt until it is in the Secret: in a variable that no other process gets, and on its way
 # through pipes. Never pass it as an argument or in the environment.
 #
-# A switch that fails, or is interrupted, goes back to the mock model.
+# A switch to real Claude that fails, or is interrupted before it says that real Claude is on,
+# goes back to the mock model. Nothing can do that after a kill -9 or a power loss: then
+# `status` tells what is left, and `mock` cleans up.
 set -euo pipefail
 
 AMP_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -55,8 +57,14 @@ active_upstream() {
   printf '%s' "$name"
 }
 
+# A pod that ended as Failed (evicted, for example) stays listed, but its containers, and the
+# credential with them, are gone.
+NOT_ENDED="status.phase!=Failed"
+
 # The pods that hold a real credential, one per line; there is none with another upstream.
-real_pods() { amp_kubectl get pods --namespace amp --selector "$REAL" --output name; }
+real_pods() {
+  amp_kubectl get pods --namespace amp --selector "$REAL" --field-selector "$NOT_ENDED" --output name
+}
 
 # The Secret with the user's own API key, when there is one.
 own_key_secret() {
@@ -170,6 +178,7 @@ rolled_out() {
 # The sandbox service shows the upstream before a run: wait until it has the new name, and no
 # mark any more.
 announce() {
+  amp_info "waiting until the sandbox service shows it, two minutes at most"
   amp_kubectl annotate pods --namespace amp --selector app.kubernetes.io/name=amp-sandbox-service \
     --overwrite "amp/upstream-sync=$(date +%s%N)" >/dev/null 2>&1 || true
   for _ in $(seq 60); do
@@ -203,25 +212,50 @@ apply_mock() {
   return 1
 }
 
-switching=0
-# From the start of a switch to real Claude until it is proven: the way back. Another
-# Ctrl-C must not stop it halfway and leave real Claude on, so signals are ignored here and
-# the switch back runs in a session of its own, which a terminal's Ctrl-C does not reach
-# (helm and kubectl would handle it even when it is ignored).
-go_back() {
-  [ "$switching" = 1 ] || return 0
-  switching=0
-  trap '' INT TERM HUP
-  amp_warn "switching back to the mock model; this takes up to a few minutes" || true
-  if setsid --wait "$AMP_ROOT/deploy/upstream.sh" mock; then
-    amp_info "The mock model is the upstream, as before." || true
-  else
-    amp_warn "could not switch back to the mock model: see above, then run deploy/upstream.sh mock" || true
-  fi
+# --- The way out ------------------------------------------------------------------------
+
+# What an exit would cut off now: nothing, a switch "to-claude", or a switch "back".
+switching=""
+
+# tell amp_info|amp_warn <text>...: on stderr. When its reader has gone (Ctrl-C ends the `tee`
+# of `2>&1 | tee log` too), on the terminal from then on, and without one nowhere.
+tell() { "$@" >&2 || { exec >/dev/tty 2>&1 && "$@"; } || exec >/dev/null 2>&1; }
+
+not_back() {
+  tell amp_warn "$1: real Claude may still answer, which can cost money, and an API key of your" \
+    "own may still be stored"
+  tell amp_info "Look: deploy/upstream.sh status" "Finish it: deploy/upstream.sh mock"
 }
-trap go_back EXIT
-trap 'exit 130' INT TERM
-trap 'exit 129' HUP
+
+# On every exit, whatever its reason. First of all, signals are ignored: another Ctrl-C must not
+# stop the way back halfway and leave real Claude on. For the same reason the switch back runs
+# in a session of its own, which a terminal's Ctrl-C does not reach (helm and kubectl would
+# handle it even when it is ignored).
+way_out() {
+  trap '' INT TERM HUP QUIT PIPE
+  local was=$switching
+  switching=""
+  case $was in
+    to-claude)
+      tell amp_warn "switching back to the mock model; this takes up to a few minutes"
+      if setsid --wait "$AMP_ROOT/deploy/upstream.sh" mock; then
+        tell amp_info "The mock model is the upstream, as before."
+      else
+        not_back "could not switch back to the mock model"
+      fi
+      ;;
+    back) not_back "the switch back to the mock model is not complete" ;;
+  esac
+}
+trap way_out EXIT
+# Each calls it itself: an `exit` that arrives while EXIT's trap starts would end that trap.
+trap 'way_out; exit 129' HUP
+trap 'way_out; exit 130' INT TERM
+trap 'way_out; exit 131' QUIT
+trap 'way_out; exit 141' PIPE
+# Ctrl-Z would leave a switch half done for as long as nobody types fg, and give the terminal
+# its echo back while the key is asked for.
+trap '' TSTP
 
 to_mock() {
   local name own_key
@@ -231,13 +265,24 @@ to_mock() {
   case $name in
     ollama) amp_die "the upstream is Ollama" "Run ./setup --upstream mock." ;;
   esac
-  apply_mock || amp_die "the switch to the mock model is not complete: real Claude may still answer" \
-    "Look: KUBECONFIG=$AMP_KUBECONFIG k3s kubectl get pods --namespace amp"
-  announce mock
-  amp_did "the upstream is $(describe mock); the credential is $AMP_DUMMY_CREDENTIAL again"
-  [ -z "$own_key" ] ||
-    amp_info "Your API key is out of the cluster, which does not end it. If you do not need it any" \
-      "more, delete it: $KEYS_CONSOLE"
+  # Whoever closes the terminal now still wants real Claude off.
+  trap '' HUP PIPE
+  switching=back
+  apply_mock || {
+    switching=""
+    amp_die "the switch to the mock model is not complete: real Claude may still answer" \
+      "Look: KUBECONFIG=$AMP_KUBECONFIG k3s kubectl get pods --namespace amp" \
+      "Then again: deploy/upstream.sh mock"
+  }
+  switching=""
+  # It is done, also when nobody reads this any more.
+  {
+    amp_did "the upstream is $(describe mock); the credential is $AMP_DUMMY_CREDENTIAL again"
+    [ -z "$own_key" ] ||
+      amp_info "Your API key is out of the cluster, which does not end it. If you do not need it any" \
+        "more, delete it: $KEYS_CONSOLE"
+    announce mock
+  } || true
 }
 
 # check_settings: every ID that is missing or not of its kind, at once.
@@ -276,7 +321,8 @@ check_cluster() {
 # The refresher's last failure to get a token, as "<status> <error>"; nothing without one.
 last_refusal() {
   local pod line
-  pod=$(amp_kubectl get pods --namespace amp --selector "$FEDERATED" --output name 2>/dev/null | head -n 1)
+  pod=$(amp_kubectl get pods --namespace amp --selector "$FEDERATED" --field-selector "$NOT_ENDED" \
+    --output name 2>/dev/null | head -n 1)
   [ -n "$pod" ] || return 0
   line=$(amp_kubectl logs --namespace amp "$pod" --container token-refresher 2>/dev/null |
     grep '"refresh_failed"' | tail -n 1 || true)
@@ -284,25 +330,45 @@ last_refusal() {
   printf '%s %s' "$(amp_json_field status <<<"$line")" "$(amp_json_field error <<<"$line")"
 }
 
-# What Anthropic answers the key proxy: a status, None without an answer, nothing while a pod
-# with the mock model's dummy is still ending, which would answer in Anthropic's place.
+# begin_switch: from here on, every exit but the one after claude_is_on goes back.
+begin_switch() {
+  amp_info "If this is cut off by a kill -9 or a power loss, real Claude may stay on: look with" \
+    "deploy/upstream.sh status, switch back with deploy/upstream.sh mock."
+  switching=to-claude
+}
+
+# What Anthropic answers the key proxy: a status, None without an answer, old-pod while a pod
+# with the mock model's dummy is still ending, which would answer in Anthropic's place, nothing
+# when the cluster cannot say.
 probe_status() {
   local others
   others=$(amp_kubectl get pods --namespace amp \
-    --selector "app.kubernetes.io/name=amp-key-proxy,!$REAL" --output name 2>/dev/null) || return 0
-  [ -z "$others" ] || return 0
-  amp_probe_key_proxy 2>/dev/null | amp_json_field status || true
+    --selector "app.kubernetes.io/name=amp-key-proxy,!$REAL" --field-selector "$NOT_ENDED" \
+    --output name 2>/dev/null) || return 0
+  if [ -n "$others" ]; then
+    echo old-pod
+  else
+    amp_probe_key_proxy 2>/dev/null | amp_json_field status || true
+  fi
 }
 
-# The end of a switch to real Claude, once Anthropic has accepted the credential.
+# Before anyone blames Anthropic for a missing answer.
+old_pod_ended() {
+  [ "$1" != old-pod ] ||
+    amp_die "the key proxy's old pod did not end within ${WAIT_SECONDS}s, so Anthropic was not asked" \
+      "Look: KUBECONFIG=$AMP_KUBECONFIG k3s kubectl get pods --namespace amp"
+}
+
+# The end of a switch to real Claude, once Anthropic has accepted the credential. Until it has
+# said that real Claude is on, an interrupt goes back: nobody knows yet that runs cost money.
 claude_is_on() {
-  switching=0
   # Set before a switch, or left by a switch back that failed; with this name it says
   # nothing any more.
   mark_leaving null || true
   announce anthropic
   amp_did "the upstream is $(describe anthropic)"
   amp_info "Back to the mock model: deploy/upstream.sh mock"
+  switching=""
 }
 
 to_claude() {
@@ -317,7 +383,7 @@ to_claude() {
     "Switch back first, which removes the key: deploy/upstream.sh mock"
   check_settings
   check_cluster
-  switching=1
+  begin_switch
   amp_info "asking Anthropic for a token with this cluster's identity"
   key_proxy_release "$AMP_ROOT/deploy/values/key-proxy-anthropic.yaml" \
     --set federation.enabled=true \
@@ -359,7 +425,8 @@ to_claude() {
   while :; do
     status=$(probe_status)
     [ "$status" = 200 ] && break
-    if [ "$SECONDS" -ge "$deadline" ] || ! [[ $status =~ ^(401|None|null|)$ ]]; then
+    if [ "$SECONDS" -ge "$deadline" ] || ! [[ $status =~ ^(401|None|null|old-pod|)$ ]]; then
+      old_pod_ended "$status"
       amp_die "Anthropic gave a token but does not accept it for the API (HTTP ${status:-no answer})" \
         "Check the rule's scope (workspace:developer), the workspace and its spend limit."
     fi
@@ -394,7 +461,10 @@ to_own_key() {
   amp_info "Your API key from $KEYS_CONSOLE, best one of a workspace" \
     "with a spend limit. It is stored in this cluster until deploy/upstream.sh mock removes it," \
     "and until then every run costs money. More, and the way without a stored key: $GUIDE"
+  # Nothing can ignore a SIGSTOP, after which the shell takes the terminal, with echo: off again.
+  trap 'stty -echo <&3 || true' CONT
   read -rs -u 3 -p "    API key (not shown): " key || true
+  trap - CONT
   echo
   exec 3<&-
   [ -n "$key" ] || amp_die "no key was entered; nothing is changed"
@@ -403,7 +473,7 @@ to_own_key() {
     amp_die "this is not an Anthropic API key (sk-ant-api...); nothing is changed" \
       "The login of a subscription (sk-ant-oat...) does not work here: $GUIDE"
 
-  switching=1
+  begin_switch
   # From here on a cut-off switch is visible, and nobody promises "no cost" or runs ./setup.
   mark_leaving '"anthropic"'
   amp_secret_apply amp "$OWN_KEY_SECRET" credential "$key"
@@ -430,10 +500,12 @@ to_own_key() {
           "Check the key's workspace, its limits and the credit: $KEYS_CONSOLE"
         ;;
     esac
-    [ "$SECONDS" -lt "$deadline" ] ||
+    if [ "$SECONDS" -ge "$deadline" ]; then
+      old_pod_ended "$status"
       amp_die "Anthropic did not confirm the key within ${WAIT_SECONDS}s (HTTP ${status:-no answer})" \
         "503: is the kill switch pulled (amp kill --release)? Otherwise:" \
         "Is https://api.anthropic.com reachable from this machine?"
+    fi
     sleep 2
   done
   claude_is_on
