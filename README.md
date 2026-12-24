@@ -14,7 +14,7 @@ AMP is built on [agent-microbox](https://github.com/pmkDev/agent-microbox), whic
 
 ## Highlights
 
-- **No agent ever holds a real key.** Every model call goes through a PII service, which pseudonymizes personal data, and a key proxy, the only holder of a credential. Agents see only `dummy-secret-0000`, and so does a developer machine unless you switch on [real Claude](#which-model-answers), whose credential only the key proxy uses.
+- **No agent ever holds a real key.** Every model call goes through a PII service, which pseudonymizes personal data, and a key proxy, the only component that uses a model credential. Agents see only `dummy-secret-0000`, and so does a developer machine unless you switch on [real Claude](#which-model-answers), whose credential only the key proxy uses.
 - **Agents run in microVMs with deny-by-default egress.** A malicious agent that tries to send the workspace out or hunts for the key is stopped, and the platform records the attempt.
 - **One command from a fresh machine.** `./setup` installs k3s, builds the images, deploys the platform and verifies it end to end; a second run changes nothing.
 - **Quality is measured, not assumed.** A PII eval and a RAG eval gate every pull request; a weekly real-model eval on Claude and behavioral drift alerts watch what the gate cannot.
@@ -34,7 +34,7 @@ flowchart LR
       sandbox["sandbox service<br>POST /v1/runs"]
       rag["RAG agent<br>invented corpus, pgvector"]
       pii["PII service<br>pseudonymize, re-identify"]
-      keyproxy["key proxy<br>the only holder of a credential"]
+      keyproxy["key proxy<br>the only user of a model credential"]
       mock["mock model<br>default upstream"]
       exporter["exporter<br>run events to metrics"]
       monitoring["Langfuse, Prometheus,<br>Grafana, Alertmanager"]
