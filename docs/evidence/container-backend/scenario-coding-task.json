@@ -1,10 +1,12 @@
 {
   "evidence": "scenario coding-task in lite mode: the sandbox service with --backend container, the Worker under local wrangler dev (Docker) behind lite mode's host firewall (deploy/lite-firewall.sh), the mock model as the Worker's upstream; not in k3s",
   "command": "amp --url <sandbox service> run coding-task --workspace <scenario workspace, commit 30e65ce4>",
-  "recorded_at": "2026-12-20T08:06:33Z",
+  "recorded_at": "2026-12-24T23:39:06Z",
+  "commit": "ff94875",
   "exit_code": 0,
   "result": {
     "scenario": "coding-task",
+    "agent": "scripted",
     "passed": true,
     "checks": [
       {
