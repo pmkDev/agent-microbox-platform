@@ -1,0 +1,3 @@
+# Some agent commits used the owner's name with noreply@anthropic.com as author address.
+# Match name and address: that address alone is also Claude's (committer, Co-Authored-By).
+Philipp Koulen <4198905+pmkDev@users.noreply.github.com> Philipp Koulen <noreply@anthropic.com>
