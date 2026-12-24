@@ -5,9 +5,10 @@
 # is sealed, trust the Cloudflare CA, then check out the workspace at the base commit from
 # the git bundle on stdin. The bundle is untrusted: git checks its objects, and a commit that
 # unpacks to more than amp_sandbox.workspace allows is refused before a file is written; git
-# has 240 seconds for all of it, because a few bytes can ask it for endless work. The commit comes without its parents, which git's file "shallow" says. Git's data stays in
-# /opt/amp (root only, outside the agent's directory), as agent-microbox keeps its baseline,
-# so the agent can neither read nor rewrite what the patch is taken against.
+# has 240 seconds for all of it, because a few bytes can ask it for endless work. The commit
+# comes without its parents, which git's file "shallow" says. Git's data stays in /opt/amp
+# (root only, outside the agent's directory), as agent-microbox keeps its baseline, so the
+# agent can neither read nor rewrite what the patch is taken against.
 set -eu
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 base=$1
@@ -49,15 +50,17 @@ g config core.bare false
 printf '%s\n' "$base" >"$git_dir/shallow"
 g -c fetch.fsckObjects=true fetch --quiet --no-tags /opt/amp/workspace.bundle "refs/amp/base:refs/amp/base"
 rm -f /opt/amp/workspace.bundle
-# -t: directories count too, because git walks them all, also those without a file. Without
-# the last line git did not get to the end of the list.
-{ g ls-tree -r -t --format='%(objectsize)' "$base" && echo complete; } | awk '
-  $1 == "complete" { complete = 1; next }
+# -t: directories count too, because git walks them all, also those without a file. The last
+# line says how git ended; it is missing when the count went over the limit first.
+counted=0
+{ status=0; g ls-tree -r -t --format='%(objectsize)' "$base" || status=$?; echo "ended $status"; } | awk '
+  $1 == "ended" { ended = 1; status = $2; next }
   { files += 1; bytes += $1 }
   files > 200000 || bytes > 1073741824 { exit }
-  END { exit !complete }' || {
+  END { if (!ended) exit 5; exit status }' || counted=$?
+if [ "$counted" = 5 ]; then
   echo "amp-sandbox-prepare: the workspace unpacks to more than 1073741824 bytes or 200000 files and directories" >&2
-  exit 5
-}
+fi
+[ "$counted" = 0 ] || exit "$counted"
 g -c advice.detachedHead=false checkout --quiet --detach "$base"
 chown -R agent:agent /workspace
