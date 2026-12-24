@@ -4,6 +4,7 @@ What the bundle holds is looked up in the bundle itself, with git's own plumbing
 hostile bundles are built the same way, not with the code under test.
 """
 
+import contextlib
 import stat
 import subprocess
 from pathlib import Path
@@ -288,8 +289,9 @@ def test_a_file_is_not_written_through_a_link_of_the_same_workspace(tmp_path: Pa
     tree = hash_object(repo, "tree", entry("120000", "a", link) + entry("40000", "a", folder))
     start = bundle_of_tree(repo, tree, tmp_path / "w.bundle")
 
-    # git keeps one of the two; which one does not matter.
-    unpack(tmp_path / "w.bundle", start, tmp_path / "box")
+    # Newer versions of git refuse two entries of one name, older ones keep one of the two.
+    with contextlib.suppress(GitError):
+        unpack(tmp_path / "w.bundle", start, tmp_path / "box")
 
     assert not list(outside.iterdir())
 
