@@ -106,7 +106,7 @@ The body is a JSON object of at most 256 KiB with these fields; exactly one of `
 | Field | Required | Meaning |
 |---|---|---|
 | `agent` | yes | The name of a deployed agent definition. |
-| `workspace_repository` | one of the two | The repository the run works on, as a URL (`https`, `http`, `ssh`, `git` or `file`) or an absolute path that the service can clone: a git repository, not a bundle, and [not one that was handed over](#handing-over-a-repository). |
+| `workspace_repository` | one of the two | The repository the run works on, as a URL (`https`, `http`, `ssh`, `git` or `file`) or an absolute path that the service can clone: a git repository, not a bundle, and [not one that was handed over](#handing-over-a-repository). A path has at most 4,096 bytes. An installed AMP reaches no repository on another machine, whatever the URL: its NetworkPolicy lets the service speak only to its backend. There this is a path in the service's own container, such as the [scenario workspace](../GLOSSARY.md)'s; hand over any other repository. |
 | `repository_id` | one of the two | The repository the run works on, as one the caller [handed over](#handing-over-a-repository). |
 | `base_commit` | yes | The commit the run starts from: its full lower-case hex id, not a branch. Of a handed-over repository, the commit that was handed over. |
 | `task` | yes | What the agent does. |

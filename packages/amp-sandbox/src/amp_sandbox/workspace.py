@@ -47,6 +47,8 @@ MAX_FILES = 200_000  # directories included
 MAX_UNPACK_SECONDS = 240
 #: How long fetching a run's ``workspace_repository`` and packing its start commit may take.
 MAX_FETCH_SECONDS = 240
+#: Linux opens no longer path (PATH_MAX), and the work on a path grows faster than its length.
+_MAX_PATH_BYTES = 4096
 
 #: A bundle's header holds a signature, at most one capability, one ref and an empty line.
 _MAX_HEADER_BYTES = 1024
@@ -118,7 +120,7 @@ def bundle_commit(bundle: Path) -> str:
 
 def local_repository(repository: str) -> Path | None:
     """Where on this machine ``repository`` is, without links and detours; None when it is
-    on another one. Raises ValueError for a relative path."""
+    on another one. Raises ValueError for a relative path and for one that is too long."""
     scheme, separator, rest = repository.partition("://")
     if separator and scheme == "file":
         path = urllib.parse.unquote(rest)
@@ -128,6 +130,8 @@ def local_repository(repository: str) -> Path | None:
         path = repository
     if not path.startswith("/"):
         raise ValueError("a workspace_repository on the service's machine needs an absolute path")
+    if len(os.fsencode(path)) > _MAX_PATH_BYTES:
+        raise ValueError(f"the path of a workspace_repository is at most {_MAX_PATH_BYTES} bytes")
     return Path(path).resolve()
 
 
