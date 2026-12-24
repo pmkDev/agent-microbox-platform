@@ -4,8 +4,8 @@
 # Run by the Worker as root, once, before the agent's first command: wait until the sandbox
 # is sealed, trust the Cloudflare CA, then check out the workspace at the base commit from
 # the git bundle on stdin. The bundle is untrusted: git checks its objects, and a commit that
-# unpacks to more than amp_sandbox.workspace allows is refused before a file is written. The
-# commit comes without its parents, which git's file "shallow" says. Git's data stays in
+# unpacks to more than amp_sandbox.workspace allows is refused before a file is written; git
+# has 240 seconds for all of it, because a few bytes can ask it for endless work. The commit comes without its parents, which git's file "shallow" says. Git's data stays in
 # /opt/amp (root only, outside the agent's directory), as agent-microbox keeps its baseline,
 # so the agent can neither read nor rewrite what the patch is taken against.
 set -eu
@@ -34,19 +34,29 @@ ca=/etc/cloudflare/certs/cloudflare-containers-ca.crt
 update-ca-certificates >/dev/null
 umask 077
 git_dir=/opt/amp/baseline.git
-g() { git -c core.hooksPath=/dev/null -c protocol.allow=never -c protocol.file.allow=always \
-  --git-dir="$git_dir" --work-tree=/workspace "$@"; }
 cat >/opt/amp/workspace.bundle
+unpack_until=$(($(date +%s) + 240))
+g() {
+  left=$((unpack_until - $(date +%s)))
+  # timeout ends git with the helpers it started, and exits 124. (0 would mean no limit.)
+  timeout --kill-after=5 "$((left > 0 ? left : 1))" \
+    git -c core.hooksPath=/dev/null -c protocol.allow=never -c protocol.file.allow=always \
+    --git-dir="$git_dir" --work-tree=/workspace "$@"
+}
+trap '[ $? != 124 ] || echo "amp-sandbox-prepare: the workspace takes more than 240 seconds to unpack" >&2' EXIT
 git init --quiet --bare "$git_dir"
 g config core.bare false
 printf '%s\n' "$base" >"$git_dir/shallow"
 g -c fetch.fsckObjects=true fetch --quiet --no-tags /opt/amp/workspace.bundle "refs/amp/base:refs/amp/base"
 rm -f /opt/amp/workspace.bundle
-g ls-tree -r -l "$base" | awk '
-  { files += 1; bytes += $4 }
-  files > 200000 || bytes > 1073741824 { over = 1; exit }
-  END { exit over }' || {
-  echo "amp-sandbox-prepare: the workspace unpacks to more than 1073741824 bytes or 200000 files" >&2
+# -t: directories count too, because git walks them all, also those without a file. Without
+# the last line git did not get to the end of the list.
+{ g ls-tree -r -t --format='%(objectsize)' "$base" && echo complete; } | awk '
+  $1 == "complete" { complete = 1; next }
+  { files += 1; bytes += $1 }
+  files > 200000 || bytes > 1073741824 { exit }
+  END { exit !complete }' || {
+  echo "amp-sandbox-prepare: the workspace unpacks to more than 1073741824 bytes or 200000 files and directories" >&2
   exit 5
 }
 g -c advice.detachedHead=false checkout --quiet --detach "$base"

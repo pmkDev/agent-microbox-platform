@@ -9,8 +9,9 @@
 - :func:`workspace_bundle` is what a backend starts from: the bundle the caller handed over,
   or one of the repository the run names.
 - :func:`unpack_start_commit` checks a bundle out. A bundle is untrusted: its objects are
-  checked by git (no ``..``, ``.git`` or absolute path, no special file, no path twice), and
-  a commit that would unpack to more than the limits is refused before a file is written.
+  checked by git (no ``..``, ``.git`` or absolute path, no special file, no path twice), a
+  commit that would unpack to more than the limits is refused before a file is written, and
+  the whole of it has a time limit, because a few bytes can ask git for endless work.
 
 The commit keeps its id although its parents are missing: it is listed in git's file
 ``shallow``, on both sides.
@@ -21,8 +22,11 @@ import errno
 import os
 import re
 import shutil
+import signal
 import subprocess
 import tempfile
+import threading
+import time
 from collections.abc import Generator, Iterator
 from pathlib import Path
 
@@ -33,7 +37,10 @@ BASE_REF = "refs/amp/base"
 #: What a workspace may unpack to. The box's disk (5 GiB by default) holds it twice, and
 #: the run pod's volume (12 GiB) as often again.
 MAX_UNPACKED_BYTES = 1024 * 1024 * 1024
-MAX_FILES = 200_000
+MAX_FILES = 200_000  # directories included
+#: How long unpacking may take. In lite mode the service gives up on a start after 300 s, and
+#: the sandbox has to be gone by then.
+MAX_UNPACK_SECONDS = 240
 
 #: A bundle's header holds a signature, at most one capability, one ref and an empty line.
 _MAX_HEADER_BYTES = 1024
@@ -123,9 +130,11 @@ def unpack_start_commit(
     work_tree: Path,
     max_bytes: int = MAX_UNPACKED_BYTES,
     max_files: int = MAX_FILES,
+    max_seconds: float = MAX_UNPACK_SECONDS,
 ) -> None:
     """Check ``commit`` out of the untrusted ``bundle`` into the empty ``work_tree``, with
     git's data in the new ``git_dir``."""
+    limit = _TimeLimit(max_seconds)
     if bundle_commit(bundle) != commit:
         raise BundleError(f"the bundle does not hold the start commit {commit}")
     _init(git_dir, commit, work_tree)
@@ -134,9 +143,10 @@ def unpack_start_commit(
         *("-c", "fetch.fsckObjects=true"),
         *("fetch", "--quiet", "--no-tags", str(bundle.absolute()), f"{BASE_REF}:{BASE_REF}"),
         work_tree=work_tree,
+        limit=limit,
     )
-    _check_size(git_dir, commit, max_bytes, max_files)
-    _git(git_dir, "checkout", "--quiet", "--detach", commit, work_tree=work_tree)
+    _check_size(git_dir, commit, max_bytes, max_files, limit)
+    _git(git_dir, "checkout", "--quiet", "--detach", commit, work_tree=work_tree, limit=limit)
 
 
 def remove_directory(directory: Path) -> None:
@@ -162,17 +172,38 @@ def _init(git_dir: Path, commit: str, work_tree: Path | None = None) -> None:
     (git_dir / "shallow").write_text(f"{commit}\n")
 
 
-def _check_size(git_dir: Path, commit: str, max_bytes: int, max_files: int) -> None:
+class _TimeLimit:
+    """``seconds`` from now, for everything that is done under it."""
+
+    def __init__(self, seconds: float) -> None:
+        self._seconds = seconds
+        self._end = time.monotonic() + seconds
+
+    def left(self) -> float:
+        return max(0.0, self._end - time.monotonic())
+
+    def reached(self) -> WorkspaceTooLargeError:
+        return WorkspaceTooLargeError(
+            f"the start commit takes more than {self._seconds:g} seconds to unpack"
+        )
+
+
+def _check_size(
+    git_dir: Path, commit: str, max_bytes: int, max_files: int, limit: _TimeLimit
+) -> None:
     """Refuse a commit whose files are too many or too large, without unpacking one: a small
-    bundle can name the same file any number of times. Stops at the first one too many."""
+    bundle can name the same file or directory any number of times. Stops at the first one
+    too many. Directories count (``-t``): git walks them all, also those without a file."""
     files = total = 0
-    command = ("ls-tree", "-r", "-z", "--format=%(objectsize)", commit)
-    with _reading(git_dir, command) as sizes:
+    command = ("ls-tree", "-r", "-t", "-z", "--format=%(objectsize)", commit)
+    with _reading(git_dir, command, limit) as sizes:
         for size in sizes:
             files += 1
             total += int(size) if size != "-" else 0
             if files > max_files:
-                raise WorkspaceTooLargeError(f"the start commit has more than {max_files} files")
+                raise WorkspaceTooLargeError(
+                    f"the start commit has more than {max_files} files and directories"
+                )
             if total > max_bytes:
                 raise WorkspaceTooLargeError(
                     f"the start commit unpacks to more than {max_bytes} bytes"
@@ -200,21 +231,32 @@ def _environment(home: Path) -> dict[str, str]:
     }
 
 
-def _git(git_dir: Path, *args: str, work_tree: Path | None = None) -> None:
-    done = subprocess.run(  # noqa: S603 - fixed git arguments
+def _git(
+    git_dir: Path, *args: str, work_tree: Path | None = None, limit: _TimeLimit | None = None
+) -> None:
+    process = subprocess.Popen(  # noqa: S603 - fixed git arguments
         _command(git_dir, args, work_tree),
         cwd=git_dir.parent if work_tree is None else work_tree,
         env=_environment(git_dir.parent),
-        capture_output=True,
-        check=False,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+        start_new_session=True,
     )
-    if done.returncode != 0:
+    try:
+        _, stderr = process.communicate(timeout=None if limit is None else limit.left())
+    except subprocess.TimeoutExpired as late:
+        assert limit is not None  # noqa: S101 - nothing else times out
+        raise limit.reached() from late
+    finally:
+        _end(process)
+    if process.returncode != 0:
         step = next(arg for arg in args if arg != "-c" and "=" not in arg)
-        raise GitError(f"git {step} failed: {done.stderr.decode(errors='replace').strip()}")
+        raise GitError(f"git {step} failed: {stderr.decode(errors='replace').strip()}")
 
 
 @contextlib.contextmanager
-def _reading(git_dir: Path, args: tuple[str, ...]) -> Generator[Iterator[str]]:
+def _reading(git_dir: Path, args: tuple[str, ...], limit: _TimeLimit) -> Generator[Iterator[str]]:
     """The NUL-separated output of a git command, read while it runs."""
     process = subprocess.Popen(  # noqa: S603 - fixed git arguments
         _command(git_dir, args, None),
@@ -222,9 +264,13 @@ def _reading(git_dir: Path, args: tuple[str, ...]) -> Generator[Iterator[str]]:
         env=_environment(git_dir.parent),
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
+        start_new_session=True,
     )
     assert process.stdout is not None  # noqa: S101 - a pipe was asked for
     output = process.stdout
+    # Its end ends the reading below.
+    timer = threading.Timer(limit.left(), process.kill)
+    timer.start()
 
     def items() -> Iterator[str]:
         rest = b""
@@ -235,8 +281,18 @@ def _reading(git_dir: Path, args: tuple[str, ...]) -> Generator[Iterator[str]]:
     try:
         yield items()
         if process.wait() != 0:
-            raise GitError(f"git {args[0]} failed")
+            raise GitError(f"git {args[0]} failed") if limit.left() else limit.reached()
     finally:
-        process.kill()
+        timer.cancel()
         output.close()
+        _end(process)
+
+
+def _end(process: "subprocess.Popen[bytes]") -> None:
+    """Stop a git that still runs, with the helpers it started."""
+    if process.poll() is None:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(process.pid, signal.SIGKILL)
         process.wait()
+    if process.stderr is not None:
+        process.stderr.close()

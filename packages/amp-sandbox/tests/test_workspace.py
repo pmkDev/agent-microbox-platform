@@ -16,6 +16,7 @@ from amp_sandbox.backend import BackendError
 from amp_sandbox.testing.contract import git
 from amp_sandbox.workspace import (
     MAX_FILES,
+    MAX_UNPACK_SECONDS,
     MAX_UNPACKED_BYTES,
     BundleError,
     GitError,
@@ -411,3 +412,4 @@ def test_lite_modes_box_unpacks_no_more_than_full_modes() -> None:
     text = script.read_text(encoding="utf-8")
 
     assert f"files > {MAX_FILES} || bytes > {MAX_UNPACKED_BYTES} " in text
+    assert f"date +%s) + {MAX_UNPACK_SECONDS}))" in text
