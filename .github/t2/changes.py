@@ -4,7 +4,8 @@
 Writes to $GITHUB_OUTPUT:
 
 - ``platform``: set up the platform and test it. ``false`` only for a pull request that
-  changes nothing but text and images (:func:`is_text`).
+  changes nothing but text and images (:func:`is_text`), which includes the few files nothing
+  reads.
 - ``evidence``: render the platform's recording and screenshots. ``false`` only for a pull
   request that touches none of :data:`EVIDENCE`.
 
@@ -52,10 +53,28 @@ def _git(*arguments: str) -> str:
     return os.fsdecode(done.stdout)
 
 
-#: What counts as text and images, under docs/. In the repository's root only Markdown
-#: does; anywhere else a file can be part of an image or a chart.
+#: What counts as text and images, under docs/. In the repository's root Markdown does,
+#: anywhere else a file can be part of an image or a chart: only those of :data:`UNREAD`
+#: and :data:`TEMPLATES` count besides.
 TEXT = {".md"}
 IMAGES = {".gif", ".jpeg", ".jpg", ".png", ".svg", ".webp"}
+
+#: Files no test, build or deployment reads, by exact path.
+UNREAD = {
+    # The license's text: no Dockerfile copies it, packages name their license themselves.
+    "LICENSE",
+    # GitHub alone reads these: the sponsor button, a new pull request's description.
+    ".github/FUNDING.yml",
+    ".github/PULL_REQUEST_TEMPLATE.md",
+    ".github/pull_request_template.md",
+}
+
+#: Directories GitHub alone reads, with the suffixes of its templates there (and of
+#: ISSUE_TEMPLATE/config.yml, its issue chooser). Directly in them, not below.
+TEMPLATES = {
+    ".github/ISSUE_TEMPLATE": {".md", ".yml"},
+    ".github/PULL_REQUEST_TEMPLATE": {".md"},
+}
 
 
 #: git's modes of a regular file, and of no file (before it was added, after it was
@@ -73,6 +92,8 @@ def is_text(change: Change) -> bool:
     if not PLAIN.issuperset(change.modes):
         return False
     path = PurePosixPath(change.name)
+    if change.name in UNREAD or path.suffix in TEMPLATES.get(str(path.parent), ()):
+        return True
     if len(path.parts) == 1:
         return path.suffix in TEXT
     return path.parts[0] == "docs" and path.suffix in TEXT | IMAGES

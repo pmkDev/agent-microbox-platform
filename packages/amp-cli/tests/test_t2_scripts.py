@@ -131,6 +131,64 @@ def test_a_pull_request_on_text_and_images_only_needs_no_platform(
 @pytest.mark.parametrize(
     "path",
     [
+        "LICENSE",
+        ".github/FUNDING.yml",
+        ".github/pull_request_template.md",
+        ".github/PULL_REQUEST_TEMPLATE.md",
+        ".github/PULL_REQUEST_TEMPLATE/release.md",
+        ".github/ISSUE_TEMPLATE/bug.md",
+        ".github/ISSUE_TEMPLATE/bug.yml",
+        ".github/ISSUE_TEMPLATE/config.yml",
+    ],
+)
+def test_a_pull_request_on_a_file_nothing_reads_needs_no_platform(repo: Path, path: str) -> None:
+    _pull_request(repo, {path: "changed\n"})
+
+    assert _needs(repo) == {"platform": "false", "evidence": "false"}
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        ".github/CODEOWNERS",
+        ".github/check-rust-toolchain.sh",
+        ".github/image-scan-ignore.json",
+        ".github/ci-evidence/evidence.sh",
+        ".github/t2/scan-images.sh",
+        "renovate.json",
+        # Builds and `git ls-files` read it.
+        ".gitignore",
+        # Named almost like a file on the list.
+        ".github/release.md",
+        ".github/ISSUE_TEMPLATE/form.py",
+        ".github/ISSUE_TEMPLATE/nested/bug.md",
+        ".github/PULL_REQUEST_TEMPLATE/release.yml",
+        "ISSUE_TEMPLATE/bug.yml",
+        "crates/key-proxy/LICENSE",
+        "LICENSE.sh",
+    ],
+)
+def test_a_file_next_to_the_unread_ones_needs_the_platform(repo: Path, path: str) -> None:
+    _pull_request(repo, {path: "changed\n", "docs/setup.md": "changed\n"})
+
+    assert _needs(repo)["platform"] == "true"
+
+
+def test_a_template_changed_with_a_workflow_needs_everything(repo: Path) -> None:
+    _pull_request(
+        repo,
+        {
+            ".github/pull_request_template.md": "changed\n",
+            ".github/workflows/t2-setup.yml": "changed\n",
+        },
+    )
+
+    assert _needs(repo) == {"platform": "true", "evidence": "true"}
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
         "crates/key-proxy/src/main.rs",
         # Under docs/, but neither text nor image.
         "docs/evidence/setup/setup.tape",
@@ -160,9 +218,11 @@ def test_a_pull_request_into_another_branch_than_main_needs_everything(
     assert _needs(repo, base=base) == {"platform": "true", "evidence": "true"}
 
 
-def test_a_link_named_like_text_is_not_text(repo: Path) -> None:
+@pytest.mark.parametrize("path", ["docs/link.md", "LICENSE", ".github/pull_request_template.md"])
+def test_a_link_named_like_text_is_not_text(repo: Path, path: str) -> None:
     _git(repo, "switch", "--quiet", "--create", "links")
-    (repo / "docs/link.md").symlink_to("../crates/key-proxy/src/main.rs")
+    (repo / path).parent.mkdir(parents=True, exist_ok=True)
+    (repo / path).symlink_to(repo / "crates/key-proxy/src/main.rs")
     _commit(repo, "a link")
     _git(repo, "switch", "--quiet", "main")
     _git(repo, "merge", "--quiet", "--no-ff", "--message", "merge", "links")
