@@ -11,7 +11,7 @@ from collections.abc import AsyncIterator, Callable, Iterator
 from pathlib import Path
 
 import pytest
-from amp_sandbox.backend import ExecResult, RunRequest, SandboxId
+from amp_sandbox.backend import BackendError, ExecResult, RunRequest, SandboxId
 from amp_sandbox.fake import FakeBackend
 from amp_sandbox.workspace import bundle_start_commit
 from amp_sandbox_service.agents import load_agent_definitions
@@ -373,6 +373,29 @@ def test_a_backend_that_cannot_be_asked_does_not_stop_the_service(
     with serve(agents_file, backend, handover) as client:
         assert client.get("/v1/runs").status_code == 200
         assert not stored(handover)
+
+
+def test_one_sandbox_that_cannot_be_destroyed_does_not_keep_the_others(
+    agents_file: Path, handover: Path
+) -> None:
+    class Leftovers(FakeBackend):
+        def __init__(self) -> None:
+            super().__init__(model_credential="dummy-secret-0000", wall_clock_limit_s=30)
+            self.left = {SandboxId("a"), SandboxId("b"), SandboxId("c")}
+            self.stuck = True
+
+        def live(self) -> frozenset[SandboxId]:
+            return frozenset(self.left)
+
+        def destroy(self, sandbox: SandboxId) -> None:
+            if self.stuck:
+                self.stuck = False
+                raise BackendError("the API server did not answer")
+            self.left.discard(sandbox)
+
+    backend = Leftovers()
+    with serve(agents_file, backend, handover):
+        assert len(backend.left) == 1
 
 
 def test_a_repository_no_run_asks_for_is_gone_after_a_while(

@@ -42,6 +42,7 @@ from amp_sandbox.backend import (
     RunStatus,
     SandboxBackend,
     SandboxGoneError,
+    SandboxId,
 )
 from amp_sandbox.run import open_sandbox
 from starlette.applications import Starlette
@@ -282,14 +283,19 @@ class _Runs:
     def clear_leftovers(self) -> None:
         """Destroy every sandbox and remove every repository of a service before this one
         that did not end its runs. Only before the first run of this one."""
+        left: frozenset[SandboxId] = frozenset()
         try:
-            for sandbox in self._backend.live():
-                _LOG.warning("destroying sandbox %s: its service is gone", sandbox)
-                self._backend.destroy(sandbox)
+            left = self._backend.live()
         except Exception as error:
-            # The Worker of lite mode may start later. Runs do not depend on it, and a run
-            # pod that is left ends at its Job's deadline.
-            _LOG.warning("cannot destroy the sandboxes an earlier service left: %s", error)
+            # The Worker of lite mode may start later than this service.
+            _LOG.warning("cannot ask for the sandboxes an earlier service left: %s", error)
+        for sandbox in left:
+            _LOG.warning("destroying sandbox %s: its service is gone", sandbox)
+            try:
+                self._backend.destroy(sandbox)
+            except Exception as error:
+                # A run pod that stays ends at its Job's deadline.
+                _LOG.warning("cannot destroy sandbox %s: %s", sandbox, error)
         self._repositories.clear()
 
     def shutdown(self) -> None:

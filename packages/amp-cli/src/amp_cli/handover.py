@@ -56,7 +56,7 @@ def find_start_commit(repository: Path, revision: str) -> StartCommit:
         raise LocalRepositoryError(f"{repository} has no commit {revision!r}") from error
     uncommitted = 0
     if _git(repository, "rev-parse", "--is-inside-work-tree") == "true":
-        uncommitted = len(_git(repository, "status", "--porcelain").splitlines())
+        uncommitted = len(_git(repository, "status", "--porcelain", "--no-renames").splitlines())
     return StartCommit(commit=commit, objects=Path(objects), uncommitted=uncommitted)
 
 
@@ -82,10 +82,11 @@ def hand_over(
 def _git(repository: Path, *args: str) -> str:
     environment = {k: v for k, v in os.environ.items() if k not in _OTHER_REPOSITORY}
     done = subprocess.run(  # noqa: S603 - git, on the repository the user named
-        # No background process, and no lock that a git command of the user would run into.
+        # No background process, no lock that a git command of the user would run into, and
+        # no fetch of what a partial clone lacks.
         ["git", "-c", "core.fsmonitor=false", *args],  # noqa: S607
         cwd=repository,
-        env={**environment, "GIT_OPTIONAL_LOCKS": "0", "LC_ALL": "C"},
+        env={**environment, "GIT_OPTIONAL_LOCKS": "0", "GIT_NO_LAZY_FETCH": "1", "LC_ALL": "C"},
         capture_output=True,
         check=False,
     )
