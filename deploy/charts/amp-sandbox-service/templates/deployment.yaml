@@ -5,9 +5,11 @@ metadata:
   labels: {{- include "amp-sandbox-service.labels" . | nindent 4 }}
 spec:
   replicas: 1
-  # Never two at once: a service that starts destroys the sandboxes and the handed-over
-  # repositories that it finds, because their service is gone.
-  strategy: {type: Recreate}
+  # The old pod is told to end before the new one is created; the new service then waits until
+  # the old one has ended (amp_sandbox_service.storage.FilesystemObjectStore.wait_until_alone).
+  # Not Recreate: Helm leaves an installed Deployment's rollingUpdate in place, and the API
+  # server refuses the two together.
+  strategy: {type: RollingUpdate, rollingUpdate: {maxSurge: 0, maxUnavailable: 1}}
   selector:
     matchLabels: {{- include "amp-sandbox-service.selector" . | nindent 6 }}
   template:

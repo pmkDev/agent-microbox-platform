@@ -94,14 +94,18 @@ def main(argv: list[str] | None = None) -> None:
         backend = FakeBackend(
             model_credential=_FAKE_MODEL_CREDENTIAL, wall_clock_limit_s=args.wall_clock_limit
         )
+    store = FilesystemObjectStore(args.store_dir)
     try:
         app = create_app(
             agents_file=args.agents,
             backend=backend,
-            store=FilesystemObjectStore(args.store_dir),
+            store=store,
             upstream_dir=args.upstream_dir,
             handover=args.handover_dir,
         )
     except ConfigError as error:
         parser.exit(2, f"amp-sandbox-service: {error}\n")
+    # The app destroys the sandboxes and repositories it finds when it starts: never those of
+    # a service that still runs.
+    store.wait_until_alone()
     uvicorn.run(app, host=args.host, port=args.port, log_level="info")
