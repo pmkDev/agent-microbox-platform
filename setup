@@ -495,8 +495,7 @@ amp_info "Now running in namespace amp: mock model, key proxy, PII service with 
 amp_look "KUBECONFIG=$AMP_KUBECONFIG k3s kubectl get pods --namespace amp" \
   "KUBECONFIG=$AMP_KUBECONFIG k3s kubectl logs --namespace amp deploy/amp-key-proxy" \
   "KUBECONFIG=$AMP_KUBECONFIG k3s kubectl port-forward --namespace amp svc/amp-rag-agent 8081:8080, then" \
-  "  curl -s localhost:8081/ask -H 'Content-Type: application/json' -d '{\"session\": \"chat-1\", \"question\": \"Wie hoch ist das Gehalt für" \
-  "  die Stelle Projektleiter:in Tiefbau (m/w/d) bei Kranichsand Logistik AG in Ostwaldenau?\"}'" \
+  "  curl -s localhost:8081/ask -H 'Content-Type: application/json' -d '{\"session\": \"chat-1\", \"question\": \"Wie hoch ist das Gehalt für die Stelle Projektleiter:in Tiefbau (m/w/d) bei Kranichsand Logistik AG in Ostwaldenau?\"}'" \
   "  (the mock model answers the RAG eval's questions, packages/amp-eval/src/amp_eval/datasets/rag.json)"
 if [ "$AMP_UPSTREAM" = ollama ]; then
   amp_info "The key proxy's upstream is Ollama on this machine ($OLLAMA_MODEL); the mock model" \
