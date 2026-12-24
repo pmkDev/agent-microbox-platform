@@ -2,8 +2,10 @@
 with stand-ins for k3s and helm: what it says when something is missing, and that no
 failure leaves the platform on anything but the mock model."""
 
+import base64
 import io
 import os
+import secrets
 import signal
 import subprocess
 import sys
@@ -23,6 +25,13 @@ SCRIPT = ROOT / "deploy" / "upstream.sh"
 #: (crates/token-refresher/tests/refresher.rs), so both sides hold the same format.
 LOG_LINES = ROOT / "crates" / "token-refresher" / "tests" / "fixtures"
 
+#: The driver that types a key at a terminal and looks where it turns up; evidence.sh uses it
+#: on a real cluster.
+TYPE_KEY = ROOT / ".github" / "ci-evidence" / "type_key.py"
+KEY_LEAKED = 99
+#: The Secret that holds one's own API key, and only while it is in use.
+OWN_KEY = "amp-own-api-key"
+
 RULE = "fdrl_dummy0000"
 ORGANIZATION = "00000000-0000-0000-0000-000000000000"
 ACCOUNT = "svac_dummy0000"
@@ -39,9 +48,13 @@ AMP_CLUSTER_KEY_ID=key-one
 #: ``lingers`` is how many more times the pod with the token is still there after a switch
 #: back; with ``stuck`` the key proxy's new pod never gets ready, and with ``hangs`` the
 #: script is still waiting for it. ``configmap`` holds the files of the ConfigMap
-#: amp-key-proxy-upstream, as the sandbox service's volume shows them.
+#: amp-key-proxy-upstream, as the sandbox service's volume shows them; ``secrets`` one file
+#: per Secret, with its value. With ``anthropic-knows`` the probe is answered as Anthropic
+#: answers a key: 200 for the one in that file, 401 for any other in the Secret.
+#: ``old-pods`` is how many more times a pod without a real credential is still there after a
+#: switch to real Claude.
 K3S = """#!{python}
-import io, json, os, pathlib, sys, time, urllib.error, urllib.request
+import base64, io, json, os, pathlib, sys, time, urllib.error, urllib.request
 cluster = pathlib.Path(os.environ["CLUSTER"])
 arguments = sys.argv[2:]
 line = " ".join(arguments)
@@ -50,6 +63,7 @@ with (cluster / "calls").open("a") as calls:
 real = (cluster / "configmap" / "name").read_text() == "anthropic"
 accepted = (cluster / "accepted").exists()
 lingers = int((cluster / "lingers").read_text())
+own_key = cluster / "secrets" / "amp-own-api-key"
 if "/readyz" in line:
     sys.exit(0 if (cluster / "up").exists() else 1)
 elif "/openid/v1/jwks" in line:
@@ -68,7 +82,13 @@ elif line.startswith("patch configmap") and "amp-key-proxy-upstream" in line:
             (cluster / "configmap" / key).unlink(missing_ok=True)
         else:
             (cluster / "configmap" / key).write_text(value)
-elif "get pods" in line and "credential=federated" in line:
+elif "get pods" in line and "!amp.pmkdev.github.io/credential" in line:
+    old_pods = int((cluster / "old-pods").read_text())
+    if old_pods or not real:
+        print("pod/amp-key-proxy-old")
+    if real:
+        (cluster / "old-pods").write_text(str(max(0, old_pods - 1)))
+elif "get pods" in line and "amp.pmkdev.github.io/credential" in line:
     if real or lingers:
         print("pod/amp-key-proxy-new")
     if lingers and not real:
@@ -83,6 +103,9 @@ elif line.startswith("exec") and "amp-pii-service" in line:
     def urlopen(request, timeout):
         # The first status in the file is used up; the last one stays.
         status, _, later = (cluster / "probe").read_text().partition(" ")
+        knows = cluster / "anthropic-knows"
+        if status == "200" and knows.exists() and not int((cluster / "old-pods").read_text()):
+            status = "200" if own_key.read_text() == knows.read_text() else "401"
         if later:
             (cluster / "probe").write_text(later)
         if status != "200":
@@ -96,10 +119,23 @@ elif line.startswith("exec") and "amp-pii-service" in line:
 elif line.startswith("exec") and "amp-sandbox-service" in line:
     for file in sorted((cluster / "configmap").iterdir(), reverse=True):  # name, leaving
         print(file.read_text(), end="")
-elif line.startswith("get secrets") or line.startswith("get secret"):
-    pass
+elif line.startswith("get secret "):
+    if (cluster / "forbidden-secrets").exists():
+        sys.exit("Error from server (Forbidden)")
+    [name] = [word for word in arguments if word.startswith("amp-")]
+    if (cluster / "secrets" / name).exists():
+        print("secret/" + name)
+    elif "--ignore-not-found" not in line:
+        sys.exit("Error from server (NotFound)")
+elif line.startswith("delete secret "):
+    if (cluster / "forbidden-secrets").exists():
+        sys.exit("Error from server (Forbidden)")
+    [name] = [word for word in arguments if word.startswith("amp-")]
+    (cluster / "secrets" / name).unlink(missing_ok=True)
 if line.startswith(("create", "replace")):
-    (cluster / "secret").write_text(sys.stdin.read())
+    manifest = dict(entry.strip().split(": ") for entry in sys.stdin if ": " in entry)
+    value = base64.b64decode(manifest["credential"]).decode()
+    (cluster / "secrets" / manifest["name"]).write_text(value)
 """
 HELM = """#!{python}
 import os, pathlib, sys, time
@@ -121,6 +157,9 @@ class Cluster:
         self.directory = tmp_path / "cluster"
         self.configmap = self.directory / "configmap"
         self.configmap.mkdir(parents=True)
+        self.secrets = self.directory / "secrets"
+        self.secrets.mkdir()
+        (self.secrets / "amp-model-credential").write_text("dummy-secret-0000")
         self.settings = tmp_path / "local" / "claude.env"
         self.state = tmp_path / "state"
         # lib.sh puts AMP's own tools first in PATH.
@@ -136,6 +175,7 @@ class Cluster:
         self.set("probe", "200")
         self.set("refresher.log", "")
         self.set("lingers", "0")
+        self.set("old-pods", "0")
 
     def set(self, name: str, value: str) -> None:
         file = self.configmap / "name" if name == "upstream" else self.directory / name
@@ -174,6 +214,33 @@ class Cluster:
             text=True,
             check=False,
         )
+        return done.returncode, done.stdout + done.stderr
+
+    def stored(self) -> dict[str, str]:
+        """The value of every Secret."""
+        return {file.name: file.read_text() for file in self.secrets.iterdir()}
+
+    def type_key(self, typed: str, *prefix: str, **environment: str) -> tuple[int, str]:
+        """``deploy/upstream.sh claude-key`` typed into a shell at a terminal, and the key
+        when it asks; ``prefix`` stands before the command. Fails when the key is seen in
+        the arguments or the environment of any process, on the terminal, in the shell's
+        history, or in a file but the Secret."""
+        scratch = self.state / "tmp"
+        scratch.mkdir(exist_ok=True)
+        done = subprocess.run(  # noqa: S603
+            [sys.executable, str(TYPE_KEY), *prefix, str(SCRIPT), "claude-key"],
+            env={**self.environment(), "TMPDIR": str(scratch), **environment},
+            input=typed,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert done.returncode != KEY_LEAKED, done.stderr
+        forms = (typed.encode(), base64.b64encode(typed.encode()))
+        for file in self.directory.parent.rglob("*"):
+            expected = file == self.secrets / OWN_KEY or file.name == "anthropic-knows"
+            if len(typed) > 1 and file.is_file() and not expected:
+                assert not any(form in file.read_bytes() for form in forms), file
         return done.returncode, done.stdout + done.stderr
 
     def helm_calls(self) -> int:
@@ -366,13 +433,14 @@ def test_the_script_reads_a_field_wherever_it_stands(line: str) -> None:
 
 def test_mock_switches_back_and_restores_the_dummy(cluster: Cluster) -> None:
     cluster.set("upstream", "anthropic")
+    (cluster.secrets / "amp-model-credential").write_text("something else")
 
     status, output = cluster.run("mock")
 
     assert status == 0, output
     assert cluster.upstream() == "mock"
-    # The Secret holds dummy-secret-0000 (base64), whatever was in it.
-    assert "credential: ZHVtbXktc2VjcmV0LTAwMDA=" in (cluster.directory / "secret").read_text()
+    # The dummy again, whatever was in it.
+    assert cluster.stored() == {"amp-model-credential": "dummy-secret-0000"}
     assert "no cost" in output
 
 
@@ -550,7 +618,7 @@ def test_status_does_not_promise_no_cost_while_a_pod_still_holds_the_token(
 
     assert failed == 1
     assert status == 0
-    assert "still holds a real token" in output
+    assert "still holds a real credential" in output
     assert "no cost" not in output
 
 
@@ -629,3 +697,222 @@ def test_setup_goes_on_with_another_upstream_an_older_platform_or_none(
 
     assert "real Claude" not in output
     assert "docker is installed but its daemon cannot be reached" in output
+
+
+# --- One's own API key --------------------------------------------------------------------
+
+
+@pytest.fixture
+def key(cluster: Cluster) -> str:
+    """A made-up key that Anthropic's stand-in accepts. New each time, so that no other
+    process on the machine happens to hold it."""
+    made_up = f"sk-ant-api03-dummy-{secrets.token_hex(16)}"
+    cluster.set("anthropic-knows", made_up)
+    cluster.set("accepted", "")
+    return made_up
+
+
+def test_ones_own_key_switches_to_real_claude_and_is_only_in_its_secret(
+    cluster: Cluster, key: str
+) -> None:
+    status, output = cluster.type_key(key)
+
+    assert status == 0, output
+    assert cluster.upstream() == "anthropic"
+    assert cluster.stored() == {OWN_KEY: key, "amp-model-credential": "dummy-secret-0000"}
+    [upgrade] = [call for call in cluster.calls() if call.startswith("helm")]
+    assert "ownKey.enabled=true" in upgrade
+    assert "credential.header=x-api-key" in upgrade
+    assert "costs money" in output
+    assert "deploy/upstream.sh mock" in output
+
+
+def test_a_wrong_key_says_so_and_leaves_the_mock_model_and_no_key(
+    cluster: Cluster, key: str
+) -> None:
+    status, output = cluster.type_key(key[:-4] + "0000")
+
+    assert status == 1
+    assert "Anthropic does not accept this key" in output
+    assert "platform.claude.com/settings/keys" in output
+    assert "The mock model is the upstream, as before." in output
+    assert cluster.upstream() == "mock"
+    assert cluster.stored() == {"amp-model-credential": "dummy-secret-0000"}
+    assert [file.name for file in cluster.configmap.iterdir()] == ["name"]
+
+
+def test_the_mock_models_last_answer_does_not_make_a_wrong_key_right(
+    cluster: Cluster, key: str
+) -> None:
+    cluster.set("old-pods", "2")  # it still answers, and with 200
+
+    status, output = cluster.type_key(key[:-4] + "0000")
+
+    assert status == 1
+    assert "Anthropic does not accept this key" in output
+    assert cluster.upstream() == "mock"
+
+
+@pytest.mark.parametrize(
+    ("answers", "accepted"), [("502 None 200", True), ("400", False), ("502", False)]
+)
+def test_only_anthropics_answer_decides_about_the_key(
+    cluster: Cluster, key: str, answers: str, accepted: bool
+) -> None:
+    cluster.set("probe", answers.replace("None", "503"))
+
+    status, output = cluster.type_key(key, AMP_UPSTREAM_WAIT_SECONDS="8")
+
+    assert (status == 0) == accepted, output
+    assert cluster.upstream() == ("anthropic" if accepted else "mock")
+    assert (OWN_KEY in cluster.stored()) == accepted
+    if not accepted:
+        assert f"HTTP {answers}" in output
+
+
+def test_a_shell_that_traces_and_exports_everything_does_not_spread_the_key(
+    cluster: Cluster, key: str
+) -> None:
+    # Every variable of the script exported to every child, every command printed; and the
+    # variable's own name already in the environment.
+    status, output = cluster.type_key(key, "env", "SHELLOPTS=allexport:xtrace", "key=dummy")
+
+    assert status == 0, output
+    assert "+ " in output  # it was traced
+
+
+def run_without_a_terminal(cluster: Cluster, *arguments: str, stdin: str, **environment: str):
+    return subprocess.run(  # noqa: S603
+        ["/bin/bash", str(SCRIPT), *arguments],
+        env={**cluster.environment(), **environment},
+        input=stdin,
+        capture_output=True,
+        text=True,
+        check=False,
+        start_new_session=True,
+    )
+
+
+def test_the_key_comes_from_a_terminal_and_from_nowhere_else(cluster: Cluster, key: str) -> None:
+    done = run_without_a_terminal(cluster, "claude-key", stdin=key + "\n", ANTHROPIC_API_KEY=key)
+
+    assert done.returncode == 1
+    assert "terminal" in done.stderr
+    assert cluster.helm_calls() == 0
+    assert OWN_KEY not in cluster.stored()
+
+
+def test_a_key_as_an_argument_is_refused_and_not_repeated(cluster: Cluster, key: str) -> None:
+    done = run_without_a_terminal(cluster, "claude-key", key, stdin="")
+
+    assert done.returncode == 1
+    assert "history" in done.stderr
+    assert "create a new one" in done.stderr
+    assert key not in done.stdout + done.stderr
+    assert cluster.calls() == []
+
+
+@pytest.mark.parametrize("kind", ["sk-ant-oat01-", "sk-ant-admin01-", "something else; ", ""])
+def test_what_is_not_an_api_key_changes_nothing(cluster: Cluster, kind: str) -> None:
+    status, output = cluster.type_key(kind and f"{kind}dummy-{secrets.token_hex(16)}")
+
+    assert status == 1
+    assert "nothing is changed" in output
+    assert cluster.helm_calls() == 0
+    assert cluster.stored() == {"amp-model-credential": "dummy-secret-0000"}
+
+
+def test_ctrl_c_at_the_prompt_changes_nothing(cluster: Cluster) -> None:
+    status, _ = cluster.type_key("\x03")
+
+    assert status == 130
+    assert cluster.helm_calls() == 0
+    assert [file.name for file in cluster.configmap.iterdir()] == ["name"]
+
+
+def test_switching_back_removes_the_key_and_says_that_it_is_still_valid(
+    cluster: Cluster, key: str
+) -> None:
+    assert cluster.type_key(key)[0] == 0
+
+    status, output = cluster.run("mock")
+
+    assert status == 0, output
+    assert cluster.stored() == {"amp-model-credential": "dummy-secret-0000"}
+    assert "still valid" in output
+    assert key not in output
+
+
+def test_a_switch_back_that_is_cut_off_has_removed_the_key_already(
+    cluster: Cluster, key: str
+) -> None:
+    assert cluster.type_key(key)[0] == 0
+    cluster.set("locked", "")
+
+    status, _ = cluster.run("mock")
+    _, shown = cluster.run("status")
+
+    assert status == 1
+    assert cluster.stored() == {"amp-model-credential": "dummy-secret-0000"}
+    assert "costs money" in shown  # the old pod goes on with its copy
+
+
+def test_a_helm_that_cannot_switch_leaves_no_key_and_no_promise(cluster: Cluster, key: str) -> None:
+    cluster.set("locked", "")
+
+    status, output = cluster.type_key(key)
+    _, shown = cluster.run("status")
+
+    assert status == 1
+    assert "helm rollback amp-key-proxy --namespace amp" in output
+    assert OWN_KEY not in cluster.stored()
+    assert "not complete" in shown
+    assert "no cost" not in shown
+
+
+def test_status_says_that_ones_own_key_is_in_use(cluster: Cluster, key: str) -> None:
+    assert "your own API key" not in cluster.run("status")[1]
+    assert cluster.type_key(key)[0] == 0
+
+    status, output = cluster.run("status")
+
+    assert status == 0
+    assert "costs money" in output
+    assert "your own API key" in output
+
+
+def test_a_key_that_is_left_behind_is_never_no_cost(cluster: Cluster) -> None:
+    (cluster.secrets / OWN_KEY).write_text("dummy-left-behind-0000")
+
+    _, output = cluster.run("status")
+
+    assert "deploy/upstream.sh mock" in output
+    assert "no cost" not in output
+
+
+@pytest.mark.parametrize("state", ["anthropic", "ollama", "leaving"])
+def test_it_asks_for_no_key_unless_the_mock_model_is_active(
+    cluster: Cluster, key: str, state: str
+) -> None:
+    if state == "leaving":
+        (cluster.configmap / "leaving").write_text("anthropic")
+    else:
+        cluster.set("upstream", state)
+
+    done = run_without_a_terminal(cluster, "claude-key", stdin="")
+
+    assert done.returncode == 1
+    assert "mock" in done.stderr
+    assert "terminal" not in done.stderr
+    assert cluster.helm_calls() == 0
+
+
+def test_the_way_without_a_key_does_not_start_over_ones_own_key(cluster: Cluster, key: str) -> None:
+    cluster.configure()
+    assert cluster.type_key(key)[0] == 0
+
+    status, output = cluster.run("claude")
+
+    assert status == 1
+    assert "deploy/upstream.sh mock" in output
+    assert cluster.stored()[OWN_KEY] == key

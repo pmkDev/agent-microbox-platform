@@ -17,6 +17,10 @@
 # With real Claude (deploy/upstream.sh claude) both still hold: the short-lived token is
 # only in the memory of the key proxy's pod, which no API object shows (docs/real-claude.md).
 #
+# With one's own API key (deploy/upstream.sh claude-key) neither holds, and this check fails on
+# purpose: it names the one Secret that has the key, amp/amp-own-api-key. Anything else it
+# lists then is a leak.
+#
 # It prints names and counts, never a value. Exit 0 when both hold, 1 otherwise.
 # Usage: deploy/check-no-real-key.sh   (KUBECTL defaults to "kubectl"; ./setup passes
 # "k3s kubectl"; KUBECONFIG as usual)
@@ -37,6 +41,8 @@ declare -A generated=(
 # amp_common.keys.ANTHROPIC_KEY_SHAPE (packages/amp-common/tests/test_keys.py keeps them equal).
 real_key='sk-ant-[A-Za-z0-9_-]{8,}'
 problems=0
+own_key=amp/amp-own-api-key/credential
+own_key_found=0
 
 # 1. AMP's Secrets hold dummies only. Each line is <secret>/<key>=<value>; a value with a
 # line break breaks the line format and so fails too.
@@ -50,6 +56,7 @@ for namespace in "${namespaces[@]}"; do
     if ! [[ ${line#*=} =~ $shape ]]; then
       echo "not a dummy: Secret $namespace/$name" >&2
       problems=$((problems + 1))
+      [ "$namespace/$name" != "$own_key" ] || own_key_found=1
     fi
   done < <("${kubectl[@]}" get secrets --namespace "$namespace" --output go-template='{{range .items}}{{if eq .type "Opaque"}}{{$name := .metadata.name}}{{range $key, $value := .data}}{{$name}}/{{$key}}={{$value | base64decode}}{{"\n"}}{{end}}{{end}}{{end}}')
 done
@@ -89,6 +96,8 @@ echo "Cluster-wide: Secrets, ConfigMaps, pod specs and $releases Helm release re
 
 if [ "$problems" -gt 0 ]; then
   echo "FAILED: $problems problem(s); a real key must never be in a local cluster" >&2
+  [ "$own_key_found" = 0 ] ||
+    echo "Secret $own_key is your own API key, which deploy/upstream.sh mock removes (docs/real-claude.md)" >&2
   exit 1
 fi
 echo "no real key in the cluster"

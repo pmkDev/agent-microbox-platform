@@ -42,3 +42,18 @@ Maintainer decision ([spec: Real Claude](../spec/repository-runs.md#real-claude)
 - **What holds what** ([ADR-0002](0002-model-path-forwarder-pii-service-key-proxy.md)): the token refresher holds the identity token and each new Anthropic token until it has written it; the key proxy holds the Anthropic token and remains the only component that uses it.
 
 What this changes in the consequences above: with real Claude switched on, the developer machine holds a real credential, for minutes at a time and in memory only. Whoever is root on the machine or administrator of the cluster can read it there or have the cluster issue the same identity; the workspace's limit bounds the damage, and disabling the rule at Anthropic ends it. The check for real keys (`deploy/check-no-real-key.sh`) holds with both upstreams.
+
+## Amendment 2026-12-24: one's own API key on the local cluster
+
+Status: proposed with ticket [#50](https://github.com/pmkDev/agent-microbox-platform/issues/50); accepted when the maintainer merges it. The spec decides that this way exists and where the key may be ([spec: Real Claude](../spec/repository-runs.md#real-claude), user stories 51 and 54).
+
+The setup of the amendment above needs the admin role in an Anthropic organization and about ten minutes. Someone who cloned the repository and wants to see a real agent has an API key at most.
+
+- **One more exception, and only this one:** `deploy/upstream.sh claude-key` stores a real, long-lived credential on the developer machine: one's own Anthropic API key, in one Secret of the local cluster, `amp/amp-own-api-key`. Everything else in this ADR stays: the mock model is the default, `./setup` never asks for a key, and no key is ever in the repository, a file of the checkout, an argument or an environment variable. The key is not for CI or the live demo.
+- **It is the less secure way, and the documentation says so.** A stored key is valid until someone deletes it at Anthropic, while a federated token is valid for minutes. The way without a stored key stays the recommended one.
+- **A Secret of its own**, not the one with the dummy: a key proxy that still forwards to the mock model never reads the key, and switching back deletes the Secret instead of overwriting a value.
+- **Read once, from the terminal, without echo.** A key as an argument is refused, and one on standard input or in the environment is ignored, because it would already be in the shell's history or a file.
+- **The key proxy stays the only component that uses it**, also for the test whether Anthropic accepts it. The alternative, asking Anthropic from the script before switching, would find a wrong key without touching the platform, but it makes the script a second user of the credential ([ADR-0002](0002-model-path-forwarder-pii-service-key-proxy.md)). So a wrong key is tried in the cluster for a moment, and then the mock model comes back.
+- **Only API keys** (`sk-ant-api...`). The login of a subscription (`sk-ant-oat...`) is refused, as the spec decides.
+
+What this changes in the consequences above: with one's own key switched on, the cluster's datastore on the machine's disk holds a real, long-lived credential, unencrypted. Whoever is root on the machine or may read Secrets in the namespace `amp` can take it and use it elsewhere until it is deleted at Anthropic. Switching back deletes the Secret, but does not wipe the disk ([limits](../limits.md#real-claude-limits)). The check for real keys fails while the key is stored, on purpose, and names its Secret.

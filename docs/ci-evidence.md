@@ -33,6 +33,7 @@ Status: implemented. The mock path ran end to end on CI on 2026-12-20 ([run](htt
 
 - **The key proxy in the cluster reaches Anthropic.** With the Anthropic values file and the dummy credential, one `count_tokens` request through the key proxy is answered 401 by Anthropic, with an error in Anthropic's shape (`probe-anthropic.json`): TLS with the image's CA certificates, DNS, the NetworkPolicy and the injected header all work. Nothing is billed and no model runs. The key proxy then goes back to the mock (`helm rollback`).
 - **The local switch to real Claude works up to Anthropic's answer, and with a stand-in beyond it** ([real Claude on the local cluster](real-claude.md)). First `deploy/upstream.sh claude` with made-up IDs: the token refresher beside the key proxy sends the cluster's identity token, Anthropic refuses the IDs with 400, and the mock model stays. That does not show whether Anthropic accepts such a cluster's identity: it refuses before it looks at it. Then a whole exchange with a stand-in for Anthropic in the cluster (`token-endpoint-stub.yaml`), which checks the identity token's audience, service account and single use: its token, a dummy, reaches it again through the key proxy, `deploy/check-no-real-key.sh` passes meanwhile, and `deploy/upstream.sh mock` removes the pod (`probe-local-switch.json`).
+- **The switch with one's own API key works, and the key stays where it belongs** ([real Claude](real-claude.md#with-your-own-api-key)). `type_key.py` types a made-up key at a terminal: Anthropic refuses it with 401, and the mock model stays. Then a stand-in that accepts one dummy key (`api-key-stub.yaml`): scenarios (d) and (b) pass with it, and the dummy key is searched for in every pod's log, the cluster's events and objects, k3s's log, the runs' outputs, every process and the state directory, and found only in its Secret, which `deploy/check-no-real-key.sh` names. Switching back removes it (`probe-own-key.json`).
 - **A rotated credential reaches the key proxy.** A second dummy written to the credential file, as the refresher writes tokens, reaches the running key proxy through the Secret: its log says `credential_reloaded` (`probe-rotation.json`).
 - The watchdog, the summary, the leak check, the upload and the recording, on the mock run's outputs. Its artefact is `ci-evidence-mock`.
 
@@ -93,7 +94,7 @@ A denied exchange answers an opaque 401; the Console's authentication history na
 | `summary.json`, `summary.md`, `view/` | The summary and the recording's pages |
 | `budget.json` | The cost watchdog: calls, tokens and spend per model, whether it stopped the run |
 | `key-proxy.log` | The key proxy's log, scrubbed |
-| `probe-anthropic.json`, `probe-local-switch.json`, `probe-rotation.json`, `key-proxy-anthropic-probe.log` | Mock path only: the proofs above |
+| `probe-anthropic.json`, `probe-local-switch.json`, `probe-own-key.json`, `probe-rotation.json`, `key-proxy-anthropic-probe.log` | Mock path only: the proofs above |
 
 ## What the first real runs showed
 

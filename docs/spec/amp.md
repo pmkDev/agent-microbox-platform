@@ -73,7 +73,7 @@ Every building block ships its evidence as code: VHS tapes, Playwright shots, ev
 21. As a security reviewer, I want the forwarder to attach the run id to every call, so that pseudonyms, limits, traces and costs are attributed to the run.
 22. As a security reviewer, I want the box to reach the forwarder only through agent-microbox's reviewed host-service policy entry, with no hostname, IP or CIDR exception, so that the box's egress stays deny-by-default.
 23. As a security reviewer, I want microbox to run in its pod as a user whose UID differs from the guest agent UID, enforced and tested, so that GHSA-f3h3-89r5-8qjq cannot occur inside AMP.
-24. As a security reviewer, I want real model credentials to exist only as Kubernetes or Cloudflare secrets injected at deploy time, or as short-lived federated tokens in CI, never in the repository, on the developer machine or in WSL2. (Since 2026-12-23 with one exception, a short-lived token in the key proxy's memory: [ADR-0006, amendment of 2026-12-23](../adr/0006-no-real-credential-on-developer-machine.md#amendment-2026-12-23-real-claude-on-the-local-cluster-without-a-stored-key).)
+24. As a security reviewer, I want real model credentials to exist only as Kubernetes or Cloudflare secrets injected at deploy time, or as short-lived federated tokens in CI, never in the repository, on the developer machine or in WSL2. (Since 2026-12-23 with one exception, a short-lived token in the key proxy's memory: [ADR-0006, amendment of 2026-12-23](../adr/0006-no-real-credential-on-developer-machine.md#amendment-2026-12-23-real-claude-on-the-local-cluster-without-a-stored-key); since 2026-12-24 with a second one, one's own API key in a Secret of the key proxy: [amendment of 2026-12-24](../adr/0006-no-real-credential-on-developer-machine.md#amendment-2026-12-24-ones-own-api-key-on-the-local-cluster).)
 25. As a developer, I want the key proxy's upstream (mock, Ollama or Claude) to be configuration, so that the same platform runs against any of them.
 
 ### PII protection
@@ -362,7 +362,7 @@ The exporter's event-file parser is the one module tested below these seams, aga
 - Free-form input in the live demo beyond the length-limited PII field.
 - Coding agents other than Claude Code (the agent definitions allow more later).
 - Committing real job postings or any real personal data.
-- A real model credential on the developer machine, including for recordings. (Revised 2026-12-23: a short-lived token on request, [ADR-0006, amendment of 2026-12-23](../adr/0006-no-real-credential-on-developer-machine.md#amendment-2026-12-23-real-claude-on-the-local-cluster-without-a-stored-key); a stored key stays out of scope here.)
+- A real model credential on the developer machine, including for recordings. (Revised 2026-12-23: a short-lived token on request, [ADR-0006, amendment of 2026-12-23](../adr/0006-no-real-credential-on-developer-machine.md#amendment-2026-12-23-real-claude-on-the-local-cluster-without-a-stored-key); a stored key stays out of scope here and came with the spec [Repository runs](repository-runs.md#real-claude).)
 - A per-run placeholder token through microbox's secret mechanism inside the box (a later upgrade of the identity design, not part of this spec).
 - GPU scheduling inside k3s. Ollama runs on the host.
 - Changes to agent-microbox other than the listed prerequisites, which go through that repository's own process.

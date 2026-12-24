@@ -1,6 +1,7 @@
-"""Real Claude without a stored key (deploy/upstream.sh, docs/real-claude.md, ADR-0006): the
+"""Real Claude on the local cluster (deploy/upstream.sh, docs/real-claude.md, ADR-0006): the
 key proxy's release as the switch applies it, rendered (T1). The federated token has one
-place, a volume in memory that only the key proxy's pod mounts."""
+place, a volume in memory that only the key proxy's pod mounts; one's own API key has one
+too, a Secret that only the key proxy's pod mounts."""
 
 import tomllib
 from dataclasses import replace
@@ -148,6 +149,70 @@ def test_switching_back_leaves_nothing_of_real_claude(
     mock = DEPLOY / "values" / "key-proxy-mock.yaml"
 
     assert key_proxy(helm, *switched, mock) == key_proxy(helm)
+
+
+@pytest.fixture
+def own_key(tmp_path: Path) -> tuple[Path, Path]:
+    """The values deploy/upstream.sh claude-key applies."""
+    values = tmp_path / "own-key.yaml"
+    values.write_text("ownKey: {enabled: true}\ncredential: {header: x-api-key}\n")
+    return DEPLOY / "values" / "key-proxy-anthropic.yaml", values
+
+
+def test_ones_own_key_comes_from_a_secret_that_only_the_key_proxy_mounts(
+    helm: Path, own_key: tuple[Path, Path]
+) -> None:
+    manifests = key_proxy(helm, *own_key)
+    spec = pod_spec(manifests)
+    config = toml(manifests, "amp-key-proxy")
+    [proxy] = spec["containers"]
+
+    mounted = [v["secret"]["secretName"] for v in spec["volumes"] if "secret" in v]
+    assert mounted == ["amp-own-api-key"]
+    assert "env" not in proxy
+    assert "initContainers" not in spec
+    assert mounts(proxy)["credential"]["readOnly"] is True
+    assert config["upstream"]["url"] == "https://api.anthropic.com"
+    assert config["credential"] == {
+        "file": f"{CREDENTIAL_DIRECTORY}/credential",
+        "header": "x-api-key",
+    }
+    # Helm keeps what it renders: no Secret, so no key, passes through it.
+    assert not any(manifest["kind"] == "Secret" for manifest in manifests)
+
+
+def test_no_service_knows_the_secret_with_ones_own_key_by_default(helm: Path) -> None:
+    values = {
+        "images": {"tag": "src-test"},
+        "kubeApiServer": {"endpoints": [{"address": "192.0.2.1", "port": 6443}]},
+    }
+
+    platform = Renderer(helm, state_values(values)).platform()
+
+    assert platform
+    assert "amp-own-api-key" not in str(platform)
+
+
+def test_the_pods_with_a_real_credential_are_labelled_so_and_no_other(
+    helm: Path, switched: tuple[Path, Path], own_key: tuple[Path, Path]
+) -> None:
+    def label(*values: Path) -> str | None:
+        manifests = key_proxy(helm, *values)
+        [deployment] = [m for m in manifests if m["kind"] == "Deployment"]
+        labels = deployment["spec"]["template"]["metadata"]["labels"]
+        return labels.get("amp.pmkdev.github.io/credential")
+
+    assert label() is None
+    assert label(*switched) == "federated"
+    assert label(*own_key) == "own-key"
+
+
+def test_switching_back_leaves_nothing_of_ones_own_key(
+    helm: Path, own_key: tuple[Path, Path]
+) -> None:
+    mock = DEPLOY / "values" / "key-proxy-mock.yaml"
+
+    assert key_proxy(helm, *own_key, mock) == key_proxy(helm)
 
 
 def test_by_default_there_is_no_refresher_and_no_identity(helm: Path) -> None:
