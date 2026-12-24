@@ -5,8 +5,10 @@ hostile bundles are built the same way, not with the code under test.
 """
 
 import contextlib
+import hashlib
 import stat
 import subprocess
+import zlib
 from pathlib import Path
 
 import pytest
@@ -341,6 +343,65 @@ def test_a_small_tree_that_names_countless_files_is_refused(tmp_path: Path) -> N
 
     with pytest.raises(WorkspaceTooLargeError, match="files"):
         unpack(tmp_path / "w.bundle", start, tmp_path / "box")
+
+
+def test_a_small_tree_of_countless_empty_directories_is_refused(tmp_path: Path) -> None:
+    """10^12 directories without a file, in a few hundred bytes: git lists no directory
+    unless it is asked to, so a check that counts files alone would walk them all."""
+    repo = new_repository(tmp_path / "repo")
+    oid = hash_object(repo, "tree", b"")
+    for _ in range(12):
+        oid = hash_object(repo, "tree", b"".join(entry("40000", f"d{i}", oid) for i in range(10)))
+    start = bundle_of_tree(repo, oid, tmp_path / "w.bundle")
+    assert (tmp_path / "w.bundle").stat().st_size < 2_000
+
+    with pytest.raises(WorkspaceTooLargeError, match="directories"):
+        unpack(tmp_path / "w.bundle", start, tmp_path / "box")
+
+
+def number(value: int) -> bytes:
+    """As git writes sizes in a delta: seven bits a byte, the lowest first."""
+    encoded = bytearray()
+    while value > 0x7F:
+        encoded.append(value & 0x7F | 0x80)
+        value >>= 7
+    return bytes([*encoded, value])
+
+
+def packed(kind: int, content: bytes, base: bytes = b"") -> bytes:
+    """An object of a git pack; ``base`` is the id of the object a delta (7) builds on."""
+    size = len(content)
+    first = kind << 4 | size & 0x0F
+    head = bytes([first | 0x80]) + number(size >> 4) if size > 0x0F else bytes([first])
+    return head + base + zlib.compress(content)
+
+
+def test_a_small_bundle_that_takes_too_long_to_read_is_refused(tmp_path: Path) -> None:
+    """A thousand objects of 64 MB, each a few bytes that say "the first one again": git
+    writes out and hashes every one before anything can be counted."""
+    repo = new_repository(tmp_path / "repo")
+    start = git(
+        repo, *AUTHOR, "commit-tree", hash_object(repo, "tree", b""), "-m", "hostile"
+    ).strip()
+    commit_object = git(repo, "cat-file", "commit", start).encode()
+    size, step = 64 * 1024 * 1024, 0x800000
+    zeros = bytes(size)
+    base = hashlib.sha1(b"blob %d\0" % size + zeros, usedforsecurity=False).digest()
+    # Copy `step` bytes from offset 0, as often as it takes, after four bytes of its own.
+    copies = (b"\xc0" + bytes([step >> 16])) * (size // step)
+    deltas = [
+        packed(7, number(size) + number(size + 4) + b"\x04" + i.to_bytes(4, "big") + copies, base)
+        for i in range(1000)
+    ]
+    objects = [packed(1, commit_object), packed(2, b""), packed(3, zeros), *deltas]
+    pack = b"PACK" + (2).to_bytes(4, "big") + len(objects).to_bytes(4, "big") + b"".join(objects)
+    bundle = tmp_path / "w.bundle"
+    trailer = hashlib.sha1(pack, usedforsecurity=False).digest()
+    bundle.write_bytes(header("# v2 git bundle", f"{start} refs/amp/base", "") + pack + trailer)
+    assert bundle.stat().st_size < 200_000
+
+    with pytest.raises(WorkspaceTooLargeError, match="1 seconds"):
+        unpack(bundle, start, tmp_path / "box", max_seconds=1)
 
 
 def test_lite_modes_box_unpacks_no_more_than_full_modes() -> None:

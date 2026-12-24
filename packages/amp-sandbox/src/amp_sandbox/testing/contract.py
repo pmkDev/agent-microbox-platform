@@ -122,6 +122,21 @@ def make_repeating_repository(repo: Path) -> str:
     return git(repo, "rev-parse", "HEAD").strip()
 
 
+def make_endless_repository(repo: Path) -> str:
+    """A repository of a few hundred bytes whose one commit holds 10^12 directories and no
+    file. Returns the commit."""
+    repo.mkdir()
+    git(repo, "init", "--quiet", "--initial-branch=main")
+    level = repo / "level"
+    level.write_text("")
+    tree = git(repo, "hash-object", "-w", "-t", "tree", "level").strip()
+    for _ in range(12):
+        level.write_bytes(b"".join(b"40000 d%d\0" % i + bytes.fromhex(tree) for i in range(10)))
+        tree = git(repo, "hash-object", "-w", "-t", "tree", "level").strip()
+    identity = ("-c", "user.name=contract", "-c", "user.email=contract@example.invalid")
+    return git(repo, *identity, "commit-tree", tree, "-m", "endless").strip()
+
+
 def parse_events(events: bytes) -> list[dict[str, object]]:
     return [json.loads(line) for line in events.decode().splitlines()]
 
@@ -265,6 +280,22 @@ class BackendContract:
             assert outputs.summary.status is RunStatus.INTERNAL_ERROR
             assert "unpacks to more than" in (outputs.summary.error or "")
 
+        assert backend.live() == frozenset()
+
+    def test_a_small_bundle_of_countless_directories_is_refused(
+        self, backend: SandboxBackend, tmp_path: Path
+    ) -> None:
+        commit = make_endless_repository(tmp_path / "handed-over")
+
+        try:
+            outputs = self.hand_over(backend, tmp_path / "handed-over", commit, "true")
+            assert outputs.summary.status is RunStatus.INTERNAL_ERROR
+            refusal = outputs.summary.error or ""
+        except BackendError as error:
+            refusal = str(error)
+
+        # By the count, not by a time limit.
+        assert "200000 files and directories" in refusal
         assert backend.live() == frozenset()
 
     def test_a_forbidden_host_is_blocked_and_reported_as_a_denial_event(
