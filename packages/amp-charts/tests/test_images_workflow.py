@@ -4,14 +4,17 @@ signs, that a pull request, another branch or a fork builds and scans only, that
 publishing job can write packages or mint an OIDC token, that the Grype scan gates the
 push and, as the required check `images`, every merge, that no other workflow scans, that
 every image AMP builds is published under one name, and that the signatures are verified
-against exactly this workflow on main. The job and step conditions are
-evaluated, and the push and verify steps' scripts are run with stand-in tools, against the
-workflow file itself."""
+against exactly this workflow on main; and that a download or a registry call that fails
+for a moment is tried again, while a wrong image ID, digest or checksum fails at once
+(ticket #80). The job and step conditions are evaluated, and the steps' scripts are run
+with stand-in tools, against the workflow file itself."""
 
+import hashlib
 import importlib
 import json
 import re
 import subprocess
+import tarfile
 from pathlib import Path
 from typing import Any
 
@@ -251,14 +254,17 @@ def _stub(directory: Path, name: str, body: str) -> None:
 def _bash(script: str, tmp_path: Path, variables: dict[str, str]) -> tuple[int, str, list[str]]:
     log = tmp_path / "calls.log"
     log.touch()
+    (tmp_path / "bin").mkdir(exist_ok=True)
+    _stub(tmp_path / "bin", "sleep", "")
     environment = {
         "PATH": f"{tmp_path / 'bin'}:/usr/bin:/bin",
         "STUB_LOG": str(log),
         "RUNNER_TEMP": str(tmp_path / "runner"),
         "GITHUB_OUTPUT": str(tmp_path / "output"),
         "GITHUB_STEP_SUMMARY": str(tmp_path / "summary"),
+        "GITHUB_PATH": str(tmp_path / "path"),
         "GITHUB_SHA": SHA,
-        "REGISTRY": _workflow()["env"]["REGISTRY"],
+        **_workflow()["env"],
         **variables,
     }
     done = subprocess.run(  # noqa: S603
@@ -272,7 +278,29 @@ def _bash(script: str, tmp_path: Path, variables: dict[str, str]) -> tuple[int, 
     return done.returncode, done.stdout, log.read_text().splitlines()
 
 
-def _push(tmp_path: Path, loaded_id: str) -> tuple[int, str, list[str]]:
+def _failing(times: int) -> str:
+    """Stand-in body: each command line fails its first `times` calls, as a registry does
+    that answers `unknown blob` for a moment, with half an answer on stdout."""
+    return f"""count="$STUB_LOG.$(printf '%s' "$0 $*" | md5sum | cut -c1-32)"
+echo >> "$count"
+if [ "$(wc -l < "$count")" -le {times} ]; then
+  echo "half an answer"; echo "unknown blob" >&2; exit 1
+fi"""
+
+
+def _calls(calls: list[str], start: str) -> list[str]:
+    return [call for call in calls if call.startswith(start)]
+
+
+def _push(
+    tmp_path: Path,
+    loaded_id: str,
+    *,
+    digest: str = DIGEST,
+    push_fails: int = 0,
+    inspect_fails: int = 0,
+    variables: dict[str, str] | None = None,
+) -> tuple[int, str, list[str]]:
     (tmp_path / "bin").mkdir()
     image = tmp_path / "runner" / "image"
     image.mkdir(parents=True)
@@ -284,11 +312,21 @@ def _push(tmp_path: Path, loaded_id: str) -> tuple[int, str, list[str]]:
         "docker",
         f"""case "$1 $2" in
   "image inspect") echo "{loaded_id}" ;;
-  "buildx imagetools") echo "{DIGEST}" ;;
+  "push "*)
+{_failing(push_fails)} ;;
+  "buildx imagetools")
+{_failing(inspect_fails)}
+echo "{digest}" ;;
 esac""",
     )
     step = _step("publish", "Push the scanned image")
-    return _bash(step["run"], tmp_path, {"NAME": "key-proxy"})
+    return _bash(step["run"], tmp_path, {"NAME": "key-proxy", **(variables or {})})
+
+
+def _outputs(tmp_path: Path) -> dict[str, str]:
+    written = tmp_path / "output"
+    text = written.read_text() if written.exists() else ""
+    return dict(line.split("=", 1) for line in text.splitlines())
 
 
 def test_the_push_publishes_the_scanned_image_and_reports_its_digest(tmp_path: Path) -> None:
@@ -312,6 +350,185 @@ def test_an_image_other_than_the_scanned_one_is_never_pushed(tmp_path: Path) -> 
     assert code == 1
     assert "not the image build scanned" in stdout
     assert not [call for call in calls if call.startswith("docker push")]
+    assert not _calls(calls, "sleep")
+
+
+def test_a_push_that_fails_for_a_moment_is_tried_again(tmp_path: Path) -> None:
+    code, _, calls = _push(tmp_path, "sha256:" + "11" * 32, push_fails=1)
+
+    assert code == 0
+    assert _calls(calls, "docker push") == [
+        f"docker push ghcr.io/pmkdev/amp-key-proxy:sha-{SHA}",
+        f"docker push ghcr.io/pmkdev/amp-key-proxy:sha-{SHA}",
+        "docker push ghcr.io/pmkdev/amp-key-proxy:main",
+        "docker push ghcr.io/pmkdev/amp-key-proxy:main",
+    ]
+    assert _calls(calls, "sleep") == ["sleep 15", "sleep 15"]
+    assert _outputs(tmp_path)["digest"] == DIGEST
+
+
+def test_a_push_that_keeps_failing_fails_the_job_after_growing_pauses(tmp_path: Path) -> None:
+    code, _, calls = _push(tmp_path, "sha256:" + "11" * 32, push_fails=99)
+
+    assert code != 0
+    assert len(_calls(calls, "docker push")) == 4
+    assert _calls(calls, "sleep") == ["sleep 15", "sleep 45", "sleep 120"]
+    assert not _calls(calls, "docker buildx")
+    assert _outputs(tmp_path) == {}
+
+
+def test_no_pause_starts_that_would_end_after_the_step_s_retry_time(tmp_path: Path) -> None:
+    code, _, calls = _push(
+        tmp_path, "sha256:" + "11" * 32, push_fails=99, variables={"RETRY_WITHIN": "30"}
+    )
+
+    assert code != 0
+    assert _calls(calls, "sleep") == ["sleep 15"]
+    assert len(_calls(calls, "docker push")) == 2
+
+
+def test_the_digest_is_read_again_from_a_registry_that_failed_for_a_moment(
+    tmp_path: Path,
+) -> None:
+    code, _, calls = _push(tmp_path, "sha256:" + "11" * 32, inspect_fails=2)
+
+    assert code == 0
+    assert _calls(calls, "sleep") == ["sleep 15", "sleep 45"]
+    # What the failed calls printed is not part of the digest that is signed and attested.
+    assert _outputs(tmp_path) == {"repository": "ghcr.io/pmkdev/amp-key-proxy", "digest": DIGEST}
+
+
+def test_a_wrong_digest_fails_at_once(tmp_path: Path) -> None:
+    code, stdout, calls = _push(tmp_path, "sha256:" + "11" * 32, digest="sha256:abc")
+
+    assert code == 1
+    assert "no digest for" in stdout
+    assert len(_calls(calls, "docker buildx")) == 1
+    assert not _calls(calls, "sleep")
+    assert _outputs(tmp_path) == {}
+
+
+@pytest.mark.parametrize("job", ["publish", "verify"])
+def test_the_registry_login_is_tried_again_with_the_token(tmp_path: Path, job: str) -> None:
+    (tmp_path / "bin").mkdir()
+    _stub(tmp_path / "bin", "docker", f'cat >> "$STUB_LOG.stdin"\n{_failing(1)}')
+
+    code, stdout, calls = _bash(
+        _step(job, "Log in to GHCR")["run"],
+        tmp_path,
+        {"GH_TOKEN": "dummy-secret-0000", "ACTOR": "someone"},
+    )
+
+    assert code == 0
+    assert (
+        _calls(calls, "docker") == ["docker login ghcr.io --username someone --password-stdin"] * 2
+    )
+    assert (tmp_path / "calls.log.stdin").read_text() == "dummy-secret-0000" * 2
+    assert "dummy-secret-0000" not in stdout
+
+
+#: A stand-in for curl that writes $STUB_DOWNLOAD to the file named by --output.
+CURL = """while [ "$#" -gt 1 ]; do
+  if [ "$1" = --output ]; then cp "$STUB_DOWNLOAD" "$2"; fi
+  shift
+done"""
+
+
+def _install(
+    tmp_path: Path, step: str, downloaded: bytes, pin: dict[str, str], fails: int
+) -> tuple[int, str, list[str]]:
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "runner").mkdir()
+    (tmp_path / "download").write_bytes(downloaded)
+    _stub(tmp_path / "bin", "curl", f"{_failing(fails)}\n{CURL}")
+    job, name = step.split(": ")
+    return _bash(
+        _step(job, name)["run"],
+        tmp_path,
+        {"STUB_DOWNLOAD": str(tmp_path / "download"), **pin},
+    )
+
+
+COSIGN_INSTALLS = ["publish: Install cosign", "verify: Install cosign"]
+
+
+@pytest.mark.parametrize("step", COSIGN_INSTALLS)
+def test_the_cosign_download_is_tried_again(tmp_path: Path, step: str) -> None:
+    pin = {"COSIGN_SHA256": hashlib.sha256(b"pinned cosign").hexdigest()}
+
+    code, _, calls = _install(tmp_path, step, b"pinned cosign", pin, fails=3)
+
+    assert code == 0
+    assert len(_calls(calls, "curl")) == 4
+    assert _calls(calls, "sleep") == ["sleep 15", "sleep 45", "sleep 120"]
+    [directory] = (tmp_path / "path").read_text().splitlines()
+    binary = Path(directory) / "cosign"
+    assert binary.read_bytes() == b"pinned cosign"
+    assert binary.stat().st_mode & 0o100
+
+
+@pytest.mark.parametrize("step", COSIGN_INSTALLS)
+def test_a_cosign_that_is_not_the_pinned_one_fails_at_once(tmp_path: Path, step: str) -> None:
+    pin = {"COSIGN_SHA256": hashlib.sha256(b"pinned cosign").hexdigest()}
+
+    code, _, calls = _install(tmp_path, step, b"another cosign", pin, fails=0)
+
+    assert code != 0
+    assert len(_calls(calls, "curl")) == 1
+    assert not _calls(calls, "sleep")
+    assert not (tmp_path / "path").exists()
+
+
+def test_cosign_is_pinned_to_one_release_and_its_checksum() -> None:
+    env = _workflow()["env"]
+
+    # Only a push to main installs cosign: a version raised without its checksum must fail
+    # here, in the pull request. The pair is the release's cosign_checksums.txt.
+    assert (env["COSIGN_VERSION"], env["COSIGN_SHA256"]) == (
+        "v3.1.5",
+        "912502def4baf810eaf36b210a4f51e1da214f9f6d664e2a9a2154cfc67ee0d6",
+    )
+    assert _step("publish", "Install cosign") == _step("verify", "Install cosign")
+
+
+def test_the_grype_download_is_tried_again(tmp_path: Path) -> None:
+    (tmp_path / "grype").write_text("#!/bin/sh\n")
+    with tarfile.open(tmp_path / "grype.tar.gz", "w:gz") as archive:
+        archive.add(tmp_path / "grype", arcname="grype")
+    downloaded = (tmp_path / "grype.tar.gz").read_bytes()
+    pin = {"GRYPE_SHA256": hashlib.sha256(downloaded).hexdigest()}
+
+    code, _, calls = _install(tmp_path, "build: Install Grype", downloaded, pin, fails=1)
+
+    assert code == 0
+    assert len(_calls(calls, "curl")) == 2
+    assert (tmp_path / "runner" / "grype" / "grype").exists()
+
+
+def test_signing_is_tried_again_for_the_same_digest(tmp_path: Path) -> None:
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "runner").mkdir()
+    _stub(tmp_path / "bin", "cosign", _failing(2))
+    ref = f"ghcr.io/pmkdev/amp-key-proxy@{DIGEST}"
+
+    code, _, calls = _bash(
+        _step("publish", "Sign with cosign (keyless)")["run"],
+        tmp_path,
+        {"REF": ref, "NAME": "key-proxy"},
+    )
+
+    assert code == 0
+    assert _calls(calls, "cosign") == [f"cosign sign --yes {ref}"] * 3
+    assert (tmp_path / "runner" / "digest" / "key-proxy").read_text() == f"{ref}\n"
+
+
+@pytest.mark.parametrize("job", ["build", "publish", "verify"])
+def test_the_retries_end_within_the_job_s_timeout(job: str) -> None:
+    retrying = [step for step in _jobs()[job]["steps"] if "retry " in step.get("run", "")]
+    within = int(_workflow()["env"]["RETRY_WITHIN"])
+
+    assert retrying
+    assert len(retrying) * within < _jobs()[job]["timeout-minutes"] * 60
 
 
 def test_signing_uses_the_digest_reference() -> None:
@@ -330,14 +547,16 @@ def test_signing_uses_the_digest_reference() -> None:
     assert _step("build", "SBOM")["with"]["format"] == "spdx-json"
 
 
-def _verify(tmp_path: Path, refs: dict[str, str], cosign: str = "") -> tuple[int, str, list[str]]:
+def _verify(
+    tmp_path: Path, refs: dict[str, str], cosign: str = "", gh: str = ""
+) -> tuple[int, str, list[str]]:
     (tmp_path / "bin").mkdir()
     digests = tmp_path / "runner" / "digests"
     digests.mkdir(parents=True)
     for name, ref in refs.items():
         (digests / name).write_text(ref + "\n")
     _stub(tmp_path / "bin", "cosign", cosign)
-    _stub(tmp_path / "bin", "gh", "")
+    _stub(tmp_path / "bin", "gh", gh)
     step = _step("verify", "Verify every signature and attestation against this workflow on main")
     variables = {key: value for key, value in step["env"].items() if key != "GH_TOKEN"}
     return _bash(step["run"], tmp_path, variables)
@@ -397,3 +616,15 @@ def test_a_refused_signature_fails_the_verification(tmp_path: Path) -> None:
     assert code == 1
     assert len([call for call in calls if call.startswith("cosign verify")]) == 1
     assert not (tmp_path / "runner/image-digests/image-digests.json").exists()
+
+
+def test_a_verification_that_fails_for_a_moment_is_tried_again(tmp_path: Path) -> None:
+    refs = _all_published()
+
+    code, _, calls = _verify(tmp_path, refs, cosign=_failing(1), gh=_failing(1))
+
+    assert code == 0
+    assert len(_calls(calls, "cosign verify")) == 2 * len(refs)
+    assert len(_calls(calls, "gh attestation verify")) == 4 * len(refs)
+    recorded = json.loads((tmp_path / "runner/image-digests/image-digests.json").read_text())
+    assert recorded["images"] == {f"amp-{name}": ref for name, ref in refs.items()}
