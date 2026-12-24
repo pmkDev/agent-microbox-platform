@@ -43,11 +43,14 @@ env:
   # SHA-256 of grype_<version>_linux_amd64.tar.gz; a bump updates it by hand.
   GRYPE_SHA256: "eac3d7bfde660dcf286c32da3e470e1dd957fe5fe31bf4b32967587b35fb28fe"
   # cosign, which signs and verifies the published images (publish and verify).
+  # v3.1.7 fixes known vulnerabilities in v3.1.5's dependencies (GO-2026-7051,
+  # GHSA-fpmh-frq8-7rj8, GHSA-q7gw-24fr-5p69). Its release binary is still built with
+  # go1.27.3 (packages/amp-sandbox/Dockerfile.microvm-runner builds from source for that).
   # renovate: datasource=github-releases depName=sigstore/cosign
-  COSIGN_VERSION: "v3.1.5"
+  COSIGN_VERSION: "v3.1.7"
   # SHA-256 of cosign-linux-amd64, from the release's cosign_checksums.txt. These jobs run
   # on main only: a bump updates it, and the pair in test_images_workflow.py, by hand.
-  COSIGN_SHA256: "912502def4baf810eaf36b210a4f51e1da214f9f6d664e2a9a2154cfc67ee0d6"
+  COSIGN_SHA256: "51c91de4d1a42872db0067b48518175e8cb08f6c1d53c21bdc8cb1c552f53afe"
   # `retry <command>...` runs a command again after each of RETRY_PAUSES (seconds) until it
   # succeeds; no pause starts that would end later than RETRY_WITHIN seconds into the
   # step. Only the successful run's output reaches stdout. A step loads it with

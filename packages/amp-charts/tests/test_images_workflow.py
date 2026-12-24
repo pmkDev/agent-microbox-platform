@@ -484,8 +484,8 @@ def test_cosign_is_pinned_to_one_release_and_its_checksum() -> None:
     # Only a push to main installs cosign: a version raised without its checksum must fail
     # here, in the pull request. The pair is the release's cosign_checksums.txt.
     assert (env["COSIGN_VERSION"], env["COSIGN_SHA256"]) == (
-        "v3.1.5",
-        "912502def4baf810eaf36b210a4f51e1da214f9f6d664e2a9a2154cfc67ee0d6",
+        "v3.1.7",
+        "51c91de4d1a42872db0067b48518175e8cb08f6c1d53c21bdc8cb1c552f53afe",
     )
     assert _step("publish", "Install cosign") == _step("verify", "Install cosign")
 
