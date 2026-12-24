@@ -76,6 +76,23 @@ def test_a_refused_request_reads_nothing_and_ends_nothing(
     assert client.get(f"/v1/runs/{run_id}").json()["status"] == "running"
 
 
+@pytest.mark.parametrize("path", ["/", "/runs", "/v2/runs", "/v1/no-such-operation"])
+@pytest.mark.parametrize(
+    ("header", "status", "code"),
+    [
+        pytest.param({"Origin": "https://page.example"}, 403, "from_web_page", id="origin"),
+        pytest.param({"Host": "page.example"}, 403, "unknown_host", id="other-host"),
+        pytest.param({"Content-Type": "text/plain"}, 415, "wrong_content_type", id="text-body"),
+    ],
+)
+def test_a_path_that_is_no_operation_refuses_the_caller_first(
+    client: TestClient, path: str, header: dict[str, str], status: int, code: str
+) -> None:
+    response = client.post(path, content=b"{}", headers={"Content-Type": JSON, **header})
+
+    assert (response.status_code, response.json()["code"]) == (status, code)
+
+
 @pytest.mark.parametrize(
     "content_type",
     [
