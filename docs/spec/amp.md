@@ -380,7 +380,7 @@ The order follows dependencies. Each block ships its evidence.
 | 2 | Monitoring | Langfuse, Grafana and Alertmanager are reachable. A test alert reaches Slack on the phone. | Grafana screenshot, phone screenshot |
 | 3 | RAG agent with the mock model | Answers with citations and a trace in Langfuse. | Trace screenshot |
 | 4 | Evals with the CI gate | The required check fails below baseline. The real-model eval runs with federated credentials. | Eval comparison, badge |
-| 5 | PII service and key proxy | Langfuse shows only pseudonyms. Box, WSL2 and repository hold only dummies. Hop conformance suite green. | Clip: clear text in, pseudonyms in Langfuse, clear text out |
+| 5 | PII service and key proxy | Langfuse shows only pseudonyms. Box and repository hold only dummies, and by default so does WSL2. Hop conformance suite green. | Clip: clear text in, pseudonyms in Langfuse, clear text out |
 | 6 | Sandbox interface and service (microVM backend) | `POST /runs` solves a task in a microVM through the full model path. | VHS tape: malicious agent, denial event, dummy key |
 | 7 | Exporter and behavioral drift | A provoked drift raises a Slack alert. | Clip of the alert |
 | 8 | Quality drift | A provoked quality drop opens an issue and posts to Slack. | Screenshot of the eval history |

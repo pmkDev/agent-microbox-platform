@@ -366,8 +366,8 @@ fi
 
 # --- 9. Dummy secrets -------------------------------------------------------------------
 # Created here, not by Helm, so no secret value ever passes through Helm values or release
-# records; an existing Secret is never overwritten (a real value is injected at deploy
-# time, never on a developer machine).
+# records; an existing Secret is never overwritten. This step writes no real credential: a
+# real model credential comes from deploy/upstream.sh, on request (docs/real-claude.md).
 amp_step "Dummy secrets"
 # dummy_secret <name> <key> <dummy value> <what it is>
 dummy_secret() {
@@ -385,8 +385,8 @@ if [ "$mode" = full ]; then
   # Not a credential: the forwarder's server certificate for the box's host service.
   amp_microvm_forwarder_tls
 fi
-amp_info "The key proxy is the only pod that mounts the model credential. Locally it never" \
-  "holds a real key."
+amp_info "The key proxy is the only pod that mounts a model credential. ./setup creates only" \
+  "the dummy; a real one comes from deploy/upstream.sh, on request (docs/real-claude.md)."
 
 # --- 9a. Monitoring secrets -------------------------------------------------------------
 if [ "$monitoring" = on ]; then

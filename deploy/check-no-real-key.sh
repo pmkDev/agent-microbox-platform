@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Assert that no real model key exists anywhere in the deployed cluster (spec user stories
-# 10 and 24: locally, every credential is a dummy). Two checks:
+# 10 and 24: locally, every credential is a dummy by default). Two checks:
 #
 #   1. Every value of every Opaque Secret in AMP's namespaces is an obvious dummy
 #      (dummy-<letters, digits, dashes>). The key proxy's credential is one of them. One
@@ -95,7 +95,7 @@ done < <("${kubectl[@]}" get secrets --all-namespaces --field-selector type=helm
 echo "Cluster-wide: Secrets, ConfigMaps, pod specs and $releases Helm release record(s) searched for real-looking keys"
 
 if [ "$problems" -gt 0 ]; then
-  echo "FAILED: $problems problem(s); a real key must never be in a local cluster" >&2
+  echo "FAILED: $problems problem(s): a real key, or a value that is no dummy, is in the cluster" >&2
   [ "$own_key_found" = 0 ] ||
     echo "Secret $own_key is your own API key, which deploy/upstream.sh mock removes (docs/real-claude.md)" >&2
   exit 1
