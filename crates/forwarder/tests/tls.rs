@@ -8,6 +8,7 @@ mod support;
 
 use std::net::SocketAddr;
 
+use serde_json::json;
 use support::{
     ASK, Forwarder, HOST_SERVICE_NAME, MESSAGES, PiiService, agent_headers, make_certificates,
     request, tls_connect, tls_connect_offering,
@@ -153,12 +154,15 @@ async fn alpn_negotiates_http_1_1_and_every_handshake_logs_its_protocol() {
     let h2_only = tls_connect_offering(forwarder.addr, &ca, HOST_SERVICE_NAME, &[b"h2"]).await;
     assert!(h2_only.is_err(), "an h2-only client must not connect");
 
-    let established = forwarder.events("tls_established", 2).await;
-    assert_eq!(established[0]["alpn"], "http/1.1", "{established:?}");
-    assert!(established[1]["alpn"].is_null(), "{established:?}");
-    for line in &established {
-        let keys: Vec<&String> = line.as_object().unwrap().keys().collect();
-        assert_eq!(keys.len(), 2, "only event and alpn: {line}");
-    }
+    // Exactly one line names http/1.1 and the other none, with nothing but event and alpn.
+    let mut established = forwarder.events("tls_established", 2).await;
+    established.sort_by_key(|line| line["alpn"].to_string());
+    assert_eq!(
+        established,
+        [
+            json!({"event": "tls_established", "alpn": "http/1.1"}),
+            json!({"event": "tls_established", "alpn": null}),
+        ]
+    );
     forwarder.events("tls_handshake_failed", 1).await;
 }
