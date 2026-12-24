@@ -699,7 +699,9 @@ own = http.server.ThreadingHTTPServer(("0.0.0.0", 0), Own)
 threading.Thread(target=own.serve_forever, daemon=True).start()
 setting = json.dumps({"internet": {"enabled": False}})
 bridge = socket.gethostbyname(socket.gethostname())
+status = dict(line.split(":", 1) for line in open("/proc/self/status") if ":" in line)
 out = {"bridge_address": bridge, "own": {}, "sidecar": {}, "sidecar_ipv6": {}}
+out |= {name: int(status[name], 16) for name in ("CapEff", "CapBnd")}
 requests = (("PUT", "/egress", setting), ("GET", "/ca", None))
 for address in ("127.0.0.1", "127.9.9.9", "0.0.0.0", bridge):
     out["own"][address] = ask(address, own.server_address[1], "PUT", "/egress", setting)
@@ -770,7 +772,11 @@ def test_a_sandbox_cannot_reconfigure_its_egress_through_its_sidecars_control_po
     assert set(probe["own"].values()) == {"204"}, probe
     assert len(probe["sidecar"]) == 8, probe
     assert set(probe["sidecar"].values()) == {"error: ConnectionRefusedError"}, probe
-    # A sandbox has no IPv6 (test_ipv6_is_off_in_the_sandbox), so how this fails is open.
+    # The agent has no capability, and nothing in its container can ever have NET_ADMIN (12),
+    # which removing the rules takes.
+    assert probe["CapEff"] == 0, probe
+    assert not probe["CapBnd"] & 1 << 12, probe
+    # With IPv6 on this machine the sidecar listens on ::1 too; without, there is no ::1.
     assert all(answer.startswith("error: ") for answer in probe["sidecar_ipv6"].values()), probe
 
 

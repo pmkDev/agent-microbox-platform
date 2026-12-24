@@ -1,14 +1,32 @@
 #!/bin/sh
 # amp-sandbox-prepare <base commit> < workspace.bundle
 #
-# Run by the Worker as root, once, before the agent's first command: trust the Cloudflare
-# CA, then check out the workspace at the base commit from the git bundle on stdin. Git's
+# Run by the Worker as root, once, before the agent's first command: wait until the sandbox
+# is sealed, trust the Cloudflare CA, then check out the workspace at the base commit from the git bundle on stdin. Git's
 # data stays in /opt/amp (root only, outside the agent's directory), as agent-microbox
 # keeps its baseline, so the agent can neither read nor rewrite the history the patch is
 # taken against.
 set -eu
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 base=$1
+# Fail closed (ADR-0016): under local wrangler dev the sandbox shares its egress sidecar's
+# network namespace, and with it the port that reconfigures the sandbox's egress.
+# deploy/lite-sidecar-guard.sh closes that port, over IPv6 first, then over IPv4 in one step
+# with other sandboxes' egress ports, so refused connections (curl's 7) prove all of it. On
+# Cloudflare nothing listens there.
+refused() {
+  answer=0
+  curl --silent --max-time 2 --output /dev/null "http://$1:39001/ca" || answer=$?
+  [ "$answer" = 7 ]
+}
+deadline=$(($(date +%s) + 30))
+until refused 127.0.0.1 && refused '[::1]'; do
+  if [ "$(date +%s)" -ge "$deadline" ]; then
+    echo "amp-sandbox-prepare: the egress sidecar's control port (39001) is open to the sandbox (curl: $answer)" >&2
+    exit 4
+  fi
+  sleep 0.1
+done
 ca=/etc/cloudflare/certs/cloudflare-containers-ca.crt
 [ -s "$ca" ] || { echo "amp-sandbox-prepare: no Cloudflare CA at $ca" >&2; exit 3; }
 update-ca-certificates >/dev/null

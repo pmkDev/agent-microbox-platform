@@ -181,6 +181,9 @@ done < <(amp_ollama_left)
 if pgrep -f "$AMP_LITE_WORKER_DIR/node_modules/.bin/wrangler dev" >/dev/null 2>&1; then
   left+=("wrangler dev of workers/sandbox")
 fi
+if pgrep -f "$AMP_LITE_GUARD" >/dev/null 2>&1; then
+  left+=("the guard of wrangler dev's egress sidecars")
+fi
 while IFS= read -r rule; do
   [ -n "$rule" ] && left+=("firewall rule: $rule")
 done < <(amp_lite_fw_left)
