@@ -1,4 +1,4 @@
-"""The container backend reads a run's PII counts from the Worker's outputs (T1).
+"""What the container backend sends to the Worker and reads from its outputs (T1).
 
 Locally the Worker's model handler sends every model call through the PII service and
 counts what it detected, from the answer's ``x-amp-pii-detections`` (ADR-0014). The counts
@@ -7,14 +7,17 @@ so lite runs have a PII detection rate too. A stub plays the Worker's HTTP API h
 real one is proven in T2.
 """
 
+import base64
 import json
+import random
 import threading
 from collections.abc import Generator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from typing import Any, ClassVar
 
 import pytest
-from amp_sandbox.backend import BackendError, PiiCounts, SandboxId
+from amp_sandbox.backend import AgentDefinition, BackendError, PiiCounts, RunRequest, SandboxId
 from amp_sandbox.container import ContainerBackend
 
 SUMMARY = {
@@ -30,6 +33,14 @@ SUMMARY = {
 
 class _Outputs(BaseHTTPRequestHandler):
     answer: ClassVar[dict[str, Any]] = {}
+    started: ClassVar[dict[str, Any]] = {}
+
+    def do_POST(self) -> None:
+        body = self.rfile.read(int(self.headers["content-length"]))
+        type(self).started = json.loads(body)
+        self.send_response(201)
+        self.end_headers()
+        self.wfile.write(b'{"sandbox": "ctr-1"}')
 
     def do_GET(self) -> None:
         body = json.dumps(self.answer).encode()
@@ -50,6 +61,37 @@ def worker() -> Generator[str]:
     yield f"http://127.0.0.1:{server.server_address[1]}"
     server.shutdown()
     server.server_close()
+
+
+@pytest.mark.parametrize("size", [1, 2, 3, 3 * 256 * 1024 + 1])
+def test_a_bundle_reaches_the_worker_whole(worker: str, tmp_path: Path, size: int) -> None:
+    content = random.Random(size).randbytes(size)  # noqa: S311 - test data
+    bundle = tmp_path / "workspace.bundle"
+    bundle.write_bytes(content)
+    backend = ContainerBackend(
+        worker_url=worker,
+        api_token="dummy-worker-token-0000",  # noqa: S106 - a dummy
+        wall_clock_limit_s=10,
+    )
+
+    backend.start(
+        RunRequest(
+            run_id="run-1",
+            agent=AgentDefinition("scripted", "scripted", (), "key-proxy"),
+            workspace_repository=None,
+            workspace_bundle=bundle,
+            base_commit="a" * 40,
+            task='say "hi"',
+        )
+    )
+
+    assert base64.b64decode(_Outputs.started.pop("workspace_bundle")) == content
+    assert _Outputs.started == {
+        "run_id": "run-1",
+        "base_commit": "a" * 40,
+        "task": 'say "hi"',
+        "agent": {"name": "scripted", "image": "scripted", "profiles": []},
+    }
 
 
 def collect(worker: str, **extra: Any) -> Any:

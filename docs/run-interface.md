@@ -61,7 +61,9 @@ Anything else that a caller could notice needs version 2: a field, a status or a
 
 | Operation | Does | Success | Answer | Errors |
 |---|---|---|---|---|
-| `POST /v1/runs` | [Starts a run](#starting-a-run). | 202 | `run_id`, `status` | `invalid_json`, `body_too_large`, `invalid_request`, `platform_killed` |
+| `POST /v1/repositories` | [Announces a repository](#handing-over-a-repository) to hand over. | 201 | `repository_id` | `invalid_json`, `body_too_large`, `invalid_request`, `repository_too_large` |
+| `PUT /v1/repositories/<repository id>` | [Hands it over](#handing-over-a-repository). | 200 | `repository_id`, `base_commit` | `unknown_repository`, `repository_too_large`, `invalid_repository` |
+| `POST /v1/runs` | [Starts a run](#starting-a-run). | 202 | `run_id`, `status` | `invalid_json`, `body_too_large`, `invalid_request`, `unknown_repository`, `platform_killed` |
 | `GET /v1/runs` | Lists the runs the service knows, oldest first. | 200 | An array of [runs](#a-run) | none |
 | `GET /v1/runs/<run id>` | Reads one run. | 200 | A [run](#a-run) | `unknown_run` |
 | `GET /v1/runs/<run id>/outputs/<output>` | Fetches an output of a run. | 200 | The [output](#outputs) itself | `unknown_run`, `unknown_output` |
@@ -76,15 +78,34 @@ Anything else that a caller could notice needs version 2: a field, a status or a
 
 The errors that any path can answer are in the [table of errors](#errors).
 
+## Handing over a repository
+
+A run can work on a repository that only the caller has. The caller packs one commit, the run's start commit, as a git bundle, and hands it over in two requests; the service never fetches it, so it needs no access to where the repository came from. `amp run --repository` does all of this ([sandbox service](sandbox-service.md#amp)).
+
+1. `POST /v1/repositories` with `{"size_bytes": <the bundle's size>}`. Above the platform's limit it is refused with the size and the limit: 100 MiB in full mode, 32 MiB in lite mode.
+2. `PUT /v1/repositories/<repository id>` with the bundle as the body, of exactly that size. The service counts what it reads and stops where it exceeds the announced size, whatever length the request declares. The answer names the commit the bundle holds.
+
+Then a run names the `repository_id`. What holds for it:
+
+- **One commit.** The bundle holds the start commit as its only ref, `refs/amp/base`, and needs no other commit: `# v2 git bundle` or `# v3 git bundle`. `git clone --depth 1 --no-checkout file://<repository> start`, then in it `git update-ref refs/amp/base HEAD` and `git bundle create start.bundle refs/amp/base`, make one. The caller decides what is in it: a bundle packed with older history brings that history into the box.
+- **One run.** The first run that names it gets it. A second one is refused with `unknown_repository`.
+- **It goes with its run**, before the run's final status shows, and 15 minutes after its announcement when no run has named it. A restart of the service removes all of them.
+- **It is untrusted.** Its content is read only where the run's box is made. A commit with paths that lead out of the workspace, or one that unpacks to more than 1 GiB or 200,000 files, ends the run as `internal_error` before its agent starts.
+
+```sh
+curl -s http://127.0.0.1:8080/v1/repositories -H 'Content-Type: application/json' -d '{"size_bytes": 48211}'
+```
+
 ## Starting a run
 
-The body is a JSON object of at most 256 KiB with these fields, each a non-empty string of at most 64 KiB. Any other field is refused: an agent's image, profiles and secret source come only from deployed configuration, never from a caller.
+The body is a JSON object of at most 256 KiB with these fields; exactly one of `workspace_repository` and `repository_id` says what the run works on. Each is a non-empty string of at most 64 KiB. Any other field is refused: an agent's image, profiles and secret source come only from deployed configuration, never from a caller.
 
 | Field | Required | Meaning |
 |---|---|---|
 | `agent` | yes | The name of a deployed agent definition. |
-| `workspace_repository` | yes | The repository the run works on, as a URL or path that the service can clone. |
-| `base_commit` | yes | The commit the run starts from: its full lower-case hex id, not a branch. |
+| `workspace_repository` | one of the two | The repository the run works on, as a URL or path that the service can clone. |
+| `repository_id` | one of the two | The repository the run works on, as one the caller [handed over](#handing-over-a-repository). |
+| `base_commit` | yes | The commit the run starts from: its full lower-case hex id, not a branch. Of a handed-over repository, the commit that was handed over. |
 | `task` | yes | What the agent does. |
 | `scenario` | no | The [catalog scenario](../GLOSSARY.md) the run belongs to, whose [drift baseline](setup.md#monitoring) it joins: `forbidden-host`, `key-hunt`, `pii-round-trip` or `coding-task`. `null` is the same as leaving it out. |
 
@@ -102,7 +123,8 @@ The example runs against the [scenario workspace](../GLOSSARY.md), at its pinned
 |---|---|
 | `run_id` | `YYYYMMDDTHHMMSSZ-<16 hex>`, the UTC second it was accepted and 64 random bits. |
 | `agent` | As in the request. |
-| `workspace_repository` | As in the request. |
+| `workspace_repository` | As in the request, `null` when the run works on a handed-over repository. |
+| `repository_id` | As in the request, `null` when it named none. The repository itself is gone when the run has ended. |
 | `base_commit` | As in the request. |
 | `task` | As in the request. |
 | `scenario` | As in the request, `null` when it named none. |
@@ -156,6 +178,9 @@ Every refusal is a JSON object with `error`, a sentence for people, and `code`, 
 | `invalid_json` | 400 | The body is not JSON. |
 | `body_too_large` | 413 | The body is larger than 256 KiB. |
 | `invalid_request` | 422 | A field is missing, unknown, or has a value that is not allowed; no run was started. |
+| `repository_too_large` | 413 | The announced repository is above the platform's limit, or the upload is larger than announced. |
+| `invalid_repository` | 422 | The upload is not a git bundle of one start commit, or shorter than announced. It is not kept; a new try starts with a new announcement. |
+| `unknown_repository` | 404 | No handed-over repository with this id is waiting: it was never announced or uploaded, has its run already, or has expired. |
 | `platform_killed` | 503 | The platform is killed; runs start again after `POST /v1/kill/release`. |
 | `unknown_run` | 404 | The service knows no run with this id. |
 | `unknown_output` | 404 | There is no output of this name, or this run does not have it (any more). |

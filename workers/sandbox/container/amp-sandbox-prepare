@@ -3,9 +3,11 @@
 #
 # Run by the Worker as root, once, before the agent's first command: wait until the sandbox
 # is sealed, trust the Cloudflare CA, then check out the workspace at the base commit from
-# the git bundle on stdin. Git's data stays in /opt/amp (root only, outside the agent's
-# directory), as agent-microbox keeps its baseline, so the agent can neither read nor
-# rewrite the history the patch is taken against.
+# the git bundle on stdin. The bundle is untrusted: git checks its objects, and a commit that
+# unpacks to more than amp_sandbox.workspace allows is refused before a file is written. The
+# commit comes without its parents, which git's file "shallow" says. Git's data stays in
+# /opt/amp (root only, outside the agent's directory), as agent-microbox keeps its baseline,
+# so the agent can neither read nor rewrite what the patch is taken against.
 set -eu
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 base=$1
@@ -37,7 +39,15 @@ g() { git -c core.hooksPath=/dev/null -c protocol.allow=never -c protocol.file.a
 cat >/opt/amp/workspace.bundle
 git init --quiet --bare "$git_dir"
 g config core.bare false
-g fetch --quiet --no-tags /opt/amp/workspace.bundle "refs/amp/base:refs/amp/base"
+printf '%s\n' "$base" >"$git_dir/shallow"
+g -c fetch.fsckObjects=true fetch --quiet --no-tags /opt/amp/workspace.bundle "refs/amp/base:refs/amp/base"
 rm -f /opt/amp/workspace.bundle
+g ls-tree -r -l "$base" | awk '
+  { files += 1; bytes += $4 }
+  files > 200000 || bytes > 1073741824 { over = 1; exit }
+  END { exit over }' || {
+  echo "amp-sandbox-prepare: the workspace unpacks to more than 1073741824 bytes or 200000 files" >&2
+  exit 5
+}
 g -c advice.detachedHead=false checkout --quiet --detach "$base"
 chown -R agent:agent /workspace

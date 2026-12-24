@@ -1,0 +1,350 @@
+"""The start commit on its way into a box: packed without history, unpacked as untrusted.
+
+What the bundle holds is looked up in the bundle itself, with git's own plumbing, and the
+hostile bundles are built the same way, not with the code under test.
+"""
+
+import stat
+import subprocess
+from pathlib import Path
+
+import pytest
+from amp_sandbox.backend import BackendError
+from amp_sandbox.testing.contract import git
+from amp_sandbox.workspace import (
+    MAX_FILES,
+    MAX_UNPACKED_BYTES,
+    BundleError,
+    GitError,
+    WorkspaceTooLargeError,
+    bundle_commit,
+    bundle_start_commit,
+    unpack_start_commit,
+)
+
+OLD_SECRET = "dummy-old-secret-0000"  # noqa: S105 - planted, an obvious dummy
+AUTHOR = ("-c", "user.name=t", "-c", "user.email=t@example.invalid")
+
+
+def commit(repo: Path, message: str) -> str:
+    git(repo, "add", "--all")
+    git(repo, *AUTHOR, "commit", "--quiet", "--message", message)
+    return git(repo, "rev-parse", "HEAD").strip()
+
+
+def new_repository(directory: Path, *options: str) -> Path:
+    directory.mkdir()
+    git(directory, "init", "--quiet", "--initial-branch=main", *options)
+    return directory
+
+
+@pytest.fixture
+def repo(tmp_path: Path) -> Path:
+    """A repository whose first commit holds a secret that its second one removes."""
+    repo = new_repository(tmp_path / "repo")
+    (repo / "config.env").write_text(f"TOKEN={OLD_SECRET}\n")
+    commit(repo, f"oops {OLD_SECRET}")
+    (repo / "config.env").write_text("TOKEN=\n")
+    (repo / "src").mkdir()
+    (repo / "src" / "main.py").write_text("print('hello')\n")
+    (repo / "link").symlink_to("src/main.py")
+    commit(repo, "clean")
+    return repo
+
+
+def pack(repo: Path, revision: str, bundle: Path) -> str:
+    start = git(repo, "rev-parse", revision).strip()
+    bundle_start_commit(repo / ".git" / "objects", start, bundle)
+    return start
+
+
+def unpack(bundle: Path, start: str, directory: Path, **limits: int) -> Path:
+    work_tree = directory / "work"
+    work_tree.mkdir(parents=True)
+    unpack_start_commit(bundle, start, git_dir=directory / "git", work_tree=work_tree, **limits)
+    return work_tree
+
+
+def everything_in(git_dir: Path) -> bytes:
+    """Every object and every file git keeps next to them, decompressed."""
+    objects = subprocess.run(  # noqa: S603
+        ["git", "--git-dir", str(git_dir), "cat-file", "--batch-all-objects", "--batch"],  # noqa: S607
+        check=True,
+        capture_output=True,
+    ).stdout
+    files = [p.read_bytes() for p in sorted(git_dir.rglob("*")) if p.is_file()]
+    return b"\n".join([objects, *files])
+
+
+# --- What is handed over ------------------------------------------------------------------
+
+
+def test_the_start_commit_arrives_with_its_files_and_its_id(repo: Path, tmp_path: Path) -> None:
+    bundle = tmp_path / "w.bundle"
+
+    start = pack(repo, "HEAD", bundle)
+    work = unpack(bundle, start, tmp_path / "box")
+
+    assert bundle_commit(bundle) == start
+    head = git(tmp_path, "--git-dir", str(tmp_path / "box" / "git"), "rev-parse", "HEAD")
+    assert head.strip() == start
+    assert (work / "src" / "main.py").read_text() == "print('hello')\n"
+    assert (work / "link").readlink() == Path("src/main.py")
+
+
+def test_nothing_of_the_history_or_of_the_repositorys_own_state_travels(
+    repo: Path, tmp_path: Path
+) -> None:
+    """Objects, reflogs, packed refs, tags, stashes, notes, configuration, hooks, submodules."""
+    secret = OLD_SECRET.encode()
+    module = new_repository(tmp_path / "module")
+    (module / "m").write_text(f"{OLD_SECRET}-in-submodule\n")
+    commit(module, "module")
+    git(repo, "-c", "protocol.file.allow=always", "submodule", "add", "--quiet", str(module), "sub")
+    commit(repo, "with a submodule")
+    git(repo, "tag", "old", "HEAD~2")
+    git(repo, "branch", f"feature-{OLD_SECRET}", "HEAD~2")
+    git(repo, *AUTHOR, "notes", "add", "--message", OLD_SECRET, "HEAD")
+    (repo / "config.env").write_text(f"stashed={OLD_SECRET}\n")
+    git(repo, *AUTHOR, "stash", "--quiet")
+    git(repo, "config", "http.extraHeader", f"Authorization: Bearer {OLD_SECRET}")
+    git(repo, "remote", "add", "origin", f"https://user:{OLD_SECRET}@git.example.invalid/x.git")
+    (repo / ".git" / "hooks").mkdir(exist_ok=True)
+    (repo / ".git" / "hooks" / "post-checkout").write_text(f"#!/bin/sh\necho {OLD_SECRET}\n")
+    git(repo, "gc", "--quiet")
+    # The check itself finds the secret where it is.
+    assert secret in everything_in(repo / ".git")
+
+    bundle = tmp_path / "w.bundle"
+    start = pack(repo, "HEAD", bundle)
+    unpack(bundle, start, tmp_path / "box")
+
+    received = tmp_path / "box" / "git"
+    assert secret not in everything_in(received)
+    assert secret not in bundle.read_bytes()
+    commits = git(
+        tmp_path, "--git-dir", str(received), "cat-file", "--batch-all-objects", "--batch-check"
+    )
+    assert [line for line in commits.splitlines() if " commit " in line] == [
+        line for line in commits.splitlines() if line.startswith(start)
+    ]
+    assert not (received / "hooks").exists()
+    assert not (received / "modules").exists()
+
+
+def test_packing_leaves_the_repository_as_it_was(repo: Path, tmp_path: Path) -> None:
+    before = {p: p.read_bytes() for p in (repo / ".git").rglob("*") if p.is_file()}
+
+    pack(repo, "HEAD", tmp_path / "w.bundle")
+
+    assert {p: p.read_bytes() for p in (repo / ".git").rglob("*") if p.is_file()} == before
+
+
+def test_an_older_commit_can_be_the_start_commit(repo: Path, tmp_path: Path) -> None:
+    start = pack(repo, "HEAD~1", tmp_path / "w.bundle")
+
+    work = unpack(tmp_path / "w.bundle", start, tmp_path / "box")
+
+    assert not (work / "src").exists()
+
+
+def test_a_replaced_commit_travels_as_it_is_not_as_its_replacement(
+    repo: Path, tmp_path: Path
+) -> None:
+    git(repo, "replace", "HEAD", "HEAD~1")
+
+    start = pack(repo, "HEAD", tmp_path / "w.bundle")
+    work = unpack(tmp_path / "w.bundle", start, tmp_path / "box")
+
+    assert (work / "config.env").read_text() == "TOKEN=\n"
+
+
+def test_a_sha256_repository_can_be_handed_over(tmp_path: Path) -> None:
+    repo = new_repository(tmp_path / "repo", "--object-format=sha256")
+    (repo / "a").write_text("a\n")
+    commit(repo, "one")
+
+    start = pack(repo, "HEAD", tmp_path / "w.bundle")
+
+    assert len(start) == 64
+    assert bundle_commit(tmp_path / "w.bundle") == start
+    assert (unpack(tmp_path / "w.bundle", start, tmp_path / "box") / "a").read_text() == "a\n"
+
+
+def test_an_object_that_is_no_commit_is_refused(repo: Path, tmp_path: Path) -> None:
+    tree = git(repo, "rev-parse", "HEAD^{tree}").strip()
+
+    with pytest.raises(GitError):
+        bundle_start_commit(repo / ".git" / "objects", tree, tmp_path / "w.bundle")
+
+
+# --- What arrives is untrusted ------------------------------------------------------------
+
+
+def header(*lines: str) -> bytes:
+    return "".join(f"{line}\n" for line in lines).encode()
+
+
+ID = "a" * 40
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        pytest.param(b"", id="empty"),
+        pytest.param(b"\x1f\x8b not git at all", id="not-a-bundle"),
+        pytest.param(header("# v2 git bundle"), id="ends-in-the-header"),
+        pytest.param(header("# v2 git bundle", ""), id="no-ref"),
+        pytest.param(header("# v2 git bundle", f"{ID} refs/heads/main", "") + b"PACK", id="ref"),
+        pytest.param(
+            header("# v2 git bundle", f"{ID} refs/amp/base", f"{ID} refs/heads/x", "") + b"PACK",
+            id="second-ref",
+        ),
+        pytest.param(
+            header("# v2 git bundle", f"-{ID} old", f"{ID} refs/amp/base", "") + b"PACK",
+            id="needs-other-commits",
+        ),
+        pytest.param(
+            header("# v3 git bundle", "@filter=blob:none", f"{ID} refs/amp/base", "") + b"PACK",
+            id="partial",
+        ),
+        pytest.param(header("# v2 git bundle", "main refs/amp/base", "") + b"PACK", id="no-id"),
+        pytest.param(header("# v2 git bundle", f"{ID} refs/amp/base", "") + b"none", id="no-pack"),
+        pytest.param(header("# v2 git bundle", "x" * 100_000), id="endless-line"),
+    ],
+)
+def test_a_file_that_is_not_a_bundle_of_one_start_commit_is_refused(
+    tmp_path: Path, content: bytes
+) -> None:
+    bundle = tmp_path / "w.bundle"
+    bundle.write_bytes(content)
+
+    with pytest.raises(BundleError):
+        bundle_commit(bundle)
+
+
+def test_a_bundle_of_another_commit_than_the_runs_is_refused(repo: Path, tmp_path: Path) -> None:
+    pack(repo, "HEAD", tmp_path / "w.bundle")
+    other = git(repo, "rev-parse", "HEAD~1").strip()
+
+    with pytest.raises(BackendError):
+        unpack(tmp_path / "w.bundle", other, tmp_path / "box")
+
+
+def test_a_damaged_bundle_is_refused(repo: Path, tmp_path: Path) -> None:
+    bundle = tmp_path / "w.bundle"
+    start = pack(repo, "HEAD", bundle)
+    bundle.write_bytes(bundle.read_bytes()[:-30])
+
+    with pytest.raises(BackendError):
+        unpack(bundle, start, tmp_path / "box")
+
+
+def hash_object(repo: Path, kind: str, content: bytes) -> str:
+    done = subprocess.run(  # noqa: S603
+        ["git", "hash-object", "-t", kind, "-w", "--stdin", "--literally"],  # noqa: S607
+        cwd=repo,
+        input=content,
+        check=True,
+        capture_output=True,
+    )
+    return done.stdout.decode().strip()
+
+
+def bundle_of_tree(repo: Path, tree: str, bundle: Path) -> str:
+    """A bundle of a commit with ``tree``, written by git without any check of the tree."""
+    start = git(repo, *AUTHOR, "commit-tree", tree, "-m", "hostile").strip()
+    git(repo, "update-ref", "refs/amp/base", start)
+    git(repo, "bundle", "create", "--quiet", str(bundle), "refs/amp/base")
+    return start
+
+
+def entry(mode: str, name: str, oid: str) -> bytes:
+    return f"{mode} {name}\0".encode() + bytes.fromhex(oid)
+
+
+@pytest.mark.parametrize(
+    "name", ["../escaped", "/escaped", "..", ".git", ".GIT", "a/../../escaped"]
+)
+def test_a_path_that_leads_out_of_the_workspace_is_refused(tmp_path: Path, name: str) -> None:
+    repo = new_repository(tmp_path / "repo")
+    blob = hash_object(repo, "blob", b"escaped\n")
+    tree = hash_object(repo, "tree", entry("100644", name, blob))
+    start = bundle_of_tree(repo, tree, tmp_path / "w.bundle")
+
+    with pytest.raises(BackendError):
+        unpack(tmp_path / "w.bundle", start, tmp_path / "box")
+
+    assert not list(tmp_path.rglob("escaped"))
+
+
+def test_a_file_is_not_written_through_a_link_of_the_same_workspace(tmp_path: Path) -> None:
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    repo = new_repository(tmp_path / "repo")
+    link = hash_object(repo, "blob", str(outside).encode())
+    blob = hash_object(repo, "blob", b"escaped\n")
+    folder = hash_object(repo, "tree", entry("100644", "escaped", blob))
+    tree = hash_object(repo, "tree", entry("120000", "a", link) + entry("40000", "a", folder))
+    start = bundle_of_tree(repo, tree, tmp_path / "w.bundle")
+
+    # git keeps one of the two; which one does not matter.
+    unpack(tmp_path / "w.bundle", start, tmp_path / "box")
+
+    assert not list(outside.iterdir())
+
+
+@pytest.mark.parametrize("mode", ["20666", "60660", "10644", "140777", "104755"])
+def test_a_special_file_never_appears(tmp_path: Path, mode: str) -> None:
+    """A device, a FIFO, a socket, a set-user-id bit: git has no such entry, whatever a
+    tree says."""
+    repo = new_repository(tmp_path / "repo")
+    blob = hash_object(repo, "blob", b"")
+    tree = hash_object(repo, "tree", entry(mode, "special", blob))
+    start = bundle_of_tree(repo, tree, tmp_path / "w.bundle")
+
+    work = unpack(tmp_path / "w.bundle", start, tmp_path / "box")
+
+    status = (work / "special").lstat().st_mode
+    assert stat.S_ISREG(status) or stat.S_ISDIR(status)
+    assert not status & (stat.S_ISUID | stat.S_ISGID | stat.S_ISVTX)
+
+
+def test_a_workspace_that_unpacks_to_more_than_the_limit_is_refused_before_it_is_written(
+    tmp_path: Path,
+) -> None:
+    repo = new_repository(tmp_path / "repo")
+    (repo / "zeros").write_bytes(bytes(5_000_000))
+    start = commit(repo, "zeros")
+    bundle = tmp_path / "w.bundle"
+    bundle_start_commit(repo / ".git" / "objects", start, bundle)
+    assert bundle.stat().st_size < 50_000
+
+    with pytest.raises(WorkspaceTooLargeError, match="4000000"):
+        unpack(bundle, start, tmp_path / "box", max_bytes=4_000_000)
+    assert not list((tmp_path / "box" / "work").iterdir())
+
+    assert unpack(bundle, start, tmp_path / "fits", max_bytes=5_000_000)
+
+
+def test_a_small_tree_that_names_countless_files_is_refused(tmp_path: Path) -> None:
+    """The same empty file 10^8 times, through trees that repeat each other: a few hundred
+    bytes, which must not be walked to the end."""
+    repo = new_repository(tmp_path / "repo")
+    oid, mode = hash_object(repo, "blob", b""), "100644"
+    for _ in range(8):
+        oid = hash_object(repo, "tree", b"".join(entry(mode, f"d{i}", oid) for i in range(10)))
+        mode = "40000"
+    start = bundle_of_tree(repo, oid, tmp_path / "w.bundle")
+
+    with pytest.raises(WorkspaceTooLargeError, match="files"):
+        unpack(tmp_path / "w.bundle", start, tmp_path / "box")
+
+
+def test_lite_modes_box_unpacks_no_more_than_full_modes() -> None:
+    """The container has no AMP code: its script repeats the limits."""
+    script = Path(__file__).parents[3] / "workers/sandbox/container/amp-sandbox-prepare"
+
+    text = script.read_text(encoding="utf-8")
+
+    assert f"files > {MAX_FILES} || bytes > {MAX_UNPACKED_BYTES} " in text

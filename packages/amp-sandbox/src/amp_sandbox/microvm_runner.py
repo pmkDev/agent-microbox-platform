@@ -13,7 +13,8 @@ Two commands, both in the runner image (``packages/amp-sandbox/Dockerfile.microv
 ``amp-microvm-runner run``
     The main container. It refuses to run when its own UID is the guest agent's UID
     (microbox must run under a UID other than the guest agent UID, see the spec), checks
-    the workspace bundle out at the base commit, waits for the forwarder on the pod's
+    the untrusted workspace bundle out at the base commit
+    (:func:`amp_sandbox.workspace.unpack_start_commit`), waits for the forwarder on the pod's
     loopback, and runs ``microbox run`` with the agent definition's image and profiles,
     ``--base`` the base commit and the task. The sandbox service's wall-clock limit covers
     the whole run, setup included: when it is reached the runner kills microbox and
@@ -39,7 +40,6 @@ import ssl
 import subprocess
 import sys
 import time
-from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -47,11 +47,18 @@ from typing import cast
 
 from amp_common.ids import DUMMY_CREDENTIAL
 
+from amp_sandbox.backend import BackendError
+from amp_sandbox.workspace import unpack_start_commit
+
 #: The line the result is printed on: this prefix, then base64 of the result JSON.
 RESULT_MARKER = "AMP-MICROVM-RESULT "
 RESULT_VERSION = 1
-#: Where the run's input ConfigMap is mounted: ``run.json`` and ``workspace.bundle``.
+#: Where the run's input ConfigMap is mounted: ``run.json``.
 INPUT_DIR = Path("/var/run/amp/input")
+#: Where the run's directory of the hand-over storage is mounted, read-only, and the bundle
+#: in it.
+WORKSPACE_DIR = Path("/var/run/amp/workspace")
+BUNDLE_NAME = "workspace.bundle"
 #: The run pod's emptyDir: the microsandbox home, the checkout, microbox's state and
 #: outputs. Kubelet makes an emptyDir world-writable without the sticky bit, which msb
 #: refuses above its home ("permits path substitution") unless a directory of its own
@@ -72,7 +79,6 @@ MODEL_BASE_URL = "https://host.microsandbox.internal:8443"
 RECORDED_BY = "amp-microvm-runner"
 EVENT_SCHEMA_VERSION = 1
 
-_BASE_REF = "refs/amp/base"
 _FORWARDER_WAIT_S = 60.0
 _STOP_TIMEOUT_S = 90.0
 _EXIT_INTERNAL_ERROR = 1
@@ -293,7 +299,7 @@ class Runner:
         self,
         run: RunInput,
         *,
-        input_dir: Path = INPUT_DIR,
+        bundle: Path = WORKSPACE_DIR / BUNDLE_NAME,
         work_dir: Path = WORK_DIR,
         msb_dir: Path = MSB_DIR,
         microbox: str = "microbox",
@@ -305,7 +311,7 @@ class Runner:
         self.run = run
         #: The UID microbox runs as: this process's (a test names another).
         self.uid = os.getuid() if uid is None else uid
-        self.input_dir = input_dir
+        self.bundle = bundle
         self.work = work_dir
         self.msb_dir = msb_dir
         self.microbox = microbox
@@ -340,11 +346,11 @@ class Runner:
             return self.outcome
         try:
             self._prepare()
-        except (OSError, subprocess.CalledProcessError) as error:
+        except (OSError, BackendError) as error:
             self.outcome.finish(
                 "internal_error",
                 _EXIT_INTERNAL_ERROR,
-                f"the runner could not prepare the run: {_describe(error)}",
+                f"the runner could not prepare the run: {error}",
                 self.elapsed_ms(),
             )
             return self.outcome
@@ -385,20 +391,8 @@ class Runner:
                     link = home / sub / item.name
                     if not link.is_symlink():
                         link.symlink_to(item)
-        self._git("init", "--quiet", "--initial-branch=amp-base")
-        self._git(
-            "fetch", "--quiet", "--no-tags", str(self.input_dir / "workspace.bundle"),
-            f"{_BASE_REF}:{_BASE_REF}",
-        )  # fmt: skip
-        self._git("checkout", "--quiet", "--detach", self.run.base_commit)
-
-    def _git(self, *args: str) -> None:
-        subprocess.run(  # noqa: S603 - fixed git arguments in the runner's own repository
-            ["git", "-c", "core.hooksPath=/dev/null", "-c", "protocol.ext.allow=never", *args],  # noqa: S607
-            cwd=self.repo,
-            env={**self.environment(), "GIT_CONFIG_NOSYSTEM": "1"},
-            check=True,
-            capture_output=True,
+        unpack_start_commit(
+            self.bundle, self.run.base_commit, git_dir=self.repo / ".git", work_tree=self.repo
         )
 
     def _forwarder_listens(self) -> bool:
@@ -525,15 +519,6 @@ def _json_object(raw: bytes) -> dict[str, object] | None:
     return None
 
 
-def _describe(error: BaseException) -> str:
-    if isinstance(error, subprocess.CalledProcessError):
-        stderr = cast(bytes | None, error.stderr) or b""
-        command = cast(Sequence[str], error.cmd)
-        step = next((part for part in command[5:] if not part.startswith("-")), "git")
-        return f"git {step} failed: {stderr.decode(errors='replace').strip()}"
-    return str(error)
-
-
 def result_line(document: dict[str, object]) -> str:
     return RESULT_MARKER + base64.b64encode(json.dumps(document).encode()).decode("ascii")
 
@@ -558,6 +543,7 @@ def main(argv: list[str] | None = None) -> None:
     gate.add_argument("--timeout", type=float, default=120.0, help="seconds")
     run = commands.add_parser("run", help="run microbox for the run in --input")
     run.add_argument("--input", type=Path, default=INPUT_DIR)
+    run.add_argument("--bundle", type=Path, default=WORKSPACE_DIR / BUNDLE_NAME)
     run.add_argument("--work", type=Path, default=WORK_DIR)
     args = parser.parse_args(argv)
     if args.command == "gate":
@@ -575,7 +561,7 @@ def main(argv: list[str] | None = None) -> None:
         run_input = RunInput.load(args.input / "run.json")
     except (OSError, ValueError, KeyError) as error:
         raise SystemExit(f"amp-microvm-runner: unusable run input: {error}") from error
-    outcome = Runner(run_input, input_dir=args.input, work_dir=args.work).execute()
+    outcome = Runner(run_input, bundle=args.bundle, work_dir=args.work).execute()
     print(result_line(outcome.document()), flush=True)
 
 

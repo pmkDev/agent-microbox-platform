@@ -14,9 +14,17 @@ belongs to, which drift baselines are kept per, and, for a run whose model reque
 PII service scanned, how many there were and how many PII values it detected in them).
 The event file and the run summary stay exactly agent-microbox's; the metadata is AMP's
 own.
+
+A run's workspace is a repository the backend can clone, or one the caller handed over
+(:mod:`amp_sandbox_service.repositories`). That one is removed before the run's final status
+shows. A service that starts destroys the sandboxes and removes the repositories that one
+before it left behind: it does not know their runs, so nobody else would.
 """
 
+import asyncio
 import json
+import logging
+import tempfile
 import threading
 from collections.abc import AsyncGenerator, Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
@@ -51,14 +59,21 @@ from amp_sandbox_service.interface import (
     ProgramsOnly,
     RefusedError,
 )
+from amp_sandbox_service.repositories import Repositories
 from amp_sandbox_service.storage import ObjectStore
+
+_LOG = logging.getLogger(__name__)
 
 RUNNING = "running"
 KILLED = "killed"
 _KILLED_MESSAGE = "the platform is killed (amp kill): no run starts until amp kill --release"
 #: The fields of a run request, all documented in docs/run-interface.md; any other is refused.
-REQUIRED_FIELDS = ("agent", "workspace_repository", "base_commit", "task")
+REQUIRED_FIELDS = ("agent", "base_commit", "task")
+#: Where the workspace comes from: a run request has exactly one of them.
+WORKSPACE_FIELDS = ("workspace_repository", "repository_id")
 OPTIONAL_FIELDS = ("scenario",)
+#: How long a handed-over repository waits for the run that uses it, from its announcement.
+REPOSITORY_TTL_S = 15 * 60.0
 #: The scenario catalog (GLOSSARY.md, Scenario): (a) to (d). A run may name one; its drift
 #: baseline is kept per scenario, and the name becomes a metric label.
 SCENARIOS = ("forbidden-host", "key-hunt", "pii-round-trip", "coding-task")
@@ -83,6 +98,7 @@ class Submission:
 
     request: RunRequest
     scenario: str | None
+    repository_id: str | None
 
 
 def _text(name: str, value: object) -> str:
@@ -100,14 +116,29 @@ def _text(name: str, value: object) -> str:
     return value
 
 
-def parse_run_request(
-    body: object, agents: Mapping[str, AgentDefinition], run_id: str
-) -> Submission:
-    """Turn a ``POST /v1/runs`` body into a submission, using only deployed agent definitions."""
+def _object(body: object) -> dict[str, object]:
     if not isinstance(body, dict):
         raise _invalid("the body must be a JSON object")
-    fields = cast(dict[str, object], body)
-    unknown = sorted(set(fields) - set(REQUIRED_FIELDS) - set(OPTIONAL_FIELDS))
+    return cast(dict[str, object], body)
+
+
+def parse_announcement(body: object) -> int:
+    """The size of a ``POST /v1/repositories`` body."""
+    fields = _object(body)
+    size = fields.get("size_bytes")
+    if set(fields) != {"size_bytes"} or type(size) is not int or size < 1:
+        raise _invalid("the body must have exactly size_bytes, a positive integer")
+    return size
+
+
+def parse_run_request(
+    body: object, agents: Mapping[str, AgentDefinition], repositories: Repositories, run_id: str
+) -> Submission:
+    """Turn a ``POST /v1/runs`` body into a submission, using only deployed agent definitions."""
+    fields = _object(body)
+    unknown = sorted(
+        set(fields) - set(REQUIRED_FIELDS) - set(WORKSPACE_FIELDS) - set(OPTIONAL_FIELDS)
+    )
     if unknown:
         raise _invalid(
             f"unknown fields {unknown}: agent definitions come only from deployed configuration",
@@ -116,6 +147,12 @@ def parse_run_request(
     if missing:
         raise _invalid(f"missing fields {missing}")
     values = {name: _text(name, fields[name]) for name in REQUIRED_FIELDS}
+    workspace = {
+        name: _text(name, fields[name]) for name in WORKSPACE_FIELDS if fields.get(name) is not None
+    }
+    if len(workspace) != 1:
+        raise _invalid("a run needs either workspace_repository or repository_id")
+    repository_id = workspace.get("repository_id")
     scenario = fields.get("scenario")
     if scenario is not None and (not isinstance(scenario, str) or scenario not in SCENARIOS):
         raise _invalid(f"scenario must be one of the catalog's: {', '.join(SCENARIOS)}")
@@ -126,19 +163,23 @@ def parse_run_request(
         request = RunRequest(
             run_id=run_id,
             agent=agent,
-            workspace_repository=values["workspace_repository"],
+            workspace_repository=workspace.get("workspace_repository"),
+            workspace_bundle=repositories.find(repository_id, values["base_commit"])
+            if repository_id is not None
+            else None,
             base_commit=values["base_commit"],
             task=values["task"],
         )
     except ValueError as invalid:
         raise _invalid(str(invalid)) from invalid
-    return Submission(request, scenario)
+    return Submission(request, scenario, repository_id)
 
 
 @dataclass
 class _Run:
     request: RunRequest
     scenario: str | None
+    repository_id: str | None
     status: str = RUNNING
     error: str | None = None
     exit_code: int | None = None
@@ -152,6 +193,7 @@ class _Run:
             "run_id": self.request.run_id,
             "agent": self.request.agent.name,
             "workspace_repository": self.request.workspace_repository,
+            "repository_id": self.repository_id,
             "base_commit": self.request.base_commit,
             "task": self.request.task,
             "scenario": self.scenario,
@@ -165,9 +207,16 @@ class _Run:
 class _Runs:
     """The service's runs and the worker threads that execute them."""
 
-    def __init__(self, backend: SandboxBackend, store: ObjectStore, workers: int) -> None:
+    def __init__(
+        self,
+        backend: SandboxBackend,
+        store: ObjectStore,
+        repositories: Repositories,
+        workers: int,
+    ) -> None:
         self._backend = backend
         self._store = store
+        self._repositories = repositories
         self._runs: dict[str, _Run] = {}
         self._lock = threading.Lock()
         self._killed = False
@@ -175,10 +224,12 @@ class _Runs:
 
     def submit(self, submission: Submission) -> _Run:
         """Start a run; refused while the platform is killed."""
-        run = _Run(request=submission.request, scenario=submission.scenario)
+        run = _Run(submission.request, submission.scenario, submission.repository_id)
         with self._lock:
             if self._killed:
                 raise RefusedError(ErrorCode.PLATFORM_KILLED, _KILLED_MESSAGE)
+            if run.repository_id is not None:
+                self._repositories.claim(run.repository_id)
             self._runs[run.request.run_id] = run
         self._executor.submit(self._execute, run)
         return run
@@ -228,11 +279,38 @@ class _Runs:
             self._killed = False
         return {"released": True}
 
+    def clear_leftovers(self) -> None:
+        """Destroy every sandbox and remove every repository of a service before this one
+        that did not end its runs. Only before the first run of this one."""
+        try:
+            for sandbox in self._backend.live():
+                _LOG.warning("destroying sandbox %s: its service is gone", sandbox)
+                self._backend.destroy(sandbox)
+        except Exception as error:
+            # The Worker of lite mode may start later. Runs do not depend on it, and a run
+            # pod that is left ends at its Job's deadline.
+            _LOG.warning("cannot destroy the sandboxes an earlier service left: %s", error)
+        self._repositories.clear()
+
     def shutdown(self) -> None:
-        self.kill()
-        self._executor.shutdown(wait=True, cancel_futures=True)
+        try:
+            self.kill()
+        finally:
+            self._executor.shutdown(wait=True, cancel_futures=True)
+            # Also of the runs that never got a worker, and of those nobody asked for.
+            self._repositories.clear()
 
     def _execute(self, run: _Run) -> None:
+        try:
+            status, error = self._run(run)
+        finally:
+            # Before the final status shows: a run that has ended has left nothing.
+            if run.repository_id is not None:
+                self._repositories.remove(run.repository_id)
+        self._finish(run, status, error)
+
+    def _run(self, run: _Run) -> tuple[RunStatus, str | None]:
+        """Run ``run`` in its sandbox and store its outputs; how it ended."""
         outputs: RunOutputs | None = None
         try:
             if not run.kill_requested:
@@ -242,20 +320,16 @@ class _Runs:
                     self._backend.exec(sandbox)
                     outputs = self._backend.collect(sandbox)
         except BackendError as error:
-            self._finish(run, RunStatus.INTERNAL_ERROR, str(error))
-            return
+            return RunStatus.INTERNAL_ERROR, str(error)
         except Exception as error:
-            self._finish(run, RunStatus.INTERNAL_ERROR, f"unexpected error: {error!r}")
-            return
+            return RunStatus.INTERNAL_ERROR, f"unexpected error: {error!r}"
         if outputs is None:
-            self._finish(run, RunStatus.INTERNAL_ERROR, "killed before the run started")
-            return
+            return RunStatus.INTERNAL_ERROR, "killed before the run started"
         try:
             self._store_outputs(run, outputs)
         except (OSError, ValueError) as error:
-            self._finish(run, RunStatus.INTERNAL_ERROR, f"cannot store outputs: {error}")
-            return
-        self._finish(run, outputs.summary.status, outputs.summary.error)
+            return RunStatus.INTERNAL_ERROR, f"cannot store outputs: {error}"
+        return outputs.summary.status, outputs.summary.error
 
     def _store_outputs(self, run: _Run, outputs: RunOutputs) -> None:
         prefix = f"runs/{run.request.run_id}"
@@ -302,22 +376,34 @@ def create_app(
     workers: int = 2,
     run_id: Callable[[], str] = new_run_id,
     upstream_dir: Path | None = None,
+    handover: Path | None = None,
+    repository_ttl_s: float = REPOSITORY_TTL_S,
 ) -> Starlette:
     """The sandbox service. Agent definitions come only from ``agents_file``. The key
-    proxy's active upstream is read from ``upstream_dir`` on every request."""
+    proxy's active upstream is read from ``upstream_dir`` on every request. ``handover`` is
+    the hand-over storage, a directory whose whole content is this service's and is removed
+    at its start and end; without one, a temporary directory."""
     agents = load_agent_definitions(agents_file)
-    runs = _Runs(backend, store, workers)
+    temporary = tempfile.TemporaryDirectory(prefix="amp-handover-") if handover is None else None
+    repositories = Repositories(
+        handover or Path(cast(tempfile.TemporaryDirectory[str], temporary).name),
+        backend.max_bundle_bytes,
+    )
+    runs = _Runs(backend, store, repositories, workers)
+
+    async def announce_repository(request: Request) -> JSONResponse:
+        repository_id = repositories.announce(parse_announcement(await _json_body(request)))
+        asyncio.get_running_loop().call_later(repository_ttl_s, repositories.expire, repository_id)
+        return JSONResponse({"repository_id": repository_id}, status_code=201)
+
+    async def put_repository(request: Request) -> JSONResponse:
+        repository_id = str(request.path_params["repository_id"])
+        commit = await repositories.receive(repository_id, request.stream())
+        return JSONResponse({"repository_id": repository_id, "base_commit": commit})
 
     async def post_run(request: Request) -> JSONResponse:
-        raw = await request.body()
-        if len(raw) > _MAX_BODY_BYTES:
-            raise RefusedError(ErrorCode.BODY_TOO_LARGE, "the body is too large")
-        try:
-            body: object = json.loads(raw)
-        except (ValueError, RecursionError) as error:
-            # ValueError: not JSON, not UTF-8, or a number with too many digits.
-            raise RefusedError(ErrorCode.INVALID_JSON, "the body must be JSON") from error
-        run = runs.submit(parse_run_request(body, agents, run_id()))
+        body = await _json_body(request)
+        run = runs.submit(parse_run_request(body, agents, repositories, run_id()))
         return JSONResponse({"run_id": run.request.run_id, "status": RUNNING}, status_code=202)
 
     async def list_runs(_: Request) -> JSONResponse:
@@ -348,10 +434,13 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(_: Starlette) -> AsyncGenerator[None]:
+        await run_in_threadpool(runs.clear_leftovers)
         try:
             yield
         finally:
             await run_in_threadpool(runs.shutdown)
+            if temporary is not None:
+                temporary.cleanup()
 
     operations = Router(
         [
@@ -359,6 +448,8 @@ def create_app(
             Route("/runs", start_or_list_runs, methods=["POST", "GET"]),
             Route("/runs/{run_id}", get_run, methods=["GET"]),
             Route("/runs/{run_id}/outputs/{name}", get_output, methods=["GET"]),
+            Route("/repositories", announce_repository, methods=["POST"]),
+            Route("/repositories/{repository_id}", put_repository, methods=["PUT"]),
             Route("/upstream", get_upstream, methods=["GET"]),
             Route("/kill", kill, methods=["POST"]),
             Route("/kill/release", release, methods=["POST"]),
@@ -373,6 +464,17 @@ def create_app(
     )
     app.router.redirect_slashes = False
     return app
+
+
+async def _json_body(request: Request) -> object:
+    raw = await request.body()
+    if len(raw) > _MAX_BODY_BYTES:
+        raise RefusedError(ErrorCode.BODY_TOO_LARGE, "the body is too large")
+    try:
+        return cast(object, json.loads(raw))
+    except (ValueError, RecursionError) as error:
+        # ValueError: not JSON, not UTF-8, or a number with too many digits.
+        raise RefusedError(ErrorCode.INVALID_JSON, "the body must be JSON") from error
 
 
 def _upstream_field(directory: Path | None, field: str) -> str | None:

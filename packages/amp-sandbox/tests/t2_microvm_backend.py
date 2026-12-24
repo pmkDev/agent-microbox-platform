@@ -22,22 +22,32 @@ fails; nothing is skipped.
 - ``TestScenarios``: scenarios (a) forbidden host, (b) key hunt and (d) coding task with
   the scripted agent and the mock model, checked by the CLI's own checks, and the
   exporter's metrics from their stored outputs.
+- ``TestHandedOverRepository``: ``amp run --repository`` through the deployed sandbox
+  service, on AMP's own repository and on one just below the limit; the hand-over storage
+  is not in the box, and it is empty after every run, also when the service was killed (as
+  the node's root, with ``sudo k3s ctr``).
 """
 
 import contextlib
 import dataclasses
+import hashlib
+import io
 import json
 import os
+import random
 import re
 import shlex
 import stat
 import subprocess
+import time
 import uuid
 from collections.abc import Callable, Generator
 from pathlib import Path
 from typing import Any, cast
 
+import httpx2
 import pytest
+from amp_cli.main import main as amp
 from amp_cli.sandbox_scenarios import (
     CODING_TASK,
     FORBIDDEN_HOST_TASK,
@@ -58,6 +68,7 @@ from amp_sandbox.backend import (
     RunRequest,
     RunStatus,
     SandboxBackend,
+    SandboxId,
 )
 from amp_sandbox.kubernetes import KubernetesApi
 from amp_sandbox.microvm import MicroVMBackend, MicroVMConfig, RunnerReport
@@ -167,11 +178,50 @@ def config(api: KubernetesApi) -> MicroVMConfig:
     return deployed.with_owner(f"amp-t2-{uuid.uuid4().hex[:8]}")
 
 
+class ServicesStorage:
+    """The hand-over storage, through the sandbox service's pod: nothing else may write it."""
+
+    DIRECTORY = "/var/lib/amp-sandbox/handover"
+    _PLACE = (
+        "import os, shutil, sys; os.mkdir(sys.argv[1], 0o750); "
+        "file = os.open(sys.argv[1] + '/workspace.bundle', os.O_WRONLY | os.O_CREAT, 0o640); "
+        "shutil.copyfileobj(sys.stdin.buffer, os.fdopen(file, 'wb'))"
+    )
+    _REMOVE = "import shutil, sys; shutil.rmtree(sys.argv[1], ignore_errors=True)"
+    _LIST = "import os, sys; print(*sorted(os.listdir(sys.argv[1])))"
+
+    def _python(self, script: str, path: str, stdin: Path | None = None) -> str:
+        with open(stdin or os.devnull, "rb") as source:
+            return subprocess.run(  # noqa: S603 - kubectl with fixed arguments
+                [
+                    *(*kubectl(), "exec", "--stdin", "--namespace", "amp"),
+                    *("deploy/amp-sandbox-service", "--", "python", "-c", script, path),
+                ],
+                stdin=source,
+                stdout=subprocess.PIPE,
+                check=True,
+                text=True,
+            ).stdout
+
+    def place(self, sandbox: SandboxId, bundle: Path) -> None:
+        self._python(self._PLACE, f"{self.DIRECTORY}/{sandbox}", bundle)
+
+    def remove(self, sandbox: SandboxId) -> None:
+        self._python(self._REMOVE, f"{self.DIRECTORY}/{sandbox}")
+
+    def names(self) -> list[str]:
+        return self._python(self._LIST, self.DIRECTORY).split()
+
+
 def backend_for(api: KubernetesApi, config: MicroVMConfig, limit_s: float) -> MicroVMBackend:
-    return MicroVMBackend(api=api, config=config, wall_clock_limit_s=limit_s)
+    return MicroVMBackend(
+        api=api, config=config, handover=ServicesStorage(), wall_clock_limit_s=limit_s
+    )
 
 
 class TestMicroVMBackend(BackendContract):
+    agent = CONTRACT_AGENT
+
     @pytest.fixture
     def make_backend(self, api: KubernetesApi, config: MicroVMConfig) -> MakeBackend:
         def make(backend_config: BackendConfig) -> MicroVMBackend:
@@ -183,15 +233,6 @@ class TestMicroVMBackend(BackendContract):
     @pytest.fixture
     def backend(self, make_backend: MakeBackend) -> SandboxBackend:
         return make_backend(BackendConfig(PLANTED_CREDENTIAL, wall_clock_limit_s=RUN_LIMIT_S))
-
-    def request(self, workspace: Workspace, task: str, run_id: str = "contract-run") -> RunRequest:
-        return RunRequest(
-            run_id=run_id,
-            agent=CONTRACT_AGENT,
-            workspace_repository=workspace.repository,
-            base_commit=workspace.base_commit,
-            task=task,
-        )
 
 
 # --- the run pod ----------------------------------------------------------------------
@@ -482,3 +523,157 @@ class TestScenarios:
         assert set(rates) == {"coding-task", "pii-round-trip"}, samples
         assert rates["coding-task"] == 0.0
         assert rates["pii-round-trip"] >= len(PII_PLANTED)
+
+
+# --- a repository handed over to the deployed service ---------------------------------
+
+
+@contextlib.contextmanager
+def sandbox_service() -> Generator[str]:
+    """The deployed sandbox service, through a port-forward of its own."""
+    process = subprocess.Popen(  # noqa: S603 - kubectl with fixed arguments
+        [
+            *(*kubectl(), "port-forward", "--namespace", "amp"),
+            *("svc/amp-sandbox-service", ":8080"),
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+    try:
+        assert process.stdout is not None
+        line = process.stdout.readline()
+        match = re.search(r"127\.0\.0\.1:(\d+)", line)
+        assert match is not None, f"kubectl port-forward did not start: {line.strip()}"
+        yield f"http://127.0.0.1:{match.group(1)}"
+    finally:
+        process.terminate()
+        process.wait(timeout=30)
+
+
+def run_repository(
+    url: str, repository: Path, task: str, *options: str
+) -> tuple[dict[str, Any], str]:
+    """``amp run --repository``: the run, and what the command said."""
+    out, err = io.StringIO(), io.StringIO()
+    command = ["--url", url, "run", "--agent", "scripted", "--repository", str(repository)]
+    code = amp([*command, "--task", task, *options], out=out, err=err)
+    assert code == 0, (out.getvalue(), err.getvalue())
+    return cast(dict[str, Any], json.loads(out.getvalue())), err.getvalue()
+
+
+def patch_of(url: str, run: dict[str, Any]) -> bytes:
+    answer = httpx2.get(f"{url}/v1/runs/{run['run_id']}/outputs/patch", timeout=60)
+    assert answer.status_code == 200, answer.text
+    return answer.content
+
+
+def service_pod(api: KubernetesApi) -> dict[str, Any]:
+    selector = "app.kubernetes.io/name%3Damp-sandbox-service"
+    answer = api.call("GET", f"/api/v1/namespaces/amp/pods?labelSelector={selector}")
+    [pod] = cast(list[dict[str, Any]], answer.json()["items"])
+    return pod
+
+
+def until(condition: Callable[[], bool], what: str, timeout_s: float = 180) -> None:
+    deadline = time.monotonic() + timeout_s
+    while not condition():
+        assert time.monotonic() < deadline, f"not within {timeout_s} s: {what}"
+        time.sleep(1)
+
+
+@pytest.mark.usefixtures("config")  # which fails it without T2
+class TestHandedOverRepository:
+    def test_amps_own_repository_is_handed_over_whole_and_nothing_else_is_in_the_box(self) -> None:
+        # Nothing of the contract suite's runs is left either: they failed, were killed and
+        # ran into their time limit.
+        assert ServicesStorage().names() == []
+        entries = git(REPOSITORY, "ls-tree", "-r", "HEAD").splitlines()
+        files = [entry for entry in entries if entry.startswith("100")]
+        sample = ("AGENTS.md", "setup", "uv.lock")
+        sums = {
+            name: hashlib.sha256(
+                subprocess.run(  # noqa: S603
+                    ["git", "show", f"HEAD:{name}"],  # noqa: S607
+                    cwd=REPOSITORY,
+                    capture_output=True,
+                    check=True,
+                ).stdout
+            ).hexdigest()
+            for name in sample
+        }
+
+        with sandbox_service() as url:
+            run, said = run_repository(
+                url,
+                REPOSITORY,
+                "count=$(find . -path ./.git -prune -o -type f -print | wc -l); "
+                f"sums=$(sha256sum {' '.join(sample)}); "
+                "storage=$(find / -xdev -name workspace.bundle 2>/dev/null; "
+                "grep -e handover -e /var/run/amp/workspace /proc/mounts); "
+                'echo "$count" > count.txt; echo "$sums" > sums.txt; '
+                'echo "storage: $storage" > storage.txt',
+            )
+            patch = patch_of(url, run)
+
+        assert run["base_commit"] == git(REPOSITORY, "rev-parse", "HEAD").strip()
+        assert f"start commit {run['base_commit']}" in said
+        assert added(patch, "count.txt") == [str(len(files))]
+        assert added(patch, "sums.txt") == [f"{sums[name]}  {name}" for name in sample]
+        assert added(patch, "storage.txt") == ["storage: "]
+        assert ServicesStorage().names() == []
+
+    def test_a_repository_just_below_the_limit_runs_and_one_above_is_refused(
+        self, tmp_path: Path
+    ) -> None:
+        limit = MicroVMBackend.max_bundle_bytes
+        repository = tmp_path / "large"
+        repository.mkdir()
+        git(repository, "init", "--quiet", "--initial-branch=main")
+        # Random, so it does not compress; seeded, so a failure can be repeated.
+        content = random.Random(52).randbytes(limit - 1024 * 1024)  # noqa: S311 - test data
+        (repository / "large.bin").write_bytes(content)
+        git(repository, "add", "large.bin")
+        identity = ("-c", "user.name=t2", "-c", "user.email=t2@example.invalid")
+        git(repository, *identity, "commit", "-qm", "large")
+
+        with sandbox_service() as url:
+            run, _ = run_repository(url, repository, "sha256sum large.bin > sum.txt")
+            patch = patch_of(url, run)
+            above = httpx2.post(f"{url}/v1/repositories", json={"size_bytes": limit + 1})
+
+        expected = hashlib.sha256(content).hexdigest()
+        assert added(patch, "sum.txt") == [f"{expected}  large.bin"]
+        assert above.status_code == 413
+        assert f"{limit + 1} bytes" in above.json()["error"]
+        assert "at most 100.0 MiB" in above.json()["error"]
+        assert ServicesStorage().names() == []
+
+    def test_a_service_that_was_killed_leaves_no_repository_and_no_run_behind(
+        self, api: KubernetesApi, config: MicroVMConfig
+    ) -> None:
+        deployed = backend_for(api, config.with_owner("amp-sandbox-service"), RUN_LIMIT_S)
+        with sandbox_service() as url:
+            run_repository(url, REPOSITORY, "sleep 900", "--no-wait")
+            until(lambda: bool(deployed.live()), "the run's Job is there")
+            assert deployed.live() <= set(ServicesStorage().names())
+        [before] = service_pod(api)["status"]["containerStatuses"]
+        container = str(before["containerID"]).removeprefix("containerd://")
+
+        # From outside its pod, because a container's first process ignores a SIGKILL from
+        # inside: it gets no chance to clean up.
+        subprocess.run(  # noqa: S603 - the container of this platform's service
+            [
+                *("sudo", "-n", "k3s", "ctr", "--namespace", "k8s.io"),
+                *("tasks", "kill", "--signal", "SIGKILL", container),
+            ],
+            check=True,
+        )
+
+        def restarted() -> bool:
+            [status] = service_pod(api)["status"]["containerStatuses"]
+            return bool(status["restartCount"] > before["restartCount"] and status["ready"])
+
+        until(restarted, "the service is up again")
+        assert deployed.live() == frozenset()
+        assert ServicesStorage().names() == []

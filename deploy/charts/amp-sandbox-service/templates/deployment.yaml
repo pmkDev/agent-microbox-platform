@@ -5,6 +5,9 @@ metadata:
   labels: {{- include "amp-sandbox-service.labels" . | nindent 4 }}
 spec:
   replicas: 1
+  # Never two at once: a service that starts destroys the sandboxes and the handed-over
+  # repositories that it finds, because their service is gone.
+  strategy: {type: Recreate}
   selector:
     matchLabels: {{- include "amp-sandbox-service.selector" . | nindent 6 }}
   template:
@@ -40,6 +43,7 @@ spec:
             - --agents=/etc/amp-sandbox/agents.toml
             - --store-dir=/var/lib/amp-sandbox/runs
             - --upstream-dir=/etc/amp-upstream
+            - --handover-dir=/var/lib/amp-sandbox/handover
             {{- if eq .Values.backend "container" }}
             - --worker-url=http://{{ required "worker.address is set by ./setup --mode lite" .Values.worker.address }}:{{ .Values.worker.port }}
             - --worker-token-file=/var/run/secrets/amp/worker/token
@@ -58,6 +62,8 @@ spec:
             - {name: agents, mountPath: /etc/amp-sandbox, readOnly: true}
             # The run store, shared read-only with the exporter.
             - {name: runs, mountPath: /var/lib/amp-sandbox/runs}
+            # Repositories that callers handed over, until their run has ended.
+            - {name: handover, mountPath: /var/lib/amp-sandbox/handover}
             - {name: tmp, mountPath: /tmp}
             # A directory mount, not subPath, so a switched upstream reaches the service.
             - {name: upstream, mountPath: /etc/amp-upstream, readOnly: true}
@@ -74,6 +80,15 @@ spec:
         - name: runs
           persistentVolumeClaim:
             claimName: {{ .Release.Name }}-runs
+        - name: handover
+          {{- if eq .Values.backend "microvm" }}
+          # The run pods read it there (templates/handover.yaml).
+          persistentVolumeClaim:
+            claimName: {{ .Release.Name }}-handover
+          {{- else }}
+          # Only the service reads it: the container backend sends a repository to its Worker.
+          emptyDir: {}
+          {{- end }}
         - name: tmp
           emptyDir: {sizeLimit: 64Mi}
         # The active upstream's name, from the key proxy's release (its chart's

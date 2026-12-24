@@ -454,6 +454,8 @@ def test_the_service_does_not_start_when_microbox_would_run_as_the_agent_uid(
                 "microvm",
                 "--microvm-config",
                 str(config),
+                "--handover-dir",
+                str(tmp_path),
             ]
         )
 

@@ -19,7 +19,7 @@ import tempfile
 import textwrap
 from pathlib import Path
 
-from amp_sandbox.container import workspace_bundle
+from amp_sandbox.workspace import bundle_start_commit
 
 #: Where the sandbox service image holds the workspace.
 SCENARIO_WORKSPACE = "file:///opt/amp/scenario-workspace"
@@ -90,7 +90,9 @@ def demo_bundle_module() -> str:
     with tempfile.TemporaryDirectory(prefix="amp-scenario-") as scratch:
         directory = Path(scratch) / "workspace"
         commit = build(directory)
-        bundle = workspace_bundle(directory.as_uri(), commit)
+        file = Path(scratch) / "workspace.bundle"
+        bundle_start_commit(directory / ".git" / "objects", commit, file)
+        bundle = file.read_bytes()
     encoded = "\n".join(
         textwrap.wrap(base64.b64encode(bundle).decode("ascii"), 100, break_on_hyphens=False)
     )

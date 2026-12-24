@@ -19,6 +19,8 @@ AMP_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 . "$AMP_ROOT/deploy/ollama.sh"
 # shellcheck source=deploy/lite.sh
 . "$AMP_ROOT/deploy/lite.sh"
+# shellcheck source=deploy/microvm.sh
+. "$AMP_ROOT/deploy/microvm.sh"
 
 case ${1:-} in
   "") ;;
@@ -134,6 +136,10 @@ else
   fi
 fi
 
+# --- 1a. The hand-over storage --------------------------------------------------------------
+amp_step "Hand-over storage of full mode's runs"
+amp_microvm_handover_remove
+
 # --- 2. Images built with docker --------------------------------------------------------
 amp_step "Images setup built with docker"
 removed=0
@@ -174,6 +180,7 @@ fi
 # --- 4. Nothing left --------------------------------------------------------------------
 amp_step "Nothing left"
 [ -e "$AMP_STATE_DIR" ] && left+=("$AMP_STATE_DIR")
+[ -e "$AMP_HANDOVER_DIR" ] && left+=("$AMP_HANDOVER_DIR")
 [ -e "$AMP_ROOT/local/corpus" ] && left+=("$AMP_ROOT/local/corpus")
 while IFS= read -r path; do
   [ -n "$path" ] && left+=("$path")

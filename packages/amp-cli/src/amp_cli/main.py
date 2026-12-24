@@ -3,6 +3,8 @@
 
 ::
 
+    amp [--url URL] run --agent NAME --repository PATH [--base REVISION] --task CMD
+        [--scenario NAME] [--no-wait]
     amp [--url URL] run --agent NAME --workspace REPO --base COMMIT --task CMD
         [--scenario NAME] [--no-wait]
     amp run pii-round-trip [--pii-url URL] [--token-file FILE] [--run-id ID] [--result-file F]
@@ -24,6 +26,11 @@ and exits with its agent-microbox exit code (a killed run exits 1, like
 refused request exits 2, an unreachable service 1. Before a run or a
 scenario starts, ``amp run`` names the active model upstream on stderr, because with real
 Claude (``deploy/upstream.sh claude``) it costs money.
+
+``amp run --repository`` works on a repository of this machine: it hands one commit over, the
+last one or the one ``--base`` names, without its history (:mod:`amp_cli.handover`). It says
+on stderr which commit that is, and that uncommitted changes are left out. ``--workspace``
+names a repository that the service itself can clone instead.
 
 ``amp kill`` halts the platform: it pulls the key proxy's kill switch, so the key proxy
 refuses every model call, then has the sandbox service end every run and start none
@@ -65,6 +72,7 @@ from amp_sandbox.scenario_workspace import SCENARIO_BASE_COMMIT, SCENARIO_WORKSP
 
 from amp_cli.alerts import AlertmanagerError, alert_test, new_test_id
 from amp_cli.evidence import main as evidence_main
+from amp_cli.handover import LocalRepositoryError, find_start_commit, hand_over
 from amp_cli.run_interface import RUN_INTERFACE
 from amp_cli.sandbox_scenarios import (
     SANDBOX_SCENARIOS,
@@ -85,7 +93,6 @@ DEFAULT_ALERTMANAGER_URL = "http://127.0.0.1:9093"
 _EXIT_ALERT_FAILED = 1
 #: Where a run pod's projected service-account token for the PII service is mounted.
 DEFAULT_TOKEN_FILE = "/var/run/secrets/amp/forwarder/token"  # noqa: S105 - a path
-_RUN_OPTIONS = ("agent", "workspace", "base", "task")
 #: The key proxy's kill switch: the ConfigMap its pods mount (deploy/charts/amp-key-proxy)
 #: and the key whose value, ``active`` or ``released``, the key proxy reads.
 KILL_SWITCH_NAMESPACE = "amp"
@@ -130,8 +137,18 @@ def _parser() -> argparse.ArgumentParser:
         metavar="NAME",
         help="the catalog scenario this run belongs to (its drift baseline)",
     )
-    run.add_argument("--workspace", help="workspace repository URL")
-    run.add_argument("--base", help="base commit (full hex id)")
+    run.add_argument(
+        "--repository",
+        type=Path,
+        metavar="PATH",
+        help="a repository on this machine: its start commit is handed over to the platform",
+    )
+    run.add_argument("--workspace", help="URL of a repository that the service can clone")
+    run.add_argument(
+        "--base",
+        help="the start commit: with --repository any revision (default: HEAD), "
+        "with --workspace a full hex id",
+    )
     run.add_argument("--task", help="the task the agent runs")
     run.add_argument("--no-wait", action="store_true", help="return once the run is accepted")
     run.add_argument("--timeout", type=float, default=3600.0, help="seconds to wait")
@@ -210,6 +227,9 @@ def main(
         return evidence_main([*unknown, *cast(list[str], args.arguments)], out=out, err=err)
     if unknown:
         parser.error(f"unrecognized arguments: {' '.join(unknown)}")
+    local = args.command == "run" and args.repository is not None
+    if local and any((args.scenario, args.workspace)):
+        parser.error("--repository goes with neither a scenario nor --workspace")
     if args.command == "run" and args.scenario in SANDBOX_SCENARIOS:
         if args.task is not None:
             parser.error("a sandbox scenario takes no --task")
@@ -217,13 +237,16 @@ def main(
             parser.error(f"scenario {args.scenario} does not run with --agent {args.agent}")
         return _sandbox_scenario(args, client, out, err)
     if args.command == "run" and args.scenario is not None:
-        if any(getattr(args, option) is not None for option in (*_RUN_OPTIONS, "run_scenario")):
+        options = ("agent", "workspace", "base", "task", "run_scenario")
+        if any(getattr(args, option) is not None for option in options):
             parser.error("a scenario takes no --agent, --workspace, --base, --task or --scenario")
         return _scenario(args, client, out, err)
     if args.command == "alert":
         return _alert_test(args, client, out, err)
     if args.command == "run":
-        missing = [f"--{option}" for option in _RUN_OPTIONS if getattr(args, option) is None]
+        workspace = ("workspace", "base") if args.repository is None else ()
+        needed = ("agent", *workspace, "task")
+        missing = [f"--{option}" for option in needed if getattr(args, option) is None]
         if missing:
             parser.error(f"run needs a scenario or {', '.join(missing)}")
     own_client = client is None
@@ -234,7 +257,7 @@ def main(
         if args.command == "runs":
             return _runs(http, out)
         return _kill(http, args, out, err)
-    except _RefusedError as refused:
+    except (_RefusedError, LocalRepositoryError) as refused:
         print(f"amp: {refused}", file=err)
         return _EXIT_REFUSED
     except httpx2.TransportError as error:
@@ -390,16 +413,20 @@ def _show_upstream(http: httpx2.Client, err: TextIO) -> None:
 
 
 def _run(http: httpx2.Client, args: argparse.Namespace, out: TextIO, err: TextIO) -> int:
-    body = {
-        "agent": args.agent,
-        "workspace_repository": args.workspace,
-        "base_commit": args.base,
-        "task": args.task,
-    }
+    body: dict[str, object] = {"agent": args.agent, "task": args.task}
     if args.run_scenario is not None:
         # The sandbox service checks it against the catalog.
         body["scenario"] = args.run_scenario
     _show_upstream(http, err)
+    if args.repository is None:
+        body |= {"workspace_repository": args.workspace, "base_commit": args.base}
+    else:
+        start = find_start_commit(args.repository, args.base or "HEAD")
+        print(f"amp: start commit {start.commit}, handed over without its history", file=err)
+        if start.uncommitted:
+            changes = "change is" if start.uncommitted == 1 else "changes are"
+            print(f"amp: {start.uncommitted} uncommitted {changes} left out", file=err)
+        body |= {"repository_id": hand_over(http, start, _json), "base_commit": start.commit}
     accepted = cast(dict[str, object], _json(http.post(f"{RUN_INTERFACE}/runs", json=body)))
     if args.no_wait:
         print(json.dumps(accepted), file=out)

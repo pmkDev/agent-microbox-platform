@@ -42,6 +42,7 @@ from amp_sandbox.backend import (
     SandboxGoneError,
     SandboxId,
 )
+from amp_sandbox.workspace import unpack_start_commit, workspace_bundle
 
 
 def _now(precision: str = "milli") -> str:
@@ -159,6 +160,9 @@ _PROXY_VARIABLES = ("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY", "A
 class FakeBackend:
     """A SandboxBackend made of temporary directories and child processes."""
 
+    #: As in full mode.
+    max_bundle_bytes = 100 * 1024 * 1024
+
     def __init__(self, *, model_credential: str, wall_clock_limit_s: float) -> None:
         # Held the way the key proxy holds it: never given to a sandbox.
         self._model_credential = model_credential
@@ -172,7 +176,7 @@ class FakeBackend:
         box = _Sandbox(request=request, root=root, started=time.monotonic())
         try:
             self._check_out(box)
-        except BackendError:
+        except (BackendError, OSError):
             shutil.rmtree(root, ignore_errors=True)
             raise
         box.record(
@@ -288,19 +292,10 @@ class FakeBackend:
 
     def _check_out(self, box: _Sandbox) -> None:
         box.workspace.mkdir()
-        self._git(
-            box,
-            "clone",
-            "--quiet",
-            "--no-checkout",
-            f"--separate-git-dir={box.git_dir}",
-            "--",
-            box.request.workspace_repository,
-            str(box.workspace),
-            use_git_dir=False,
-        )
-        (box.workspace / ".git").unlink()
-        self._git(box, "checkout", "--quiet", "--detach", box.request.base_commit)
+        with workspace_bundle(box.request, self.max_bundle_bytes) as bundle:
+            unpack_start_commit(
+                bundle, box.request.base_commit, git_dir=box.git_dir, work_tree=box.workspace
+            )
 
     def _diff(self, box: _Sandbox) -> bytes:
         """``git diff --binary`` of everything in the workspace against the base commit."""
@@ -315,12 +310,8 @@ class FakeBackend:
             box.request.base_commit,
         )
 
-    def _git(self, box: _Sandbox, *args: str, use_git_dir: bool = True) -> bytes:
-        location = (
-            ["--git-dir", str(box.git_dir), "--work-tree", str(box.workspace)]
-            if use_git_dir
-            else []
-        )
+    def _git(self, box: _Sandbox, *args: str) -> bytes:
+        location = ["--git-dir", str(box.git_dir), "--work-tree", str(box.workspace)]
         env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "GIT_CONFIG_NOSYSTEM": "1"}
         env["HOME"] = str(box.root)
         done = subprocess.run(  # noqa: S603 - fixed git arguments

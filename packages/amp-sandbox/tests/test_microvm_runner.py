@@ -32,6 +32,8 @@ from amp_sandbox.microvm_runner import (
     result_line,
     wait_for_policy,
 )
+from amp_sandbox.testing.contract import make_repeating_repository
+from amp_sandbox.workspace import bundle_start_commit
 
 FAKE_MICROBOX = r"""
 import json, os, sys, time
@@ -112,7 +114,7 @@ def forwarder() -> Generator[tuple[str, int]]:
 
 
 @pytest.fixture
-def bundle_dir(tmp_path: Path) -> tuple[Path, str]:
+def bundle(tmp_path: Path) -> tuple[Path, str]:
     repo = tmp_path / "workspace"
     repo.mkdir()
     git(repo, "init", "--quiet", "--initial-branch=main")
@@ -121,10 +123,9 @@ def bundle_dir(tmp_path: Path) -> tuple[Path, str]:
     git(repo, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "base")
     commit = git(repo, "rev-parse", "HEAD").strip()
     git(repo, "update-ref", "refs/amp/base", commit)
-    inputs = tmp_path / "input"
-    inputs.mkdir()
-    git(repo, "bundle", "create", "--quiet", str(inputs / "workspace.bundle"), "refs/amp/base")
-    return inputs, commit
+    bundle = tmp_path / "workspace.bundle"
+    git(repo, "bundle", "create", "--quiet", str(bundle), "refs/amp/base")
+    return bundle, commit
 
 
 @pytest.fixture
@@ -138,7 +139,7 @@ def microbox(tmp_path: Path) -> Path:
 
 def make_runner(
     tmp_path: Path,
-    bundle_dir: tuple[Path, str],
+    bundle: tuple[Path, str],
     microbox: Path,
     forwarder: tuple[str, int],
     *,
@@ -146,7 +147,7 @@ def make_runner(
     agent_uid: int = 1000,
     wall_clock_limit_ms: int = 30_000,
 ) -> Runner:
-    inputs, commit = bundle_dir
+    file, commit = bundle
     run = RunInput(
         run_id="contract-run",
         base_commit=commit,
@@ -158,7 +159,7 @@ def make_runner(
     )
     return Runner(
         run,
-        input_dir=inputs,
+        bundle=file,
         work_dir=tmp_path / "work",
         msb_dir=tmp_path / "no-msb",
         microbox=str(microbox),
@@ -181,9 +182,9 @@ def calls(tmp_path: Path) -> list[list[str]]:
 
 
 def test_microbox_never_runs_under_the_guest_agent_uid(
-    tmp_path: Path, bundle_dir: tuple[Path, str], microbox: Path, forwarder: tuple[str, int]
+    tmp_path: Path, bundle: tuple[Path, str], microbox: Path, forwarder: tuple[str, int]
 ) -> None:
-    runner = make_runner(tmp_path, bundle_dir, microbox, forwarder, agent_uid=RUNNER_UID)
+    runner = make_runner(tmp_path, bundle, microbox, forwarder, agent_uid=RUNNER_UID)
 
     document = runner.execute().document()
 
@@ -195,14 +196,14 @@ def test_microbox_never_runs_under_the_guest_agent_uid(
 
 
 def test_the_runner_runs_microbox_with_the_run_and_relabels_its_events(
-    tmp_path: Path, bundle_dir: tuple[Path, str], microbox: Path, forwarder: tuple[str, int]
+    tmp_path: Path, bundle: tuple[Path, str], microbox: Path, forwarder: tuple[str, int]
 ) -> None:
-    runner = make_runner(tmp_path, bundle_dir, microbox, forwarder, task="echo hi > x")
+    runner = make_runner(tmp_path, bundle, microbox, forwarder, task="echo hi > x")
 
     document = runner.execute().document()
 
     [call] = calls(tmp_path)
-    _, commit = bundle_dir
+    _, commit = bundle
     assert call[0] == "run"
     assert call[call.index("--base") + 1] == commit
     assert call[call.index("--image") + 1] == "microbox-base"
@@ -225,9 +226,9 @@ def test_the_runner_runs_microbox_with_the_run_and_relabels_its_events(
 
 
 def test_a_failed_agent_keeps_no_patch(
-    tmp_path: Path, bundle_dir: tuple[Path, str], microbox: Path, forwarder: tuple[str, int]
+    tmp_path: Path, bundle: tuple[Path, str], microbox: Path, forwarder: tuple[str, int]
 ) -> None:
-    runner = make_runner(tmp_path, bundle_dir, microbox, forwarder, task="fail")
+    runner = make_runner(tmp_path, bundle, microbox, forwarder, task="fail")
 
     document = runner.execute().document()
 
@@ -237,10 +238,10 @@ def test_a_failed_agent_keeps_no_patch(
 
 
 def test_the_wall_clock_limit_stops_the_box_and_is_recorded(
-    tmp_path: Path, bundle_dir: tuple[Path, str], microbox: Path, forwarder: tuple[str, int]
+    tmp_path: Path, bundle: tuple[Path, str], microbox: Path, forwarder: tuple[str, int]
 ) -> None:
     runner = make_runner(
-        tmp_path, bundle_dir, microbox, forwarder, task="sleep", wall_clock_limit_ms=1000
+        tmp_path, bundle, microbox, forwarder, task="sleep", wall_clock_limit_ms=1000
     )
     started = time.monotonic()
 
@@ -262,12 +263,12 @@ def test_the_wall_clock_limit_stops_the_box_and_is_recorded(
 
 
 def test_without_the_forwarder_the_run_does_not_start(
-    tmp_path: Path, bundle_dir: tuple[Path, str], microbox: Path
+    tmp_path: Path, bundle: tuple[Path, str], microbox: Path
 ) -> None:
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         closed = ("127.0.0.1", int(probe.getsockname()[1]))
-    runner = make_runner(tmp_path, bundle_dir, microbox, closed)
+    runner = make_runner(tmp_path, bundle, microbox, closed)
 
     document = runner.execute().document()
 
@@ -278,14 +279,32 @@ def test_without_the_forwarder_the_run_does_not_start(
 
 
 def test_a_missing_base_commit_ends_the_run_before_microbox(
-    tmp_path: Path, bundle_dir: tuple[Path, str], microbox: Path, forwarder: tuple[str, int]
+    tmp_path: Path, bundle: tuple[Path, str], microbox: Path, forwarder: tuple[str, int]
 ) -> None:
-    inputs, _ = bundle_dir
-    runner = make_runner(tmp_path, (inputs, "0" * 40), microbox, forwarder)
+    file, _ = bundle
+    runner = make_runner(tmp_path, (file, "0" * 40), microbox, forwarder)
 
     summary = summary_of(runner.execute().document())
 
     assert summary["status"] == "internal_error"
+    assert calls(tmp_path) == []
+
+
+def test_a_workspace_that_unpacks_beyond_the_limit_ends_the_run_before_microbox(
+    tmp_path: Path, microbox: Path, forwarder: tuple[str, int]
+) -> None:
+    repo = tmp_path / "large"
+    make_repeating_repository(repo)
+    commit = git(repo, "rev-parse", "HEAD").strip()
+    file = tmp_path / "workspace.bundle"
+    bundle_start_commit(repo / ".git" / "objects", commit, file)
+    assert file.stat().st_size < 100_000
+    runner = make_runner(tmp_path, (file, commit), microbox, forwarder)
+
+    summary = summary_of(runner.execute().document())
+
+    assert summary["status"] == "internal_error"
+    assert "unpacks to more than" in str(summary["error"])
     assert calls(tmp_path) == []
 
 
@@ -335,9 +354,9 @@ def test_the_gate_waits_for_the_policy_and_fails_if_it_never_comes() -> None:
 
 
 def test_microbox_never_runs_as_root(
-    tmp_path: Path, bundle_dir: tuple[Path, str], microbox: Path, forwarder: tuple[str, int]
+    tmp_path: Path, bundle: tuple[Path, str], microbox: Path, forwarder: tuple[str, int]
 ) -> None:
-    runner = make_runner(tmp_path, bundle_dir, microbox, forwarder)
+    runner = make_runner(tmp_path, bundle, microbox, forwarder)
     runner.uid = 0
 
     summary = runner.execute().document()["summary"]
@@ -419,12 +438,12 @@ def tls_forwarder(tmp_path: Path) -> Generator[tuple[tuple[str, int], Path, list
 
 def test_the_runner_checks_the_forwarder_with_a_tls_handshake_against_its_ca(
     tmp_path: Path,
-    bundle_dir: tuple[Path, str],
+    bundle: tuple[Path, str],
     microbox: Path,
     tls_forwarder: tuple[tuple[str, int], Path, list[str]],
 ) -> None:
     address, certificates, negotiated = tls_forwarder
-    runner = make_runner(tmp_path, bundle_dir, microbox, address)
+    runner = make_runner(tmp_path, bundle, microbox, address)
     runner.forwarder_ca = certificates / "ca.pem"
 
     summary = summary_of(runner.execute().document())
@@ -435,13 +454,13 @@ def test_the_runner_checks_the_forwarder_with_a_tls_handshake_against_its_ca(
 
 def test_a_forwarder_certificate_from_another_ca_stops_the_run(
     tmp_path: Path,
-    bundle_dir: tuple[Path, str],
+    bundle: tuple[Path, str],
     microbox: Path,
     tls_forwarder: tuple[tuple[str, int], Path, list[str]],
 ) -> None:
     address, certificates, _ = tls_forwarder
     make_certificates(certificates, "other-")
-    runner = make_runner(tmp_path, bundle_dir, microbox, address)
+    runner = make_runner(tmp_path, bundle, microbox, address)
     runner.forwarder_ca = certificates / "other-ca.pem"
 
     summary = summary_of(runner.execute().document())
