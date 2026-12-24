@@ -293,10 +293,9 @@ class TestDeployedPage:
                 status, body = answer.status, answer.read().decode()
         except urllib.error.HTTPError as error:
             status, body = error.code, error.read().decode()
-        # 503 when the kill switch is on: then nothing starts either.
-        if status != 503:
-            assert status == 403, body
-            assert '"turnstile"' in body, "the Worker's own refusal, not Cloudflare's"
+        # The Worker's own refusals only: Cloudflare answers 403 too, and a 503 "busy" comes
+        # after Turnstile. "stopped" is the kill switch: then nothing starts either.
+        assert (status, json.loads(body)["error"]) in {(403, "turnstile"), (503, "stopped")}
 
     def test_the_sandbox_api_refuses_without_its_token(self, demo_url: str) -> None:
         status, _, _ = _get(f"{demo_url}/v1/sandboxes")

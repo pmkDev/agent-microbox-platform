@@ -14,6 +14,7 @@ import threading
 from collections.abc import Generator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import ClassVar
 
 import pytest
 
@@ -21,6 +22,8 @@ DEPLOYED_TEST = Path(__file__).with_name("deployed_live_demo.py")
 
 
 class _CloudflareThenWorker(BaseHTTPRequestHandler):
+    run_answer: ClassVar[tuple[int, str]] = (403, "turnstile")
+
     def _answer(self, worker_status: int, worker_error: str) -> None:
         self.rfile.read(int(self.headers.get("content-length", "0")))
         if self.headers.get("user-agent", "").startswith("Python-urllib/"):
@@ -40,7 +43,7 @@ class _CloudflareThenWorker(BaseHTTPRequestHandler):
         if self.path == "/v1/sandboxes":
             self._answer(422, "the stub starts no sandbox")
         else:
-            self._answer(403, "turnstile")
+            self._answer(*self.run_answer)
 
     def log_message(self, format: str, *args: object) -> None:
         pass
@@ -90,3 +93,16 @@ def test_the_page_checks_reach_the_worker(deployed: str) -> None:
 def test_the_container_backend_reaches_the_worker(deployed: str) -> None:
     output = run_deployed_test(deployed, "forbidden_host_is_blocked")
     assert "the stub starts no sandbox" in output, output
+
+
+@pytest.mark.parametrize(
+    ("answer", "accepted"),
+    [((403, "turnstile"), True), ((503, "stopped"), True), ((503, "busy"), False)],
+)
+def test_only_a_refusal_before_the_run_counts(
+    deployed: str, monkeypatch: pytest.MonkeyPatch, answer: tuple[int, str], accepted: bool
+) -> None:
+    """The Worker says "busy" only after Turnstile passed: then the check did not hold."""
+    monkeypatch.setattr(_CloudflareThenWorker, "run_answer", answer)
+    output = run_deployed_test(deployed, "without_turnstile")
+    assert ("1 passed" if accepted else "1 failed") in output, output
