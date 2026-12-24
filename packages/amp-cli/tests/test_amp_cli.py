@@ -57,7 +57,7 @@ def client(tmp_path: Path, backend: FakeBackend) -> Iterator[TestClient]:
     agents = tmp_path / "agents.toml"
     agents.write_text(AGENTS_TOML)
     app = create_app(agents_file=agents, backend=backend, store=InMemoryObjectStore())
-    with TestClient(app) as client:
+    with TestClient(app, base_url="http://127.0.0.1") as client:
         yield client
 
 
@@ -332,7 +332,7 @@ def test_amp_run_shows_the_active_upstream_before_the_run_starts(
             order.append(text.strip())
             return super().write(text)
 
-    with TestClient(app) as client:
+    with TestClient(app, base_url="http://127.0.0.1") as client:
 
         def record(request: object) -> None:
             order.append(f"{getattr(request, 'method', '')} {getattr(request, 'url', '')}")

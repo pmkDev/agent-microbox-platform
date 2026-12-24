@@ -6,7 +6,9 @@ documented is asked for, and what the service has must be documented.
 """
 
 import dataclasses
+import json
 import re
+import subprocess
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -16,14 +18,17 @@ import httpx2
 import pytest
 from amp_sandbox.backend import RunOutputs, RunStatus, SandboxId
 from amp_sandbox.fake import FakeBackend
+from amp_sandbox.scenario_workspace import SCENARIO_BASE_COMMIT, build
 from amp_sandbox_service.app import OPTIONAL_FIELDS, REQUIRED_FIELDS, SCENARIOS, create_app
 from amp_sandbox_service.interface import ErrorCode
 from amp_sandbox_service.storage import InMemoryObjectStore
 from starlette.applications import Starlette
 from starlette.routing import Mount, Route
 from starlette.testclient import TestClient
+from starlette.types import ASGIApp
 
 DOCUMENT = Path(__file__).resolve().parents[3] / "docs" / "run-interface.md"
+JSON = {"Content-Type": "application/json"}
 UNKNOWN_RUN = "20261219T000000Z-0000000000000000"
 
 Row = dict[str, str]
@@ -193,7 +198,7 @@ def test_every_way_a_run_can_end_is_documented_with_its_exit_code(
     agents_file: Path, body: dict[str, object], status: RunStatus
 ) -> None:
     app = create_app(agents_file=agents_file, backend=EndsAs(status), store=InMemoryObjectStore())
-    with TestClient(app) as client:
+    with TestClient(app, base_url="http://127.0.0.1") as client:
         run = finished(client, body)
 
     assert STATUSES[str(run["status"])] == str(run["exit_code"])
@@ -230,7 +235,7 @@ def test_a_run_killed_after_its_outputs_were_collected_keeps_its_patch(
 
     backend = KilledLate(model_credential="dummy-planted-credential-0000", wall_clock_limit_s=30)
     app = create_app(agents_file=agents_file, backend=backend, store=InMemoryObjectStore())
-    with TestClient(app) as client:
+    with TestClient(app, base_url="http://127.0.0.1") as client:
         run = finished(client, {**body, "task": "echo changed > README.md"})
         patch = client.get(f"/v1/runs/{run['run_id']}/outputs/patch")
 
@@ -265,9 +270,11 @@ def _output_not_kept(client: TestClient, body: dict[str, object]) -> httpx2.Resp
 
 #: One request for every error an operation documents, by the operation and the code.
 REFUSALS: dict[tuple[str, str], Provoke] = {
-    ("POST /v1/runs", "invalid_json"): lambda c, _: c.post("/v1/runs", content=b"agent=x"),
+    ("POST /v1/runs", "invalid_json"): lambda c, _: c.post(
+        "/v1/runs", content=b"agent=x", headers=JSON
+    ),
     ("POST /v1/runs", "body_too_large"): lambda c, _: c.post(
-        "/v1/runs", content=b" " * (256 * 1024 + 1)
+        "/v1/runs", content=b" " * (256 * 1024 + 1), headers=JSON
     ),
     ("POST /v1/runs", "invalid_request"): lambda c, body: c.post(
         "/v1/runs", json={**body, "image": "attacker/image"}
@@ -281,6 +288,11 @@ REFUSALS: dict[tuple[str, str], Provoke] = {
 }
 #: And for every error that belongs to no operation.
 ANY_PATH: dict[str, Provoke] = {
+    "from_web_page": lambda c, _: c.get("/v1/runs", headers={"Origin": "http://page.example"}),
+    "unknown_host": lambda c, _: c.get("/v1/runs", headers={"Host": "page.example"}),
+    "wrong_content_type": lambda c, _: c.post(
+        "/v1/runs", content=b"{}", headers={"Content-Type": "text/plain"}
+    ),
     "unknown_version": lambda c, _: c.get("/v2/runs"),
     "unknown_operation": lambda c, _: c.get("/v1/runs/"),
     "method_not_allowed": lambda c, _: c.delete("/v1/runs"),
@@ -342,7 +354,9 @@ def test_a_fault_in_the_service_is_answered_without_its_details(
     broken = Broken(model_credential="dummy-planted-credential-0000", wall_clock_limit_s=30)
     app = create_app(agents_file=agents_file, backend=broken, store=InMemoryObjectStore())
     # Not as a context manager: the shutdown would fail on the same fault.
-    response = TestClient(app, raise_server_exceptions=False).post("/v1/kill")
+    response = TestClient(app, base_url="http://127.0.0.1", raise_server_exceptions=False).post(
+        "/v1/kill"
+    )
 
     assert response.status_code == ERRORS["service_error"]
     assert response.json()["code"] == "service_error"
@@ -366,7 +380,7 @@ def test_a_fault_in_the_service_is_answered_without_its_details(
 def test_a_malformed_body_is_refused_and_is_no_fault_of_the_service(
     client: TestClient, content: bytes, error: str
 ) -> None:
-    response = client.post("/v1/runs", content=content)
+    response = client.post("/v1/runs", content=content, headers=JSON)
 
     assert (response.status_code, response.json()["code"]) == (ERRORS[error], error)
 
@@ -380,5 +394,41 @@ def test_the_documented_sizes_are_the_limits(client: TestClient, body: dict[str,
     assert client.post("/v1/runs", json={**body, "task": task}).status_code == 202
     assert client.post("/v1/runs", json={**body, "task": f"{task}#"}).status_code == 422
     # The largest body is read (and is no JSON); one byte more is not.
-    assert client.post("/v1/runs", content=b" " * (256 * 1024)).status_code == 400
-    assert client.post("/v1/runs", content=b" " * (256 * 1024 + 1)).status_code == 413
+    for size, status in ((256 * 1024, 400), (256 * 1024 + 1, 413)):
+        response = client.post("/v1/runs", content=b" " * size, headers=JSON)
+        assert response.status_code == status
+
+
+def test_the_curl_examples_work_as_written(
+    tmp_path: Path, backend: FakeBackend, serve: Callable[[ASGIApp], int]
+) -> None:
+    """Every ``curl`` command of the page, run by a shell as it stands there. Only what this
+    test has elsewhere is replaced: the port, and the scenario workspace's directory."""
+    text = DOCUMENT.read_text(encoding="utf-8")
+    blocks = re.findall(r"^```sh\n(.*?)^```$", text, re.DOTALL | re.MULTILINE)
+    examples = [block[block.index("curl ") :] for block in blocks if "curl " in block]
+    assert len(examples) == text.count("curl -")
+    assert build(tmp_path / "workspace") == SCENARIO_BASE_COMMIT
+    agents = tmp_path / "agents.toml"
+    agents.write_text(
+        '[agents.scripted]\nimage = "scripted"\nprofiles = []\nsecret_source = "key-proxy"\n'
+    )
+    port = serve(create_app(agents_file=agents, backend=backend, store=InMemoryObjectStore()))
+
+    answers: list[dict[str, object]] = []
+    for example in examples:
+        command = example.replace("127.0.0.1:8080", f"127.0.0.1:{port}")
+        command = command.replace("/opt/amp/scenario-workspace", str(tmp_path / "workspace"))
+        done = subprocess.run(  # noqa: S603
+            ["/bin/bash", "-c", command], capture_output=True, check=True, timeout=30
+        )
+        answers.append(json.loads(done.stdout))
+
+    assert [answer for answer in answers if "code" in answer] == []
+    [run_id] = [answer["run_id"] for answer in answers if "run_id" in answer]
+    with httpx2.Client(base_url=f"http://127.0.0.1:{port}") as client:
+        deadline = time.monotonic() + 30
+        while (run := client.get(f"/v1/runs/{run_id}").json())["status"] == "running":
+            assert time.monotonic() < deadline
+            time.sleep(0.05)
+    assert run["status"] == "succeeded", run
