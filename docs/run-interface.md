@@ -87,10 +87,10 @@ A run can work on a repository that only the caller has. The caller packs one co
 
 Then a run names the `repository_id`. What holds for it:
 
-- **One commit.** The bundle holds the start commit as its only ref, `refs/amp/base`, and needs no other commit: `# v2 git bundle` or `# v3 git bundle`. `git clone --depth 1 --no-checkout file://<repository> start`, then in it `git update-ref refs/amp/base HEAD` and `git bundle create start.bundle refs/amp/base`, make one. The caller decides what is in it: a bundle packed with older history brings that history into the box.
+- **One commit.** The bundle holds the start commit as its only ref, `refs/amp/base`, and needs no other commit: `# v2 git bundle` or `# v3 git bundle`. `git clone --depth 1 --no-checkout file://<repository> start`, then in it `git update-ref refs/amp/base HEAD` and `git bundle create start.bundle refs/amp/base`, make one. The caller decides what is in it: a bundle packed with older history brings that history into the box. (Of a `workspace_repository` the service packs the start commit itself, always without its history.)
 - **One run.** The first run that names it gets it. A second one is refused with `unknown_repository`.
-- **It goes with its run**, before the run's final status shows, and 15 minutes after its announcement when no run has named it. A restart of the service removes all of them.
-- **It is untrusted.** Its content is read only where the run's box is made. A commit with paths that lead out of the workspace, or one that unpacks to more than 1 GiB or 200,000 files, ends the run as `internal_error` before its agent starts.
+- **It goes with its run**, before the run's final status shows, and 15 minutes after its announcement when no run has named it; an upload that is still going on then is refused with `unknown_repository`. A restart of the service removes all of them.
+- **It is untrusted.** Its content is read only where the run's box is made. A commit with paths that lead out of the workspace ends the run as `internal_error` before its agent starts, and so does one that is [too large unpacked](#starting-a-run).
 
 ```sh
 curl -s http://127.0.0.1:8080/v1/repositories -H 'Content-Type: application/json' -d '{"size_bytes": 48211}'
@@ -98,7 +98,7 @@ curl -s http://127.0.0.1:8080/v1/repositories -H 'Content-Type: application/json
 
 ## Starting a run
 
-The body is a JSON object of at most 256 KiB with these fields; exactly one of `workspace_repository` and `repository_id` says what the run works on. Each is a non-empty string of at most 64 KiB. Any other field is refused: an agent's image, profiles and secret source come only from deployed configuration, never from a caller.
+The body is a JSON object of at most 256 KiB with these fields; exactly one of `workspace_repository` and `repository_id` says what the run works on, and `null` for the other is the same as leaving it out. Each is a non-empty string of at most 64 KiB. Any other field is refused: an agent's image, profiles and secret source come only from deployed configuration, never from a caller.
 
 | Field | Required | Meaning |
 |---|---|---|
@@ -114,6 +114,8 @@ curl -s http://127.0.0.1:8080/v1/runs -H 'Content-Type: application/json' -d '{
   "agent": "scripted", "workspace_repository": "/opt/amp/scenario-workspace",
   "base_commit": "30e65ce43cc44d196627f55174470980fe94634f", "task": "echo hello > hello.txt"}'
 ```
+
+Either way the box gets the start commit without its history, and a commit that unpacks to more than 1 GiB or 200,000 files and directories, or takes longer than 240 seconds to unpack, ends the run as `internal_error` before its agent starts.
 
 The example runs against the [scenario workspace](../GLOSSARY.md), at its pinned commit.
 

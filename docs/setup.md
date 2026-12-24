@@ -97,6 +97,12 @@ Every step checks its target state first. It ends with `[already done]` when the
 
 Namespaces and the dummy secrets come before `helmfile apply`, not after it as the spec lists them: the key proxy and Postgres cannot start without them, and a secret value must not pass through Helm, whose release records store every value they render.
 
+### Updating an installation
+
+Run `./setup` again from the newer checkout, in the same mode. It builds the images that changed and upgrades the releases in place; volumes and secrets stay. A run that is going on is lost when the sandbox service is replaced: the old service ends its runs, and the new one does nothing until the old one has ended ([sandbox service](sandbox-service.md#sandbox-service)).
+
+An installation from before repositories could be handed over (ticket [#52](https://github.com/pmkDev/agent-microbox-platform/issues/52)) gets, in full mode, the directory `/var/lib/amp-handover` on the machine, made with `sudo`, and two volumes with their claims in the cluster (`amp-handover-amp` and `amp-handover-amp-runs`); in lite mode nothing on the machine changes. `./setup` of an older checkout goes back the same way. An older `./teardown` does not know the directory: use the newer one, or remove it with `sudo rm -r /var/lib/amp-handover`.
+
 ### State on the machine
 
 Everything setup creates outside the cluster and this checkout is under `${XDG_STATE_HOME:-~/.local/state}/amp` (`AMP_STATE_DIR` overrides it): the pinned tools, Helm's own directories, the kubeconfig (mode 0600), the chosen mode, upstream and monitoring choice, the list of images setup built or began to build, the markers that setup installed k3s, the Prometheus operator's CRDs or Ollama or pulled the model, and the logs of the last image builds and of the last `helmfile`, smoke, scenario and alert test runs. The exceptions are Ollama's systemd drop-in, `/etc/systemd/system/ollama.service.d/amp.conf`, and full mode's hand-over storage, `/var/lib/amp-handover`. The kubeconfig k3s writes stays root-only. In lite mode also `lite/` in it (wrangler's pid, log, Durable Object state and `worker.env`, the Worker's two tokens, mode 0600) and outside it `workers/sandbox/node_modules` in this checkout, the `INPUT` and `DOCKER-USER` rules tagged `amp-lite` ([lite mode limits](limits.md#lite-mode-limits)), and while `wrangler dev` runs, one sandbox container and one egress sidecar per run (`docker ps --filter name=-amp-sandbox-RunSandbox-`).
@@ -104,7 +110,7 @@ Everything setup creates outside the cluster and this checkout is under `${XDG_S
 ### What `./teardown` does
 
 0. Lite mode: `wrangler dev` (which removes its containers), any sandbox container it left, an `amp-lite-model` container an older lite mode left, and the `INPUT` and `DOCKER-USER` rules tagged `amp-lite`.
-1. If setup installed k3s, `k3s-uninstall.sh`, which removes every release, image and volume with it. If k3s was there before, `helmfile destroy`, the three namespaces (with the secrets setup created), the Prometheus operator's CRDs if setup installed them (Helm never deletes CRDs), and AMP's images in k3s; k3s stays. Either way the data on volumes goes: monitoring's and the sandbox service's run store. So does the hand-over storage of full mode.
+1. If setup installed k3s, `k3s-uninstall.sh`, which removes every release, image and volume with it. If k3s was there before, `helmfile destroy`, the three namespaces (with the secrets setup created), the Prometheus operator's CRDs if setup installed them (Helm never deletes CRDs), and AMP's images in k3s; k3s stays. Either way the data on volumes goes: monitoring's and the sandbox service's run store. So does full mode's hand-over storage, `/var/lib/amp-handover`, with any repository a crash left there; setup's `sudo` made it, so removing it needs `sudo` too.
 2. The images setup built with docker. Docker's build cache is docker's own (`docker builder prune`).
 3. Ollama: the model if setup pulled it, all of Ollama (unit, binary, libraries, user, models) if setup installed it, else only setup's drop-in, and Ollama restarted with its own configuration.
 4. The state directory, and an imported corpus in `local/corpus/`.
