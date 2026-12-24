@@ -15,11 +15,20 @@ passwordSecret:
   name: amp-langfuse
   key: clickhouse-password
 
-# No persistence: traces live as long as the pod (docs/limits.md).
-dataSizeLimit: 4Gi
+# The data volume (templates/persistentvolumeclaim.yaml). An empty class is the cluster's
+# default: local-path in k3s, which does not enforce the size. What bounds the disk use is
+# the age of the data (./setup gives Langfuse's tables a TTL, deploy/monitoring.sh) and:
+data:
+  size: 10Gi
+  storageClassName: ""
+
+# ClickHouse refuses inserts while less than this share of the volume's disk is free
+# (min_free_disk_ratio_to_perform_insert): the host's disk, which the volume is on.
+minFreeDiskRatio: 0.1
 
 # Sized for a developer machine: caches far below ClickHouse's defaults (5 GiB of marks
-# alone), a memory cap below the container limit, and no system log table but query_log.
+# alone), a memory cap below the container limit, and no system log table but query_log,
+# which is kept for 7 days.
 maxServerMemoryBytes: 1288490188  # 1.2 GiB
 resources:
   requests: {cpu: 100m, memory: 512Mi}

@@ -3,7 +3,8 @@
 # trace with pseudonyms in place of that data (check-trace.py), Prometheus scrapes the
 # three services with metrics and saw the model call, and Grafana serves the AMP
 # dashboard. Every check runs; on a failure it prints what it saw and the components'
-# state, then exits 1. Needs KUBECONFIG and k3s; run from the repository root.
+# state, then exits 1. When all pass, check-persistence.sh restarts monitoring's pods.
+# Needs KUBECONFIG, k3s and setup's AMP_STATE_DIR; run from the repository root.
 set -uo pipefail
 
 kubectl() { k3s kubectl "$@"; }
@@ -106,3 +107,4 @@ if [ "$failures" -gt 0 ]; then
   exit 1
 fi
 echo "monitoring holds the RAG agent's trace, without personal data, and the services' metrics"
+.github/t2/check-persistence.sh

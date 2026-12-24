@@ -6,7 +6,10 @@ metadata:
 data:
   # Added to the image's config.xml (which, with the image's docker_related_config.xml,
   # listens on every address): logs to the console only, small caches, and of the system
-  # log tables only query_log, which Langfuse's worker reads.
+  # log tables only query_log, which Langfuse's worker reads, with a TTL: the data is on a
+  # volume, where a log without one grows without bound. Below minFreeDiskRatio of the disk
+  # free, inserts into all but the system tables are refused, while merges and TTL deletes,
+  # which free space, go on.
   amp.xml: |
     <clickhouse>
       <logger>
@@ -19,6 +22,12 @@ data:
       <mark_cache_size>268435456</mark_cache_size>
       <index_mark_cache_size>67108864</index_mark_cache_size>
       <uncompressed_cache_size>67108864</uncompressed_cache_size>
+      <merge_tree>
+        <min_free_disk_ratio_to_perform_insert>{{ .Values.minFreeDiskRatio }}</min_free_disk_ratio_to_perform_insert>
+      </merge_tree>
+      <query_log>
+        <ttl>event_date + INTERVAL 7 DAY DELETE</ttl>
+      </query_log>
       <query_thread_log remove="remove"/>
       <query_views_log remove="remove"/>
       <query_metric_log remove="remove"/>
@@ -36,6 +45,13 @@ data:
       <backup_log remove="remove"/>
       <blob_storage_log remove="remove"/>
       <s3queue_log remove="remove"/>
+      <aggregated_zookeeper_log remove="remove"/>
+      <background_schedule_pool_log remove="remove"/>
+      <crash_log remove="remove"/>
+      <delta_lake_metadata_log remove="remove"/>
+      <iceberg_metadata_log remove="remove"/>
+      <instrumentation_trace_log remove="remove"/>
+      <zookeeper_connection_log remove="remove"/>
     </clickhouse>
   # The default user, with the password from the environment (the Secret).
   users.xml: |

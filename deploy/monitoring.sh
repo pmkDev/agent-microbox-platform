@@ -2,6 +2,10 @@
 # Monitoring's steps for ./setup and ./teardown (Langfuse, Prometheus, Grafana,
 # Alertmanager in namespace amp-monitoring). Sourced after deploy/lib.sh.
 #
+# Monitoring's data is on volumes (docs/setup.md, Monitoring): it outlives restarts and a
+# further ./setup, and goes with ./teardown. It opens only with the credentials it was
+# written with.
+#
 # Secrets are created here, never by Helm, so no value passes through Helm values or
 # release records. Generated ones (Langfuse's keys and its stores' passwords, the
 # Grafana login) are random, made on this machine, and live only in the cluster; an
@@ -39,12 +43,24 @@ amp_secret_value() {
     --output go-template="{{with index .data \"$3\"}}{{. | base64decode}}{{end}}" 2>/dev/null || true
 }
 
+# Before generating a Secret: fail when a volume written with an earlier one is still there.
+# amp_monitoring_new_credentials <secret> <pattern of the claims it opens>
+amp_monitoring_new_credentials() {
+  local ns=$AMP_MONITORING_NAMESPACE claims
+  claims=$(amp_kubectl get persistentvolumeclaims --namespace "$ns" --output name)
+  claims=$(grep -E -- "$2" <<<"$claims" | tr '\n' ' ' || true)
+  [ -z "$claims" ] ||
+    amp_die "Secret $ns/$1 is gone, but the data written with it is not: ${claims% }" \
+      "New credentials would not open it. Restore the Secret, or remove everything with ./teardown."
+}
+
 # Before helmfile apply: the Secrets the monitoring releases and the RAG agent mount.
 amp_monitoring_secrets() {
   local ns=$AMP_MONITORING_NAMESPACE public secret url current kind
   if amp_kubectl get secret --namespace "$ns" amp-langfuse >/dev/null 2>&1; then
     amp_already "Secret $ns/amp-langfuse (Langfuse's keys, app secrets and store passwords)"
   else
+    amp_monitoring_new_credentials amp-langfuse '-langfuse-(postgres|clickhouse|minio)'
     amp_secret_apply "$ns" amp-langfuse \
       salt "$(amp_random_hex 32)" \
       encryption-key "$(amp_random_hex 32)" \
@@ -71,6 +87,7 @@ amp_monitoring_secrets() {
   if amp_kubectl get secret --namespace "$ns" amp-grafana-admin >/dev/null 2>&1; then
     amp_already "Secret $ns/amp-grafana-admin (Grafana's login)"
   else
+    amp_monitoring_new_credentials amp-grafana-admin '/amp-grafana$'
     amp_secret_apply "$ns" amp-grafana-admin admin-user admin admin-password "$(amp_random_hex 16)"
     amp_did "Secret $ns/amp-grafana-admin, generated (Grafana's login)"
   fi
@@ -102,6 +119,26 @@ amp_monitoring_secrets() {
   fi
 }
 
+# Before helmfile apply: an installation from before monitoring's data was on volumes.
+# Kubernetes cannot add a claim to a StatefulSet, nor turn a RollingUpdate Deployment into a
+# Recreate one, so both are deleted and created anew. They lose nothing they would have
+# kept: until now every restart lost their data.
+amp_monitoring_replace_ephemeral() {
+  local ns=$AMP_MONITORING_NAMESPACE found
+  found=$(amp_kubectl get statefulset --namespace "$ns" amp-langfuse-postgres --ignore-not-found \
+    --output jsonpath='{.metadata.name} {.spec.volumeClaimTemplates[*].metadata.name}')
+  if [ "$found" = "amp-langfuse-postgres " ]; then
+    amp_kubectl delete statefulset --namespace "$ns" amp-langfuse-postgres --wait=true --timeout=5m >/dev/null
+    amp_did "Langfuse's Postgres without a volume removed, to be created with one"
+  fi
+  found=$(amp_kubectl get deployment --namespace "$ns" amp-grafana --ignore-not-found \
+    --output jsonpath='{.metadata.name} {.spec.strategy.type}')
+  if [ "$found" = "amp-grafana RollingUpdate" ]; then
+    amp_kubectl delete deployment --namespace "$ns" amp-grafana --wait=true --timeout=5m >/dev/null
+    amp_did "Grafana without a volume removed, to be created with one"
+  fi
+}
+
 # Before helmfile apply: remember whether the Prometheus operator's CRDs are ours.
 amp_monitoring_crds_marker() {
   if [ -e "$AMP_PROMETHEUS_CRDS_MARKER" ]; then
@@ -110,6 +147,160 @@ amp_monitoring_crds_marker() {
   if ! amp_kubectl get crd prometheuses.monitoring.coreos.com >/dev/null 2>&1; then
     touch "$AMP_PROMETHEUS_CRDS_MARKER"
   fi
+}
+
+# --- Langfuse on its stores' volumes ------------------------------------------------------
+# Langfuse migrates its stores, and creates its organization, project, keys and login in
+# them, only when its web container starts. A web or worker pod older than a store's volume
+# has not done that for it: the first ./setup after monitoring's data moved to volumes
+# leaves Langfuse's release as it was, and so does its rerun after a failure.
+amp_monitoring_start_langfuse() {
+  local ns=$AMP_MONITORING_NAMESPACE claimed started deployment restarted=0
+  claimed=$(amp_kubectl get persistentvolumeclaims --namespace "$ns" \
+    data-amp-langfuse-postgres-0 amp-langfuse-clickhouse amp-langfuse-minio \
+    --output jsonpath='{range .items[*]}{.metadata.creationTimestamp}{"\n"}{end}' | sort | tail -n 1)
+  # Only what runs counts: an evicted pod stays listed, and one on its way out has a
+  # deletionTimestamp.
+  started=$(amp_kubectl get pods --namespace "$ns" --selector app.kubernetes.io/instance=amp-langfuse \
+    --field-selector status.phase=Running \
+    --output jsonpath='{range .items[*]}{.metadata.creationTimestamp} {.metadata.deletionTimestamp}{"\n"}{end}' |
+    awk 'NF == 1' | sort | sed -n 1p)
+  if [ -n "$started" ] && [[ $started < $claimed ]]; then
+    amp_kubectl rollout restart --namespace "$ns" \
+      deployment/amp-langfuse-web deployment/amp-langfuse-worker >/dev/null
+    restarted=1
+  fi
+  # Ready, the web server has migrated: the tables the retention step bounds exist.
+  for deployment in amp-langfuse-web amp-langfuse-worker; do
+    amp_kubectl rollout status --namespace "$ns" "deployment/$deployment" --timeout=15m >/dev/null ||
+      amp_die "$deployment did not start on its stores' volumes" \
+        "Look: KUBECONFIG=$AMP_KUBECONFIG k3s kubectl logs --namespace $ns deploy/$deployment"
+  done
+  if [ "$restarted" = 1 ]; then
+    amp_did "Langfuse restarted to set up its stores' new volumes"
+  else
+    amp_already "Langfuse runs on its stores' volumes"
+  fi
+}
+
+# --- The disk use of monitoring's data ----------------------------------------------------
+# k3s's local-path storage does not enforce a volume's size. What bounds Langfuse's stores is
+# the age of their data (Langfuse itself deletes by age only with an enterprise licence), a
+# hard quota on MinIO's bucket, and ClickHouse refusing rows on a nearly full disk
+# (deploy/charts/amp-clickhouse). Its migrations create the tables, so their TTL is set after
+# the platform is up, and a further ./setup covers tables a newer Langfuse adds.
+AMP_TRACE_RETENTION_DAYS=${AMP_TRACE_RETENTION_DAYS:-90}
+# The size of MinIO's claim (deploy/values/langfuse-minio.yaml), which nothing else enforces.
+AMP_MINIO_QUOTA_GIB=5
+
+amp_clickhouse() {
+  amp_kubectl exec --namespace "$AMP_MONITORING_NAMESPACE" deploy/amp-langfuse-clickhouse -- \
+    clickhouse-client "$@"
+}
+
+# Langfuse's tables, one per line: name, the column that dates its rows ("-" without one: an
+# empty field would be lost, a tab is whitespace to read), and the table's engine clause,
+# which holds its TTL.
+amp_clickhouse_tables() {
+  amp_clickhouse --query "SELECT t.name,
+    multiIf(has(c.names, 'start_time'), 'start_time', has(c.names, 'timestamp'), 'timestamp',
+      has(c.names, 'unit_start_time'), 'unit_start_time', has(c.names, 'created_at'), 'created_at',
+      has(c.names, 'ingested_at'), 'ingested_at', '-'),
+    t.engine_full
+    FROM system.tables AS t INNER JOIN (SELECT table, groupArray(name) AS names
+      FROM system.columns WHERE database = 'default' GROUP BY table) AS c ON c.table = t.name
+    WHERE t.database = 'default' AND t.engine LIKE '%MergeTree' AND t.name != 'schema_migrations'
+    ORDER BY t.name"
+}
+
+# amp_clickhouse_keeps_ttl <engine clause>: the table has a TTL to leave as it is, either
+# one of another form than ./setup's (Langfuse's own) or ./setup's of today's days.
+amp_clickhouse_keeps_ttl() {
+  [[ $1 == *" TTL "* ]] || return 1
+  [[ $1 != *" TTL toDateTime("*") + toIntervalDay("* ]] ||
+    [[ $1 == *"toIntervalDay($AMP_TRACE_RETENTION_DAYS)"* ]]
+}
+
+amp_clickhouse_retention() {
+  local days=$AMP_TRACE_RETENTION_DAYS tables table column engine set=0
+  tables=$(amp_clickhouse_tables)
+  [ -n "$tables" ] || amp_die "Langfuse's ClickHouse has no table: its migrations have not run" \
+    "Look: KUBECONFIG=$AMP_KUBECONFIG k3s kubectl logs --namespace $AMP_MONITORING_NAMESPACE deploy/amp-langfuse-web"
+  while IFS=$'\t' read -r table column engine; do
+    amp_clickhouse_keeps_ttl "$engine" && continue
+    if [ "$column" = - ]; then
+      amp_warn "Langfuse's table $table has no column that dates its rows: it grows without bound"
+      continue
+    fi
+    amp_clickhouse --query \
+      "ALTER TABLE default.\`$table\` MODIFY TTL toDateTime(\`$column\`) + INTERVAL $days DAY" </dev/null
+    set=$((set + 1))
+  done <<<"$tables"
+  if [ "$set" = 0 ]; then
+    amp_already "Langfuse's rows in ClickHouse are deleted after $days days"
+  else
+    amp_did "Langfuse's rows in ClickHouse are deleted after $days days ($set tables)"
+  fi
+}
+
+# mc in MinIO's own pod, with the login from its environment (never on a command line here).
+amp_minio_mc() {
+  # shellcheck disable=SC2016 # expanded in the pod
+  amp_kubectl exec --namespace "$AMP_MONITORING_NAMESPACE" deploy/amp-langfuse-minio -- sh -c \
+    'MC_HOST_local="http://$MINIO_ROOT_USER:$MINIO_ROOT_PASSWORD@127.0.0.1:9000" exec mc --config-dir /tmp/mc "$@"' \
+    mc "$@"
+}
+
+# The bucket's lifecycle rule expires objects after the days of AMP_TRACE_RETENTION_DAYS.
+amp_minio_expires() {
+  local rules
+  # export fails while the bucket has no rule.
+  rules=$(amp_minio_mc ilm rule export local/langfuse 2>/dev/null | tr -d ' \n' || true)
+  [[ $rules =~ \"Days\":${AMP_TRACE_RETENTION_DAYS}[^0-9] ]]
+}
+
+# The bucket the chart's bucket-init Job creates. On the first ./setup after monitoring's
+# data moved to volumes, the Job can reach the pod that is about to be replaced.
+amp_minio_bucket() {
+  amp_minio_mc ls local/langfuse >/dev/null 2>&1 && return 0
+  amp_minio_mc mb --ignore-existing local/langfuse >/dev/null
+  amp_did "Langfuse's bucket created in MinIO"
+}
+
+# Beyond the quota MinIO refuses uploads. It counts from its scanner's last look, so it can
+# be passed by what arrives between two looks.
+amp_minio_quota() {
+  local bytes=$((AMP_MINIO_QUOTA_GIB * 1024 * 1024 * 1024)) quota
+  quota=$(amp_minio_mc quota info local/langfuse --json 2>/dev/null | tr -d ' \n' || true)
+  if [[ $quota =~ \"quota\":${bytes}[^0-9] ]]; then
+    amp_already "Langfuse's uploads in MinIO are refused beyond $AMP_MINIO_QUOTA_GIB GiB"
+    return
+  fi
+  amp_minio_mc quota set local/langfuse --size "${AMP_MINIO_QUOTA_GIB}GiB" >/dev/null
+  amp_did "Langfuse's uploads in MinIO are refused beyond $AMP_MINIO_QUOTA_GIB GiB"
+}
+
+# The raw events and media Langfuse uploads.
+amp_minio_retention() {
+  local days=$AMP_TRACE_RETENTION_DAYS
+  if amp_minio_expires; then
+    amp_already "Langfuse's uploads in MinIO expire after $days days"
+    return
+  fi
+  # A rule of other days goes first; there may be none.
+  amp_minio_mc ilm rule remove --all --force local/langfuse >/dev/null 2>&1 || true
+  amp_minio_mc ilm rule add --expire-days "$days" local/langfuse >/dev/null
+  amp_did "Langfuse's uploads in MinIO expire after $days days"
+}
+
+# After helmfile apply and amp_monitoring_start_langfuse.
+amp_monitoring_retention() {
+  [[ $AMP_TRACE_RETENTION_DAYS =~ ^[1-9][0-9]*$ ]] ||
+    amp_die "AMP_TRACE_RETENTION_DAYS is not a number of days: $AMP_TRACE_RETENTION_DAYS"
+  amp_clickhouse_retention
+  amp_minio_bucket
+  amp_minio_quota
+  amp_minio_retention
 }
 
 # When monitoring is off: say so, and whether an earlier run's monitoring is still there.

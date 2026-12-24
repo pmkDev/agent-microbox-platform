@@ -203,3 +203,24 @@ amp_install_tools() {
   amp_tools_current || amp_die "the installed tools do not report the pinned versions"
   amp_did "helm $HELM_VERSION, helmfile $HELMFILE_VERSION, helm-diff $HELM_DIFF_VERSION in $AMP_TOOLS_DIR"
 }
+
+# --- Volumes ----------------------------------------------------------------------------
+
+# For ./teardown: the persistent volumes of AMP's namespaces that are still there, one per
+# line, after up to two minutes: their provisioner deletes a volume, with its data, a
+# moment after its claim.
+amp_volumes_left() {
+  local volumes found=""
+  for _ in $(seq 60); do
+    if ! volumes=$(amp_kubectl get persistentvolumes --output \
+      jsonpath='{range .items[*]}{.metadata.name} {.spec.claimRef.namespace}{"\n"}{end}'); then
+      printf 'persistent volumes: not checked, they could not be listed\n'
+      return 0
+    fi
+    found=$(awk -v of=" ${AMP_NAMESPACES[*]} " \
+      'index(of, " " $2 " ") { print "persistent volume " $1 }' <<<"$volumes")
+    [ -z "$found" ] && return 0
+    sleep 2
+  done
+  printf '%s\n' "$found"
+}
