@@ -1,10 +1,10 @@
 {
-  "evidence": "T2: the SandboxBackend contract suite, the run pod's tests and scenarios (a), (b), (d) against the microVM backend, after ./setup --mode full --no-monitoring on a GitHub-hosted runner with KVM (ubuntu-24.04, 4 vCPUs, 16 GB, /dev/kvm opened to every user)",
+  "evidence": "T2: the SandboxBackend contract suite, the run pod's tests, scenarios (a), (b), (d) and handed-over repositories against the microVM backend, after ./setup --mode full --no-monitoring on a GitHub-hosted runner with KVM (ubuntu-24.04, 4 vCPUs, 16 GB, /dev/kvm opened to every user)",
   "command": "KUBECONFIG=<setup's kubeconfig> AMP_KUBECTL='k3s kubectl' uv run --locked pytest -v packages/amp-sandbox/tests/t2_microvm_backend.py",
   "workflow": ".github/workflows/t2-microvm-backend.yml",
-  "workflow_run": "https://github.com/pmkDev/agent-microbox-platform/actions/runs/50618627532",
-  "commit": "d6e4132",
-  "summary": "19 passed in 204.29s (0:03:24)",
+  "workflow_run": "https://github.com/pmkDev/agent-microbox-platform/actions/runs/51668392346",
+  "commit": "950d743",
+  "summary": "27 passed in 301.42s (0:05:01)",
   "tests": [
     {
       "test": "TestMicroVMBackend::test_the_event_file_comes_back",
@@ -12,6 +12,22 @@
     },
     {
       "test": "TestMicroVMBackend::test_the_output_is_a_patch_against_the_base_commit",
+      "result": "PASSED"
+    },
+    {
+      "test": "TestMicroVMBackend::test_a_secret_of_an_old_commit_is_nowhere_in_the_box",
+      "result": "PASSED"
+    },
+    {
+      "test": "TestMicroVMBackend::test_a_handed_over_repository_of_many_megabytes_arrives_whole",
+      "result": "PASSED"
+    },
+    {
+      "test": "TestMicroVMBackend::test_a_workspace_that_unpacks_beyond_the_limit_never_runs",
+      "result": "PASSED"
+    },
+    {
+      "test": "TestMicroVMBackend::test_a_small_bundle_of_countless_directories_is_refused",
       "result": "PASSED"
     },
     {
@@ -79,7 +95,23 @@
       "result": "PASSED"
     },
     {
+      "test": "TestScenarios::test_the_seeded_pii_round_trip_run_counts_the_values_the_pii_service_detected",
+      "result": "PASSED"
+    },
+    {
       "test": "TestScenarios::test_the_exporter_turns_the_scenario_runs_into_metrics",
+      "result": "PASSED"
+    },
+    {
+      "test": "TestHandedOverRepository::test_amps_own_repository_is_handed_over_whole_and_nothing_else_is_in_the_box",
+      "result": "PASSED"
+    },
+    {
+      "test": "TestHandedOverRepository::test_a_repository_just_below_the_limit_runs_and_one_above_is_refused",
+      "result": "PASSED"
+    },
+    {
+      "test": "TestHandedOverRepository::test_a_service_that_was_killed_leaves_no_repository_and_no_run_behind",
       "result": "PASSED"
     }
   ],
@@ -88,7 +120,6 @@
     "no run Job, pod or input ConfigMap left in amp-runs",
     "deploy/check-network-policies.sh, probe-microvm-run-pod included",
     "a second ./setup without [done]",
-    "the image scan (.github/t2/scan-images.sh), the run image included",
     "./teardown, and nothing left"
   ]
 }
