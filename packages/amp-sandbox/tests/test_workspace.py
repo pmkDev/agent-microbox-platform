@@ -6,6 +6,9 @@ hostile bundles are built the same way, not with the code under test.
 
 import contextlib
 import hashlib
+import os
+import shutil
+import signal
 import socket
 import stat
 import subprocess
@@ -350,18 +353,26 @@ def test_a_small_tree_that_names_countless_files_is_refused(tmp_path: Path) -> N
         unpack(tmp_path / "w.bundle", start, tmp_path / "box")
 
 
-def test_a_small_tree_of_countless_empty_directories_is_refused(tmp_path: Path) -> None:
-    """10^12 directories without a file, in a few hundred bytes: git lists no directory
-    unless it is asked to, so a check that counts files alone would walk them all."""
-    repo = new_repository(tmp_path / "repo")
+@pytest.fixture
+def countless(tmp_path: Path) -> tuple[Path, str]:
+    """A bundle of 10^12 directories without a file, in a few hundred bytes, and its commit."""
+    repo = new_repository(tmp_path / "countless")
     oid = hash_object(repo, "tree", b"")
     for _ in range(12):
         oid = hash_object(repo, "tree", b"".join(entry("40000", f"d{i}", oid) for i in range(10)))
-    start = bundle_of_tree(repo, oid, tmp_path / "w.bundle")
-    assert (tmp_path / "w.bundle").stat().st_size < 2_000
+    bundle = tmp_path / "countless.bundle"
+    start = bundle_of_tree(repo, oid, bundle)
+    assert bundle.stat().st_size < 2_000
+    return bundle, start
 
+
+def test_a_small_tree_of_countless_empty_directories_is_refused(
+    countless: tuple[Path, str], tmp_path: Path
+) -> None:
+    """git lists no directory unless it is asked to, so a check that counts files alone would
+    walk them all."""
     with pytest.raises(WorkspaceTooLargeError, match="directories"):
-        unpack(tmp_path / "w.bundle", start, tmp_path / "box")
+        unpack(*countless, tmp_path / "box")
 
 
 def request_for(repository: str, base_commit: str) -> RunRequest:
@@ -456,11 +467,131 @@ def test_a_kill_ends_the_unpacking(slow: tuple[Path, str], tmp_path: Path) -> No
         unpack(*slow, tmp_path / "box", stopped=stopped)
 
 
+# --- The same in lite mode's container ----------------------------------------------------
+
+PREPARE = Path(__file__).parents[3] / "workers/sandbox/container/amp-sandbox-prepare"
+
+
 def test_lite_modes_box_unpacks_no_more_than_full_modes() -> None:
     """The container has no AMP code: its script repeats the limits."""
-    script = Path(__file__).parents[3] / "workers/sandbox/container/amp-sandbox-prepare"
-
-    text = script.read_text(encoding="utf-8")
+    text = PREPARE.read_text(encoding="utf-8")
 
     assert f"files > {MAX_FILES} || bytes > {MAX_UNPACKED_BYTES} " in text
     assert f"date +%s) + {MAX_UNPACK_SECONDS}))" in text
+
+
+class LiteBox:
+    """Runs the container's own script outside of it: with directories of the test's, with
+    stand-ins for what only a container has, and with ``seconds`` to unpack."""
+
+    def __init__(self, root: Path, seconds: int) -> None:
+        self.work = root / "workspace"
+        self._root, self._bin = root, root / "bin"
+        for directory in (self.work, self._bin, root / "opt"):
+            directory.mkdir(parents=True)
+        (root / "ca.crt").write_text("dummy")
+        # curl's 7: the sidecar's control port is refused.
+        for name, code in (("curl", 7), ("update-ca-certificates", 0), ("chown", 0)):
+            self.stand_in(name, f"exit {code}")
+        text = PREPARE.read_text(encoding="utf-8")
+        for here, there in {
+            "\nPATH=": f"\nPATH={self._bin}:",
+            "/opt/amp/": f"{root}/opt/",
+            "--work-tree=/workspace": f"--work-tree={self.work}",
+            "/etc/cloudflare/certs/cloudflare-containers-ca.crt": f"{root}/ca.crt",
+            f" + {MAX_UNPACK_SECONDS}))": f" + {seconds}))",
+        }.items():
+            assert here in text
+            text = text.replace(here, there)
+        self._script = root / "prepare"
+        self._script.write_text(text, encoding="utf-8")
+
+    def stand_in(self, name: str, script: str) -> None:
+        (self._bin / name).write_text(f"#!/bin/sh\n{script}\n")
+        (self._bin / name).chmod(0o755)
+
+    def prepare(self, bundle: Path, start: str) -> tuple[int, str]:
+        with bundle.open("rb") as content:
+            process = subprocess.Popen(  # noqa: S603
+                ["/bin/sh", str(self._script), start],
+                stdin=content,
+                stderr=subprocess.PIPE,
+                text=True,
+                start_new_session=True,
+            )
+        try:
+            _, stderr = process.communicate(timeout=30)
+        finally:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(process.pid, signal.SIGKILL)
+        return process.returncode, stderr
+
+
+@pytest.fixture
+def lite_box(tmp_path: Path) -> LiteBox:
+    return LiteBox(tmp_path / "lite", seconds=60)
+
+
+@pytest.fixture
+def hurried_lite_box(tmp_path: Path) -> LiteBox:
+    return LiteBox(tmp_path / "lite", seconds=1)
+
+
+def test_lite_modes_box_checks_out_the_start_commit(
+    lite_box: LiteBox, repo: Path, tmp_path: Path
+) -> None:
+    start = pack(repo, "HEAD", tmp_path / "w.bundle")
+
+    assert lite_box.prepare(tmp_path / "w.bundle", start) == (0, "")
+    assert (lite_box.work / "src" / "main.py").read_text() == "print('hello')\n"
+
+
+def test_lite_modes_box_gives_up_a_bundle_that_takes_too_long(
+    hurried_lite_box: LiteBox, slow: tuple[Path, str]
+) -> None:
+    code, stderr = hurried_lite_box.prepare(*slow)
+
+    assert code == 124
+    assert "takes more than 240 seconds" in stderr
+
+
+@pytest.mark.parametrize("step", ["fetch", "ls-tree", "checkout"])
+def test_every_step_of_unpacking_in_lite_modes_box_ends_with_the_time(
+    hurried_lite_box: LiteBox, repo: Path, tmp_path: Path, step: str
+) -> None:
+    start = pack(repo, "HEAD", tmp_path / "w.bundle")
+    hurried_lite_box.stand_in(
+        "git", f'case " $* " in *" {step} "*) sleep 60 ;; esac\nexec {shutil.which("git")} "$@"'
+    )
+
+    code, stderr = hurried_lite_box.prepare(tmp_path / "w.bundle", start)
+
+    assert code == 124
+    assert "takes more than 240 seconds" in stderr
+    assert "unpacks to more" not in stderr
+
+
+def test_lite_modes_box_does_not_call_a_failure_of_git_too_large(
+    lite_box: LiteBox, repo: Path, tmp_path: Path
+) -> None:
+    start = pack(repo, "HEAD", tmp_path / "w.bundle")
+    lite_box.stand_in(
+        "git",
+        'case " $* " in *" ls-tree "*) echo "fatal: broken" >&2; exit 128 ;; esac\n'
+        f'exec {shutil.which("git")} "$@"',
+    )
+
+    code, stderr = lite_box.prepare(tmp_path / "w.bundle", start)
+
+    assert code != 0
+    assert "fatal: broken" in stderr
+    assert "unpacks to more" not in stderr
+
+
+def test_lite_modes_box_refuses_a_small_tree_of_countless_empty_directories(
+    lite_box: LiteBox, countless: tuple[Path, str]
+) -> None:
+    code, stderr = lite_box.prepare(*countless)
+
+    assert code == 5
+    assert "unpacks to more" in stderr
