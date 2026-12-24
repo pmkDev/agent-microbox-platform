@@ -107,7 +107,7 @@ Everything setup creates outside the cluster and this checkout is under `${XDG_S
 2. The images setup built with docker. Docker's build cache is docker's own (`docker builder prune`).
 3. Ollama: the model if setup pulled it, all of Ollama (unit, binary, libraries, user, models) if setup installed it, else only setup's drop-in, and Ollama restarted with its own configuration.
 4. The state directory, and an imported corpus in `local/corpus/`.
-5. A check that nothing is left: no state directory, no `wrangler dev` of `workers/sandbox`, no lite-mode container or firewall rule, no `localhost/amp/*` docker image, no Ollama drop-in (nor Ollama, when setup installed it), and no k3s binary, unit or data (when setup installed it) or no AMP namespace, volume, cluster role or image in the remaining k3s.
+5. A check that nothing is left: no state directory, no `wrangler dev` of `workers/sandbox`, no sidecar guard, no lite-mode container or firewall rule, no `localhost/amp/*` docker image, no Ollama drop-in (nor Ollama, when setup installed it), and no k3s binary, unit or data (when setup installed it) or no AMP namespace, volume, cluster role or image in the remaining k3s.
 
 Evidence in `docs/evidence/` is part of the repository and stays.
 
@@ -348,7 +348,7 @@ On a pull request into `main` that changes only text and images (listed in [AGEN
 ## Limits
 
 - `./setup` builds AMP's images on the machine, so docker is needed in both modes. The [published images](#published-images) are not used by setup or the helmfile.
-- Lite mode's sandboxes run in this machine's Docker; under `wrangler dev` they reach the Docker bridge network and send UDP: see [lite mode limits](limits.md#lite-mode-limits).
+- Lite mode's sandboxes run in this machine's Docker; under `wrangler dev` a host firewall and the sidecar guard limit what they reach: see [lite mode limits](limits.md#lite-mode-limits).
 - The sandbox service image installs `git` from Debian's archive at build time (the backends check out workspaces with it).
 - Pins with a SHA-256 (`deploy/pins.env`, the k3s install script) need the new SHA-256 by hand when Renovate raises the version.
 - New pods are unfiltered for a few seconds, and the key proxy can reach cluster DNS: see [limits](limits.md#network-limits).

@@ -16,8 +16,9 @@
 #
 # The IPv4 table is replaced in one transaction, so a control port refused over IPv4 proves
 # all of its rules. amp-sandbox-prepare waits in every sandbox until the port is refused over
-# IPv4 and IPv6 and fails the start otherwise, before the agent's first command. If this guard is not running, no agent runs. A sandbox cannot
-# undo the rules: only the sidecar holds NET_ADMIN over the namespace.
+# IPv4 and IPv6 and fails the start otherwise, before the agent's first command. If this
+# guard is not running, no agent runs. A sandbox cannot undo the rules: only the sidecar
+# holds NET_ADMIN over the namespace.
 #
 #   deploy/lite-sidecar-guard.sh <command> [<argument>...]
 #

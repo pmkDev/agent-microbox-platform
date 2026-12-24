@@ -22,7 +22,7 @@ refused() {
 deadline=$(($(date +%s) + 30))
 until refused 127.0.0.1 && refused '[::1]'; do
   if [ "$(date +%s)" -ge "$deadline" ]; then
-    echo "amp-sandbox-prepare: the egress sidecar's control port (39001) is open to the sandbox (curl: $answer)" >&2
+    echo "amp-sandbox-prepare: the egress sidecar's control port (39001) is open to the sandbox (curl: $answer); under wrangler dev, deploy/lite-sidecar-guard.sh must run next to it" >&2
     exit 4
   fi
   sleep 0.1
