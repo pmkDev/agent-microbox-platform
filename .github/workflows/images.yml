@@ -17,6 +17,10 @@
 # packages. `publish` pushes the exact image `build` scanned (its image ID checked) and
 # is the only job with packages, id-token and attestations write access; it builds
 # nothing. `verify` checks the result with read access only.
+#
+# Downloads and calls to the registry and Sigstore can fail for a moment: `retry` (env
+# RETRY below) tries them again with growing pauses. A wrong checksum, image ID or digest
+# is checked outside it and fails at once.
 name: images
 
 on:
@@ -38,6 +42,43 @@ env:
   GRYPE_VERSION: "v0.124.0"
   # SHA-256 of grype_<version>_linux_amd64.tar.gz; a bump updates it by hand.
   GRYPE_SHA256: "eac3d7bfde660dcf286c32da3e470e1dd957fe5fe31bf4b32967587b35fb28fe"
+  # cosign, which signs and verifies the published images (publish and verify).
+  # v3.1.7 fixes known vulnerabilities in v3.1.5's dependencies (GO-2026-7051,
+  # GHSA-fpmh-frq8-7rj8, GHSA-q7gw-24fr-5p69). Its release binary is still built with
+  # go1.27.3 (packages/amp-sandbox/Dockerfile.microvm-runner builds from source for that).
+  # renovate: datasource=github-releases depName=sigstore/cosign
+  COSIGN_VERSION: "v3.1.7"
+  # SHA-256 of cosign-linux-amd64, from the release's cosign_checksums.txt. These jobs run
+  # on main only: a bump updates it, and the pair in test_images_workflow.py, by hand.
+  COSIGN_SHA256: "51c91de4d1a42872db0067b48518175e8cb08f6c1d53c21bdc8cb1c552f53afe"
+  # `retry <command>...` runs a command again after each of RETRY_PAUSES (seconds) until it
+  # succeeds; no pause starts that would end later than RETRY_WITHIN seconds into the
+  # step. Only the successful run's output reaches stdout. A step loads it with
+  # `eval "$RETRY"`; it lives here and not in a script because publish and verify check
+  # out nothing.
+  RETRY_PAUSES: "15 45 120"
+  RETRY_WITHIN: "360"
+  RETRY: |
+    retry() {
+      local pause out
+      out="$(mktemp)"
+      for pause in $RETRY_PAUSES last; do
+        if "$@" > "$out"; then
+          cat "$out"
+          rm "$out"
+          return 0
+        fi
+        cat "$out" >&2
+        if [ "$pause" = last ] || [ $((SECONDS + pause)) -gt "$RETRY_WITHIN" ]; then
+          break
+        fi
+        echo "::warning::failed, trying again in ${pause}s: $*" >&2
+        sleep "$pause"
+      done
+      rm "$out"
+      echo "::error::failed, giving up: $*" >&2
+      return 1
+    }
 
 jobs:
   # Every run: build, scan, SBOM. Only on a push to main of this repository is the
@@ -95,8 +136,9 @@ jobs:
 
       - name: Install Grype
         run: |
+          eval "$RETRY"
           archive="$RUNNER_TEMP/grype.tar.gz"
-          curl --fail --silent --show-error --location --output "$archive" \
+          retry curl --fail --silent --show-error --location --max-time 120 --output "$archive" \
             "https://github.com/anchore/grype/releases/download/$GRYPE_VERSION/grype_${GRYPE_VERSION#v}_linux_amd64.tar.gz"
           echo "$GRYPE_SHA256  $archive" | sha256sum --check --strict
           mkdir -p "$RUNNER_TEMP/grype"
@@ -172,13 +214,29 @@ jobs:
           name: image-${{ matrix.name }}
           path: ${{ runner.temp }}/image
 
-      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - &install_cosign
+        name: Install cosign
+        run: |
+          set -euo pipefail
+          eval "$RETRY"
+          mkdir -p "$RUNNER_TEMP/cosign"
+          binary="$RUNNER_TEMP/cosign/cosign"
+          retry curl --fail --silent --show-error --location --max-time 120 --output "$binary" \
+            "https://github.com/sigstore/cosign/releases/download/$COSIGN_VERSION/cosign-linux-amd64"
+          echo "$COSIGN_SHA256  $binary" | sha256sum --check --strict
+          chmod +x "$binary"
+          echo "$RUNNER_TEMP/cosign" >> "$GITHUB_PATH"
 
-      - name: Log in to GHCR
+      - &ghcr_login
+        name: Log in to GHCR
         env:
           GH_TOKEN: ${{ github.token }}
           ACTOR: ${{ github.actor }}
-        run: printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$ACTOR" --password-stdin
+        run: |
+          set -euo pipefail
+          eval "$RETRY"
+          login() { printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$ACTOR" --password-stdin; }
+          retry login
 
       # The image build scanned, by its image ID; tagged sha-<commit> and main, and from
       # here on referenced by the digest the registry reports.
@@ -188,6 +246,7 @@ jobs:
           NAME: ${{ matrix.name }}
         run: |
           set -euo pipefail
+          eval "$RETRY"
           dir="$RUNNER_TEMP/image"
           repository="$REGISTRY/amp-$NAME"
           ref="$repository:sha-$GITHUB_SHA"
@@ -199,9 +258,9 @@ jobs:
             exit 1
           fi
           docker tag "$ref" "$repository:main"
-          docker push "$ref"
-          docker push "$repository:main"
-          digest="$(docker buildx imagetools inspect "$ref" --format '{{.Manifest.Digest}}')"
+          retry docker push "$ref"
+          retry docker push "$repository:main"
+          digest="$(retry docker buildx imagetools inspect "$ref" --format '{{.Manifest.Digest}}')"
           case "$digest" in
             sha256:????????????????????????????????????????????????????????????????) ;;
             *) echo "::error::no digest for $ref: $digest"; exit 1 ;;
@@ -233,7 +292,8 @@ jobs:
           NAME: ${{ matrix.name }}
         run: |
           set -euo pipefail
-          cosign sign --yes "$REF"
+          eval "$RETRY"
+          retry cosign sign --yes "$REF"
           mkdir -p "$RUNNER_TEMP/digest"
           printf '%s\n' "$REF" > "$RUNNER_TEMP/digest/$NAME"
 
@@ -251,7 +311,9 @@ jobs:
     needs: publish
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'pmkDev/agent-microbox-platform'
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    # Room for the pauses of its three retrying steps (none ends later than RETRY_WITHIN
+    # into its step). A last try can run past that; this timeout bounds it.
+    timeout-minutes: 20
     permissions:
       contents: read
       packages: read
@@ -263,13 +325,10 @@ jobs:
           merge-multiple: true
           path: ${{ runner.temp }}/digests
 
-      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      # publish's steps of the same names (YAML anchors).
+      - *install_cosign
 
-      - name: Log in to GHCR
-        env:
-          GH_TOKEN: ${{ github.token }}
-          ACTOR: ${{ github.actor }}
-        run: printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$ACTOR" --password-stdin
+      - *ghcr_login
 
       - name: Verify every signature and attestation against this workflow on main
         id: verify
@@ -282,6 +341,7 @@ jobs:
           SIGNER_WORKFLOW: pmkDev/agent-microbox-platform/.github/workflows/images.yml
         run: |
           set -euo pipefail
+          eval "$RETRY"
           dir="$RUNNER_TEMP/digests"
           out="$RUNNER_TEMP/image-digests"
           mkdir -p "$out"
@@ -296,11 +356,11 @@ jobs:
               "ghcr.io/pmkdev/amp-$name@sha256:"*) ;;
               *) echo "::error::amp-$name: not a digest reference: $ref"; exit 1 ;;
             esac
-            cosign verify "$ref" \
+            retry cosign verify "$ref" \
               --certificate-identity "$IDENTITY" \
               --certificate-oidc-issuer "$ISSUER" > /dev/null
             for predicate in https://slsa.dev/provenance/v1 https://spdx.dev/Document/v2.3; do
-              gh attestation verify "oci://$ref" --repo "$SIGNER_REPOSITORY" \
+              retry gh attestation verify "oci://$ref" --repo "$SIGNER_REPOSITORY" \
                 --signer-workflow "$SIGNER_WORKFLOW" --source-ref refs/heads/main \
                 --predicate-type "$predicate" > /dev/null
             done
