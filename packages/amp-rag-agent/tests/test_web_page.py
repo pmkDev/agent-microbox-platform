@@ -10,13 +10,11 @@ renders the evidence. With neither the test fails; it is never skipped.
 """
 
 import json
-import os
-import shutil
 import subprocess
 from pathlib import Path
 from typing import cast
 
-from amp_cli.evidence import PLAYWRIGHT_IMAGE
+from amp_cli.testing import browser_command
 from amp_conformance import serve_asgi
 from amp_rag_agent.agent import RagAgent
 from amp_rag_agent.app import create_app
@@ -27,33 +25,6 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 ROOT = Path(__file__).resolve().parents[3]
 SCRIPT = "packages/amp-sandbox-service/tests/web_page.cjs"
-#: The locked Playwright package, of the image's version (docs/evidence/playwright).
-PACKAGE = "docs/evidence/playwright"
-
-
-def browser_command() -> list[str]:
-    """What runs the script with a browser: ``node`` here, or in the pinned image."""
-    has_browser = (
-        "process.exit(require('fs').existsSync(require('playwright').chromium.executablePath())"
-        " ? 0 : 1)"
-    )
-    node = shutil.which("node")
-    if node and subprocess.run([node, "-e", has_browser], capture_output=True).returncode == 0:  # noqa: S603
-        return [node, str(ROOT / SCRIPT)]
-    docker = shutil.which("docker")
-    assert docker, "this test needs a browser: Playwright with Chromium, or Docker"
-    inside = (
-        f"mkdir /tmp/playwright && cp {PACKAGE}/package*.json /tmp/playwright && "
-        "npm ci --prefix /tmp/playwright --ignore-scripts --no-audit --no-fund >/dev/null && "
-        f'NODE_PATH=/tmp/playwright/node_modules exec node {SCRIPT} "$1"'
-    )
-    return [
-        docker, "run", "--rm", "--ipc=host", "--network", "host",
-        "--user", f"{os.getuid()}:{os.getgid()}",
-        "--env", "HOME=/tmp", "--env", "npm_config_cache=/tmp/.npm",
-        "--volume", f"{ROOT}:/work:ro", "--workdir", "/work",
-        PLAYWRIGHT_IMAGE, "sh", "-c", inside, "sh",
-    ]  # fmt: skip
 
 
 class Watched:
@@ -120,7 +91,11 @@ def test_a_page_of_another_origin_can_ask_nothing() -> None:
         }
         config = json.dumps({"pages": pages, "attempts": attempts})
         done = subprocess.run(  # noqa: S603
-            [*browser_command(), config], capture_output=True, text=True, timeout=300, check=False
+            [*browser_command(ROOT, SCRIPT), config],
+            capture_output=True,
+            text=True,
+            timeout=300,
+            check=False,
         )
     assert done.returncode == 0, done.stderr
 

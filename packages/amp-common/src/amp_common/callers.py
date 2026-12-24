@@ -19,12 +19,13 @@ from typing import Any
 LOOPBACK = frozenset({"127.0.0.1", "localhost", "[::1]"})
 
 
-def own_names(service: str, namespace: str = "amp") -> frozenset[str]:
-    """The host names ``service`` goes by: loopback and its Service's names in the cluster."""
-    in_the_cluster = f"{service}.{namespace}.svc"
+def own_names(service: str) -> frozenset[str]:
+    """The host names ``service`` goes by: loopback and its Service's names in the namespace
+    ``amp``."""
+    in_the_cluster = f"{service}.amp.svc"
     return LOOPBACK | {
         service,
-        f"{service}.{namespace}",
+        f"{service}.amp",
         in_the_cluster,
         f"{in_the_cluster}.cluster.local",
     }
@@ -32,7 +33,11 @@ def own_names(service: str, namespace: str = "amp") -> frozenset[str]:
 
 class Refusal(Enum):
     """Why a request is not a program's: a ``code`` for callers, its HTTP status and a
-    ``message`` for people."""
+    ``message`` for people.
+
+    The rules, codes and statuses are part of version 1 of the run interface (ADR-0015),
+    whose ``ErrorCode`` has a member of the same name for each.
+    """
 
     FROM_WEB_PAGE = (
         "from_web_page",
