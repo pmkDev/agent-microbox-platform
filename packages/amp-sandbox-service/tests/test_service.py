@@ -219,6 +219,11 @@ def test_a_request_that_supplies_an_agent_definition_or_unknown_field_is_refused
         pytest.param({"base_commit": "main"}, "base_commit", id="ref-not-commit"),
         pytest.param({"workspace_repository": "--upload-pack=x"}, "workspace", id="option"),
         pytest.param({"workspace_repository": "/a\0b"}, "null", id="path-with-a-zero-byte"),
+        # Working on such a path holds up the whole service, the kill included.
+        pytest.param({"workspace_repository": "/a" * 32_000}, "4096 bytes", id="endless-path"),
+        pytest.param(
+            {"workspace_repository": "file://" + "/%61" * 16_000}, "4096 bytes", id="endless-url"
+        ),
         pytest.param({"task": 7}, "task", id="task-not-string"),
     ],
 )
