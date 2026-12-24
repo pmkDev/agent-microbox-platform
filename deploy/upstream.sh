@@ -217,6 +217,10 @@ apply_mock() {
 # What an exit would cut off now: nothing, a switch "to-claude", or a switch "back".
 switching=""
 
+# The script's own output. A trap runs with the output of the call it interrupts, and many
+# calls here throw theirs away: way_out has to go back to this, or nobody learns how it ended.
+exec {OUT}>&1 {ERR}>&2
+
 # tell amp_info|amp_warn <text>...: on stderr. When its reader has gone (Ctrl-C ends the `tee`
 # of `2>&1 | tee log` too), on the terminal from then on, and without one nowhere.
 tell() { "$@" >&2 || { exec >/dev/tty 2>&1 && "$@"; } || exec >/dev/null 2>&1; }
@@ -233,6 +237,7 @@ not_back() {
 # handle it even when it is ignored).
 way_out() {
   trap '' INT TERM HUP QUIT PIPE
+  exec >&"$OUT" 2>&"$ERR"
   local was=$switching
   switching=""
   case $was in
