@@ -218,6 +218,7 @@ def test_a_request_that_supplies_an_agent_definition_or_unknown_field_is_refused
         pytest.param({"agent": "not-deployed"}, "unknown agent", id="unknown-agent"),
         pytest.param({"base_commit": "main"}, "base_commit", id="ref-not-commit"),
         pytest.param({"workspace_repository": "--upload-pack=x"}, "workspace", id="option"),
+        pytest.param({"workspace_repository": "/a\0b"}, "null", id="path-with-a-zero-byte"),
         pytest.param({"task": 7}, "task", id="task-not-string"),
     ],
 )

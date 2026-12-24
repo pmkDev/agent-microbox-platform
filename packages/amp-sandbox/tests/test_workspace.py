@@ -9,11 +9,13 @@ import hashlib
 import socket
 import stat
 import subprocess
+import threading
 import zlib
 from pathlib import Path
+from typing import Any
 
 import pytest
-from amp_sandbox.backend import AgentDefinition, BackendError, RunRequest
+from amp_sandbox.backend import AgentDefinition, BackendError, RunRequest, SandboxGoneError
 from amp_sandbox.testing.contract import git
 from amp_sandbox.workspace import (
     MAX_FILES,
@@ -64,7 +66,7 @@ def pack(repo: Path, revision: str, bundle: Path) -> str:
     return start
 
 
-def unpack(bundle: Path, start: str, directory: Path, **limits: int) -> Path:
+def unpack(bundle: Path, start: str, directory: Path, **limits: Any) -> Path:
     work_tree = directory / "work"
     work_tree.mkdir(parents=True)
     unpack_start_commit(bundle, start, git_dir=directory / "git", work_tree=work_tree, **limits)
@@ -365,7 +367,7 @@ def test_a_small_tree_of_countless_empty_directories_is_refused(tmp_path: Path) 
 def request_for(repository: str, base_commit: str) -> RunRequest:
     return RunRequest(
         run_id="r",
-        agent=AgentDefinition(name="a", image="i", profiles=(), secret_source="key-proxy"),
+        agent=AgentDefinition("claude-code", "microbox-claude", ("offline",), "key-proxy"),
         workspace_repository=repository,
         base_commit=base_commit,
         task="true",
@@ -411,10 +413,12 @@ def packed(kind: int, content: bytes, base: bytes = b"") -> bytes:
     return head + base + zlib.compress(content)
 
 
-def test_a_small_bundle_that_takes_too_long_to_read_is_refused(tmp_path: Path) -> None:
-    """A thousand objects of 64 MB, each a few bytes that say "the first one again": git
-    writes out and hashes every one before anything can be counted."""
-    repo = new_repository(tmp_path / "repo")
+@pytest.fixture
+def slow(tmp_path: Path) -> tuple[Path, str]:
+    """A small bundle that takes long to read, and its commit. A thousand objects of 64 MB,
+    each a few bytes that say "the first one again": git writes out and hashes every one
+    before anything can be counted."""
+    repo = new_repository(tmp_path / "slow")
     start = git(
         repo, *AUTHOR, "commit-tree", hash_object(repo, "tree", b""), "-m", "hostile"
     ).strip()
@@ -430,13 +434,26 @@ def test_a_small_bundle_that_takes_too_long_to_read_is_refused(tmp_path: Path) -
     ]
     objects = [packed(1, commit_object), packed(2, b""), packed(3, zeros), *deltas]
     pack = b"PACK" + (2).to_bytes(4, "big") + len(objects).to_bytes(4, "big") + b"".join(objects)
-    bundle = tmp_path / "w.bundle"
+    bundle = tmp_path / "slow.bundle"
     trailer = hashlib.sha1(pack, usedforsecurity=False).digest()
     bundle.write_bytes(header("# v2 git bundle", f"{start} refs/amp/base", "") + pack + trailer)
     assert bundle.stat().st_size < 200_000
+    return bundle, start
 
+
+def test_a_small_bundle_that_takes_too_long_to_read_is_refused(
+    slow: tuple[Path, str], tmp_path: Path
+) -> None:
     with pytest.raises(WorkspaceTooLargeError, match="1 seconds"):
-        unpack(bundle, start, tmp_path / "box", max_seconds=1)
+        unpack(*slow, tmp_path / "box", max_seconds=1)
+
+
+def test_a_kill_ends_the_unpacking(slow: tuple[Path, str], tmp_path: Path) -> None:
+    stopped = threading.Event()
+    threading.Timer(0.5, stopped.set).start()
+
+    with pytest.raises(SandboxGoneError):
+        unpack(*slow, tmp_path / "box", stopped=stopped)
 
 
 def test_lite_modes_box_unpacks_no_more_than_full_modes() -> None:

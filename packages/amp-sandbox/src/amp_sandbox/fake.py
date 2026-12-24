@@ -294,7 +294,11 @@ class FakeBackend:
         box.workspace.mkdir()
         with workspace_bundle(box.request, self.max_bundle_bytes) as bundle:
             unpack_start_commit(
-                bundle, box.request.base_commit, git_dir=box.git_dir, work_tree=box.workspace
+                bundle,
+                box.request.base_commit,
+                git_dir=box.git_dir,
+                work_tree=box.workspace,
+                stopped=box.request.stopped,
             )
 
     def _diff(self, box: _Sandbox) -> bytes:

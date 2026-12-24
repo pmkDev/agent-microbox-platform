@@ -46,6 +46,7 @@ from amp_sandbox.backend import (
     SandboxId,
 )
 from amp_sandbox.run import open_sandbox
+from amp_sandbox.workspace import local_repository
 from starlette.applications import Starlette
 from starlette.concurrency import run_in_threadpool
 from starlette.middleware import Middleware
@@ -99,6 +100,8 @@ class Submission:
 
     request: RunRequest
     scenario: str | None
+    #: As the caller wrote it.
+    workspace_repository: str | None
     repository_id: str | None
 
 
@@ -132,6 +135,21 @@ def parse_announcement(body: object) -> int:
     return size
 
 
+def _repository_to_fetch(value: str, repositories: Repositories) -> str:
+    """The ``workspace_repository`` of a run; refused when it names what was handed over, so
+    that this has no other name than its id. A place on this machine without its detours: what
+    is checked here is what git gets."""
+    local = local_repository(value)
+    if local is None:
+        return value
+    if repositories.hold(local):
+        raise _invalid(
+            "workspace_repository names the hand-over storage: a repository that was handed over"
+            " is named by its repository_id"
+        )
+    return local.as_uri()
+
+
 def parse_run_request(
     body: object, agents: Mapping[str, AgentDefinition], repositories: Repositories, run_id: str
 ) -> Submission:
@@ -160,11 +178,14 @@ def parse_run_request(
     agent = agents.get(values["agent"])
     if agent is None:
         raise _invalid(f"unknown agent definition {values['agent']!r}")
+    named = workspace.get("workspace_repository")
     try:
         request = RunRequest(
             run_id=run_id,
             agent=agent,
-            workspace_repository=workspace.get("workspace_repository"),
+            workspace_repository=None
+            if named is None
+            else _repository_to_fetch(named, repositories),
             workspace_bundle=repositories.find(repository_id, values["base_commit"])
             if repository_id is not None
             else None,
@@ -173,31 +194,40 @@ def parse_run_request(
         )
     except ValueError as invalid:
         raise _invalid(str(invalid)) from invalid
-    return Submission(request, scenario, repository_id)
+    return Submission(request, scenario, named, repository_id)
 
 
 @dataclass
 class _Run:
-    request: RunRequest
-    scenario: str | None
-    repository_id: str | None
+    submission: Submission
     status: str = RUNNING
     error: str | None = None
     exit_code: int | None = None
     outputs: dict[str, str | None] = field(
         default_factory=lambda: {"patch": None, "events": None, "summary": None, "metadata": None}
     )
-    kill_requested: bool = False
+
+    @property
+    def request(self) -> RunRequest:
+        return self.submission.request
+
+    @property
+    def repository_id(self) -> str | None:
+        return self.submission.repository_id
+
+    @property
+    def kill_requested(self) -> bool:
+        return self.request.stopped.is_set()
 
     def view(self) -> dict[str, object]:
         return {
             "run_id": self.request.run_id,
             "agent": self.request.agent.name,
-            "workspace_repository": self.request.workspace_repository,
+            "workspace_repository": self.submission.workspace_repository,
             "repository_id": self.repository_id,
             "base_commit": self.request.base_commit,
             "task": self.request.task,
-            "scenario": self.scenario,
+            "scenario": self.submission.scenario,
             "status": self.status,
             "exit_code": self.exit_code,
             "error": self.error,
@@ -225,7 +255,7 @@ class _Runs:
 
     def submit(self, submission: Submission) -> _Run:
         """Start a run; refused while the platform is killed."""
-        run = _Run(submission.request, submission.scenario, submission.repository_id)
+        run = _Run(submission)
         with self._lock:
             if self._killed:
                 raise RefusedError(ErrorCode.PLATFORM_KILLED, _KILLED_MESSAGE)
@@ -264,7 +294,7 @@ class _Runs:
             self._killed = True
             killed = [run for run in self._runs.values() if run.status == RUNNING]
             for run in killed:
-                run.kill_requested = True
+                run.request.stopped.set()
         destroyed = 0
         for sandbox in self._backend.live():
             self._backend.destroy(sandbox)
@@ -351,7 +381,7 @@ class _Runs:
         metadata: dict[str, object] = {
             "amp_run_metadata": RUN_METADATA_VERSION,
             "run_id": run.request.run_id,
-            "scenario": run.scenario,
+            "scenario": run.submission.scenario,
             "agent": run.request.agent.name,
         }
         if outputs.pii is not None:

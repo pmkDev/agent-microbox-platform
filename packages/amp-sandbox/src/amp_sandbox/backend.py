@@ -13,7 +13,8 @@ codes, and the patch is ``git diff --binary`` against the base commit.
 """
 
 import re
-from dataclasses import dataclass
+import threading
+from dataclasses import dataclass, field
 from enum import IntEnum
 from pathlib import Path
 from typing import NewType, Protocol
@@ -67,6 +68,9 @@ class RunRequest:
 
     The workspace is a repository the backend can clone, or one that the caller handed over:
     a git bundle of the base commit (:mod:`amp_sandbox.workspace`), untrusted.
+
+    ``stopped`` is set when the run is to end. ``destroy`` ends whatever has a sandbox;
+    this ends what a backend does before there is one.
     """
 
     run_id: str
@@ -75,6 +79,7 @@ class RunRequest:
     base_commit: str
     task: str
     workspace_bundle: Path | None = None
+    stopped: threading.Event = field(default_factory=threading.Event, compare=False, repr=False)
 
     def __post_init__(self) -> None:
         if not _COMMIT.fullmatch(self.base_commit):
@@ -178,7 +183,9 @@ class SandboxBackend(Protocol):
     def start(self, request: RunRequest) -> SandboxId:
         """Create a sandbox holding the workspace at the base commit.
 
-        A start that fails leaves no sandbox behind. The request's ``workspace_bundle`` is
+        A start that fails leaves no sandbox behind. What the backend itself does with the
+        workspace is bounded in time, and ends with :class:`SandboxGoneError` once the
+        request is ``stopped``. The request's ``workspace_bundle`` is
         the backend's from here on: it may move it.
         """
         ...

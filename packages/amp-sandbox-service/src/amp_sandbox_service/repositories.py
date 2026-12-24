@@ -143,6 +143,10 @@ class Repositories:
             )
         return self._path(repository_id)
 
+    def hold(self, path: Path) -> bool:
+        """Whether ``path``, one without links, is in the hand-over storage."""
+        return path.is_relative_to(self._directory.resolve())
+
     def claim(self, repository_id: str) -> None:
         """Take the repository for one run: from here on no other run can name it, it no
         longer expires, and the caller removes it."""

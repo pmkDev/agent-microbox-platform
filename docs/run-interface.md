@@ -92,7 +92,8 @@ Then a run names the `repository_id`. What holds for it:
 - **One commit.** The bundle holds the start commit as its only ref, `refs/amp/base`, and needs no other commit: `# v2 git bundle` or `# v3 git bundle`. `git clone --depth 1 --no-checkout file://<repository> start`, then in it `git update-ref refs/amp/base HEAD` and `git bundle create start.bundle refs/amp/base`, make one. The caller decides what is in it: a bundle packed with older history brings that history into the box. (Of a `workspace_repository` the service packs the start commit itself, always without its history.)
 - **One run.** The first run that names it gets it. A second one is refused with `unknown_repository`.
 - **It goes with its run**, before the run's final status shows, and 15 minutes after its announcement when no run has named it; an upload that is still going on then is refused with `unknown_repository`. A restart of the service removes all of them.
-- **It is untrusted.** Its content is read only where the run's box is made. A commit with paths that lead out of the workspace ends the run as `internal_error` before its agent starts, and so does one that is [too large unpacked](#starting-a-run).
+- **Its id is its only name.** It can be named once the upload is complete and its header checked. A `workspace_repository` that leads to where the service keeps what was handed over is refused with `invalid_request`, however it is spelled.
+- **It is untrusted.** The service never runs git on it: its content is read only where the run's box is made. A commit with paths that lead out of the workspace ends the run as `internal_error` before its agent starts, and so does one that is [too large unpacked](#starting-a-run).
 
 ```sh
 curl -s http://127.0.0.1:8080/v1/repositories -H 'Content-Type: application/json' -d '{"size_bytes": 48211}'
@@ -105,7 +106,7 @@ The body is a JSON object of at most 256 KiB with these fields; exactly one of `
 | Field | Required | Meaning |
 |---|---|---|
 | `agent` | yes | The name of a deployed agent definition. |
-| `workspace_repository` | one of the two | The repository the run works on, as a URL or path that the service can clone. |
+| `workspace_repository` | one of the two | The repository the run works on, as a URL (`https`, `http`, `ssh`, `git` or `file`) or an absolute path that the service can clone: a git repository, not a bundle, and [not one that was handed over](#handing-over-a-repository). |
 | `repository_id` | one of the two | The repository the run works on, as one the caller [handed over](#handing-over-a-repository). |
 | `base_commit` | yes | The commit the run starts from: its full lower-case hex id, not a branch. Of a handed-over repository, the commit that was handed over. |
 | `task` | yes | What the agent does. |
@@ -117,7 +118,7 @@ curl -s http://127.0.0.1:8080/v1/runs -H 'Content-Type: application/json' -d '{
   "base_commit": "30e65ce43cc44d196627f55174470980fe94634f", "task": "echo hello > hello.txt"}'
 ```
 
-Either way the box gets the start commit without its history, and a commit that unpacks to more than 1 GiB or 200,000 files and directories, or takes longer than 240 seconds to unpack, ends the run as `internal_error` before its agent starts.
+Either way the box gets the start commit without its history, and a commit that unpacks to more than 1 GiB or 200,000 files and directories, or takes longer than 240 seconds to unpack, ends the run as `internal_error` before its agent starts. So does a `workspace_repository` that the service cannot fetch and pack within 240 seconds. A kill ends a fetch at once.
 
 The example runs against the [scenario workspace](../GLOSSARY.md), at its pinned commit.
 
