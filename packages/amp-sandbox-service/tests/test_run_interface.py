@@ -20,7 +20,7 @@ from amp_sandbox.backend import RunOutputs, RunStatus, SandboxId
 from amp_sandbox.fake import FakeBackend
 from amp_sandbox.scenario_workspace import SCENARIO_BASE_COMMIT, build
 from amp_sandbox_service.app import OPTIONAL_FIELDS, REQUIRED_FIELDS, SCENARIOS, create_app
-from amp_sandbox_service.interface import ErrorCode
+from amp_sandbox_service.interface import HOSTS, ErrorCode
 from amp_sandbox_service.storage import InMemoryObjectStore
 from starlette.applications import Starlette
 from starlette.routing import Mount, Route
@@ -157,6 +157,11 @@ def test_a_run_has_exactly_the_documented_fields(
     assert listed == run
     [outputs] = [row["Meaning"] for row in table("A run") if row["Field"] == "`outputs`"]
     assert set(cast(dict[str, object], run["outputs"])) == set(names(outputs)) - {"null"}
+
+
+def test_every_host_name_the_service_answers_to_is_documented() -> None:
+    [row] = [row for row in table("Who may call it") if row["Header"] == "`Host`"]
+    assert set(names(row["Must be"])) == HOSTS
 
 
 def test_every_request_field_the_service_accepts_is_documented() -> None:
