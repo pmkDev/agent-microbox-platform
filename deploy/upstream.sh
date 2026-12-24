@@ -219,11 +219,18 @@ switching=""
 
 # The script's own output. A trap runs with the output of the call it interrupts, and many
 # calls here throw theirs away: way_out has to go back to this, or nobody learns how it ended.
+# A closed one (`>&-`) counts as thrown away.
+[ -e /dev/fd/1 ] || exec >/dev/null
+[ -e /dev/fd/2 ] || exec 2>/dev/null
 exec {OUT}>&1 {ERR}>&2
 
-# tell amp_info|amp_warn <text>...: on stderr. When its reader has gone (Ctrl-C ends the `tee`
-# of `2>&1 | tee log` too), on the terminal from then on, and without one nowhere.
-tell() { "$@" >&2 || { exec >/dev/tty 2>&1 && "$@"; } || exec >/dev/null 2>&1; }
+# tell <command>...: what it prints goes to stderr and, when that is not the terminal, to the
+# terminal too, if there is one. Always, because nothing here can know whether a pipe is still
+# read: Ctrl-C ends the `tee` of `2>&1 | tee log` too, and what the pipe takes just before is lost.
+tell() {
+  [ -t 2 ] || { "$@" >/dev/tty 2>&1; } 2>/dev/null || true
+  "$@" >&2 || true
+}
 
 not_back() {
   tell amp_warn "$1: real Claude may still answer, which can cost money, and an API key of your" \
@@ -234,16 +241,17 @@ not_back() {
 # On every exit, whatever its reason. First of all, signals are ignored: another Ctrl-C must not
 # stop the way back halfway and leave real Claude on. For the same reason the switch back runs
 # in a session of its own, which a terminal's Ctrl-C does not reach (helm and kubectl would
-# handle it even when it is ignored).
+# handle it even when it is ignored). TTOU would stop a background job that writes to the terminal.
 way_out() {
-  trap '' INT TERM HUP QUIT PIPE
+  trap '' INT TERM HUP QUIT PIPE TTOU
   exec 1>&"$OUT" 2>&"$ERR"
-  local was=$switching
+  local was=$switching line
   switching=""
   case $was in
     to-claude)
       tell amp_warn "switching back to the mock model; this takes up to a few minutes"
-      if setsid --wait "$AMP_ROOT/deploy/upstream.sh" mock; then
+      if setsid --wait "$AMP_ROOT/deploy/upstream.sh" mock 2>&1 |
+        while IFS= read -r line; do tell echo "$line"; done; then
         tell amp_info "The mock model is the upstream, as before."
       else
         not_back "could not switch back to the mock model"
@@ -273,12 +281,7 @@ to_mock() {
   # Whoever closes the terminal now still wants real Claude off.
   trap '' HUP PIPE
   switching=back
-  apply_mock || {
-    switching=""
-    amp_die "the switch to the mock model is not complete: real Claude may still answer" \
-      "Look: KUBECONFIG=$AMP_KUBECONFIG k3s kubectl get pods --namespace amp" \
-      "Then again: deploy/upstream.sh mock"
-  }
+  apply_mock || exit 1 # way_out says that it is not complete
   switching=""
   # It is done, also when nobody reads this any more.
   {
