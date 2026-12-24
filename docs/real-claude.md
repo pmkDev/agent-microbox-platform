@@ -29,7 +29,7 @@ What AMP does about the rest:
 - The command reads the key from the terminal only, once and without echo. It refuses one as an argument and ignores one that is piped in or in the environment (`ANTHROPIC_API_KEY`): those have been in your shell's history, a file or the process list.
 - The key is in one Secret, `amp/amp-own-api-key`, which only the key proxy's pod mounts. It goes there through a pipe: it is in no argument, environment variable, file or log, and not in Helm's records. The Secret with the dummy stays as it is.
 - The key proxy sends it to `https://api.anthropic.com` only. Agents, the PII service and the RAG agent never see it.
-- A key that Anthropic does not accept is removed again, and the mock model comes back. Until then, about a minute, model calls fail.
+- A key that Anthropic does not accept is removed again, and the mock model comes back. Until then model calls fail.
 - [`deploy/check-no-real-key.sh`](../deploy/check-no-real-key.sh) fails while the key is stored, on purpose, and names its Secret. If it names anything else, that is a leak.
 
 The test call is free and says nothing about credit: a key whose workspace cannot pay is accepted, and the first run fails.

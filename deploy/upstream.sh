@@ -236,8 +236,8 @@ to_mock() {
   announce mock
   amp_did "the upstream is $(describe mock); the credential is $AMP_DUMMY_CREDENTIAL again"
   [ -z "$own_key" ] ||
-    amp_info "Your API key is out of the cluster, but still valid. If you do not need it any more," \
-      "delete it: $KEYS_CONSOLE"
+    amp_info "Your API key is out of the cluster, which does not end it. If you do not need it any" \
+      "more, delete it: $KEYS_CONSOLE"
 }
 
 # check_settings: every ID that is missing or not of its kind, at once.

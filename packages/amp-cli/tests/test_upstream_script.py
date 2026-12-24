@@ -830,7 +830,7 @@ def test_ctrl_c_at_the_prompt_changes_nothing(cluster: Cluster) -> None:
     assert [file.name for file in cluster.configmap.iterdir()] == ["name"]
 
 
-def test_switching_back_removes_the_key_and_says_that_it_is_still_valid(
+def test_switching_back_removes_the_key_and_says_that_this_does_not_end_it(
     cluster: Cluster, key: str
 ) -> None:
     assert cluster.type_key(key)[0] == 0
@@ -839,7 +839,7 @@ def test_switching_back_removes_the_key_and_says_that_it_is_still_valid(
 
     assert status == 0, output
     assert cluster.stored() == {"amp-model-credential": "dummy-secret-0000"}
-    assert "still valid" in output
+    assert "does not end it" in output
     assert key not in output
 
 

@@ -233,7 +233,7 @@ prove_ones_own_key() {
     pod/amp-api-key-stub --timeout=120s >/dev/null
   stub="http://$(amp_kubectl get pod --namespace amp amp-api-key-stub --output jsonpath='{.status.podIP}'):8080"
   mkdir -p "$copy" "$found"
-  cp -r "$AMP_ROOT/deploy" "$copy/"
+  cp -R "$AMP_ROOT/deploy" "$copy/"
   sed -e 's/^  name: mock$/  name: anthropic/' -e "s|^  url: http://amp-mock-model.*|  url: $stub|" \
     -e '/^federation:/,$d' "$AMP_ROOT/deploy/values/key-proxy-mock.yaml" \
     >"$copy/deploy/values/key-proxy-anthropic.yaml"
