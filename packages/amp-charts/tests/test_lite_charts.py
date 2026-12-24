@@ -14,6 +14,7 @@ from typing import Any
 
 import pytest
 from amp_charts import Address, Policies, Renderer, helm_binary, state_values, workload_pods
+from amp_rag_agent.app import HOSTS as RAG_AGENT_HOSTS
 from amp_sandbox_service.interface import HOSTS
 
 API = Address("10.0.0.4")
@@ -134,3 +135,15 @@ def test_the_sandbox_service_answers_to_the_names_its_service_has(lite: list[Man
         f"{name}.{namespace}.svc.cluster.local",
     }
     assert HOSTS - {"127.0.0.1", "localhost", "[::1]"} == in_the_cluster
+
+
+def test_the_rag_agent_answers_to_the_names_its_service_has(lite: list[Manifest]) -> None:
+    metadata = find(lite, "Service", "amp-rag-agent")["metadata"]
+    name, namespace = metadata["name"], metadata["namespace"]
+    in_the_cluster = {
+        name,
+        f"{name}.{namespace}",
+        f"{name}.{namespace}.svc",
+        f"{name}.{namespace}.svc.cluster.local",
+    }
+    assert RAG_AGENT_HOSTS - {"127.0.0.1", "localhost", "[::1]"} == in_the_cluster

@@ -26,7 +26,7 @@ trap 'kill $(jobs -p) 2>/dev/null' EXIT
 
 # Not the evidence's question (docs/evidence/playwright/monitoring.cjs), so that its trace
 # is never taken for this one's.
-curl --fail --silent --show-error localhost:8081/ask -d "{\"session\": \"t2-monitoring\", \"question\": \"Ich bin Erika Mustermann (erika.mustermann@example.com). Wie hoch ist das Gehalt für die Stelle Data Scientist (w/m/d) Prognosemodelle bei Blauwalden Analytics GmbH in Altkiefern?\"}" ||
+curl --fail --silent --show-error localhost:8081/ask --header 'content-type: application/json' -d "{\"session\": \"t2-monitoring\", \"question\": \"Ich bin Erika Mustermann (erika.mustermann@example.com). Wie hoch ist das Gehalt für die Stelle Data Scientist (w/m/d) Prognosemodelle bei Blauwalden Analytics GmbH in Altkiefern?\"}" ||
   fail "the RAG agent did not answer"
 echo
 

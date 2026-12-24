@@ -157,7 +157,7 @@ AMP's own images are referenced as `localhost/amp/<name>:<tag>` with `imagePullP
 | run pods (`amp-runs`, `app.kubernetes.io/component=run`) | nobody | the PII service |
 | microVM run pods (also `app.kubernetes.io/name=amp-microvm-run`) | nobody | also HTTPS (443) to public addresses, for microbox's image pull and signature check ([ADR-0012](adr/0012-microvm-run-pods-fetch-their-image.md)) |
 | PII service | run pods, the RAG agent; in lite mode also the Worker from the node's `cni0` address, port 8080 | the key proxy, its Redis, the API server (TokenReview) |
-| RAG agent | nobody (a port-forward) | the PII service, its Postgres |
+| RAG agent | nobody ([callers](../packages/amp-rag-agent/README.md#who-may-call-it) come through a port-forward) | the PII service, its Postgres |
 | its Postgres | the RAG agent | nothing |
 | its Redis | the PII service | nothing |
 | key proxy | the PII service | its upstream: the mock model, or with `--upstream ollama` Ollama on the host's pod-network gateway (e.g. `10.42.0.1`), port 11434 only (values `upstream.egress`) |

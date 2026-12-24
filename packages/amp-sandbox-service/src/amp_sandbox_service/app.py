@@ -33,6 +33,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import cast
 
+from amp_common.callers import ProgramsOnly
 from amp_common.ids import new_run_id
 from amp_sandbox.backend import (
     AgentDefinition,
@@ -55,10 +56,11 @@ from starlette.routing import Mount, Route, Router
 from amp_sandbox_service.agents import load_agent_definitions
 from amp_sandbox_service.interface import (
     EXCEPTION_HANDLERS,
+    HOSTS,
     VERSION,
     ErrorCode,
-    ProgramsOnly,
     RefusedError,
+    refuse,
 )
 from amp_sandbox_service.repositories import REPOSITORY_TTL_S, Repositories
 from amp_sandbox_service.storage import ObjectStore
@@ -463,7 +465,7 @@ def create_app(
     )
     app = Starlette(
         routes=[Mount(f"/{VERSION}", app=operations)],
-        middleware=[Middleware(ProgramsOnly)],
+        middleware=[Middleware(ProgramsOnly, hosts=HOSTS, refuse=refuse)],
         exception_handlers=EXCEPTION_HANDLERS,
         lifespan=lifespan,
     )

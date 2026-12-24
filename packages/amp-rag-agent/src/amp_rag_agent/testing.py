@@ -1,5 +1,5 @@
-"""Test support for the RAG agent (T1): a recording tracer, scripted model replies and a
-Postgres with pgvector for the vector store contract.
+"""Test support for the RAG agent (T1): a recording tracer, scripted model replies, an agent
+that only notes what it is asked and a Postgres with pgvector for the vector store contract.
 
 Nothing here is used by the agent itself.
 """
@@ -20,7 +20,28 @@ import pytest
 from amp_pii_service.testing import Recorder
 from prometheus_client import CollectorRegistry
 
+from amp_rag_agent.agent import Answer
 from amp_rag_agent.tracing import Json, Observation, ObservationKind
+
+
+@dataclass
+class AskedAgent:
+    """In place of the agent behind ``POST /ask``: notes each question and refuses it. What
+    reaches it would have cost a model call."""
+
+    asked: list[str] = field(default_factory=lambda: [])
+
+    async def ask(self, question: str, *, session: str, visitor: str | None = None) -> Answer:
+        self.asked.append(question)
+        return Answer(
+            answer="no",
+            citations=(),
+            refused=True,
+            refusal_reason=None,
+            retrieved=(),
+            proposed_citations=0,
+            rejected_citations=0,
+        )
 
 
 @dataclass
