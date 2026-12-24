@@ -1,0 +1,133 @@
+#!/usr/bin/env bash
+# Lite mode's sidecar guard (ADR-0016): keeps each sandbox behind its own egress sidecar.
+#
+# Under `wrangler dev` a sandbox shares the network namespace of its sidecar
+# (`cloudflare/proxy-everything`). Two things there are not the agent's to reach, and no rule
+# on this machine can tell them apart: the sidecar's control port (over the namespace's own
+# loopback), and the egress ports workerd opened for other sandboxes on the bridge's gateway.
+# So the rules go into the namespace itself. The guard waits for each sidecar to start and
+# runs the sidecar image's own iptables in it, once, for connections opened inside:
+#
+#   - TCP to the control port (39001) over loopback is refused, over IPv4 and IPv6: the
+#     sidecar listens on both, and with IPv6 on this machine the namespace has ::1. workerd
+#     reaches it from outside, which is not loopback;
+#   - on the bridge's subnet, only TCP to the gateway at the sidecar's own egress port
+#     (`--http-egress-port`) and replies to connections from outside pass; the rest is refused.
+#
+# The IPv4 table is replaced in one transaction, so a control port refused over IPv4 proves
+# all of its rules. amp-sandbox-prepare waits in every sandbox until the port is refused over
+# IPv4 and IPv6 and fails the start otherwise, before the agent's first command. If this
+# guard is not running, no agent runs. A sandbox cannot undo the rules: only the sidecar
+# holds NET_ADMIN over the namespace.
+#
+#   deploy/lite-sidecar-guard.sh <command> [<argument>...]
+#
+# starts the guard in the background and becomes the command (wrangler dev). Both are in one
+# process group; the guard ends with the command. It needs what the command needs: Docker.
+set -euo pipefail
+
+# The sidecar's control port, as the workerd of the pinned wrangler starts it (also in
+# deploy/lite-firewall.sh and workers/sandbox/container/amp-sandbox-prepare).
+CONTROL_PORT=39001
+# Every egress sidecar of the Worker in workers/sandbox, as workerd names them.
+SIDECAR_NAME='-amp-sandbox-RunSandbox-.*-proxy$'
+
+guard_log() { printf '[amp-lite-guard] %s\n' "$*"; }
+
+# The start of both filter tables: no way to the control port over loopback.
+guard_rules_control_port() {
+  printf '%s\n' \
+    '*filter' \
+    ':INPUT ACCEPT [0:0]' \
+    ':FORWARD ACCEPT [0:0]' \
+    ':OUTPUT ACCEPT [0:0]' \
+    "-A OUTPUT -o lo -p tcp -m tcp --dport $CONTROL_PORT -j REJECT --reject-with tcp-reset"
+}
+
+# The IPv6 filter table of a sidecar's namespace, which has no address but ::1.
+guard_rules6() {
+  guard_rules_control_port
+  echo COMMIT
+}
+
+# The IPv4 filter table: guard_rules <gateway> <subnet> <egress port>
+guard_rules() {
+  guard_rules_control_port
+  printf '%s\n' \
+    '-A OUTPUT -o lo -j ACCEPT' \
+    "-A OUTPUT -d $2 -m conntrack --ctdir REPLY -j ACCEPT" \
+    "-A OUTPUT -d $1/32 -p tcp -m tcp --dport $3 -j ACCEPT" \
+    "-A OUTPUT -d $2 -j REJECT" \
+    'COMMIT'
+}
+
+# Seal one sidecar. Its control port answers only after it wrote its own rules (mangle
+# table), so nothing here gets in their way.
+guard_seal() {
+  local id=$1 gateway args port="" subnet="" i
+  mapfile -t args < <(docker inspect --type container \
+    --format '{{.NetworkSettings.Networks.bridge.Gateway}}{{range .Args}}{{"\n"}}{{.}}{{end}}' "$id")
+  gateway=${args[0]:-}
+  for ((i = 1; i < ${#args[@]} - 1; i++)); do
+    case ${args[i]} in
+      --http-egress-port) port=${args[i + 1]} ;;
+      --docker-gateway-cidr) subnet=${args[i + 1]} ;;
+    esac
+  done
+  if ! [[ $gateway =~ ^[0-9]+(\.[0-9]+){3}$ && $subnet =~ ^[0-9]+(\.[0-9]+){3}/[0-9]+$ && $port =~ ^[1-9][0-9]*$ ]]; then
+    guard_log "NOT sealed: ${id:0:12}: gateway '$gateway', subnet '$subnet', egress port '$port'"
+    return 1
+  fi
+  # shellcheck disable=SC2016 # expanded in the sidecar
+  if docker exec "$id" sh -c '
+    tries=0
+    until wget -q -T 2 -O /dev/null "http://127.0.0.1:$1/ca" 2>/dev/null; do
+      iptables-save -t filter 2>/dev/null | grep -q -- "--dport $1 " && exit 0
+      tries=$((tries + 1))
+      [ "$tries" -lt 100 ] || { echo "the control port never answered" >&2; exit 1; }
+      sleep 0.1
+    done
+    if [ -e /proc/net/if_inet6 ]; then printf "%s\n" "$3" | ip6tables-restore || exit 1; fi
+    printf "%s\n" "$2" | iptables-restore' \
+    sh "$CONTROL_PORT" "$(guard_rules "$gateway" "$subnet" "$port")" "$(guard_rules6)"; then
+    guard_log "sealed: ${id:0:12}, egress port $port"
+  else
+    guard_log "NOT sealed: ${id:0:12}, egress port $port"
+    return 1
+  fi
+}
+
+# Seal every sidecar that runs and every one that starts, while process $1 lives.
+guard_watch() {
+  local parent=$1 id name since events status
+  while kill -0 "$parent" 2>/dev/null; do
+    since=$(date +%s)
+    exec 3< <(exec docker events --since "$since" --filter type=container --filter event=start \
+      --format '{{.Actor.ID}} {{.Actor.Attributes.name}}')
+    events=$!
+    # What started before the events do; sealing twice changes nothing.
+    for id in $(docker ps --quiet --no-trunc --filter "name=$SIDECAR_NAME"); do
+      guard_seal "$id" &
+    done
+    while kill -0 "$parent" 2>/dev/null; do
+      status=0
+      read -r -t 2 -u 3 id name || status=$?
+      if [ "$status" = 0 ]; then
+        if [[ $name =~ $SIDECAR_NAME ]]; then guard_seal "$id" & fi
+      elif [ "$status" -le 128 ]; then
+        guard_log "docker events ended; connecting again"
+        break
+      fi
+    done
+    kill "$events" 2>/dev/null || true
+    exec 3<&-
+    sleep 1
+  done
+}
+
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then
+  [ $# -gt 0 ] || { echo "Usage: deploy/lite-sidecar-guard.sh <command> [<argument>...]" >&2; exit 2; }
+  set +e # in the guard only one sidecar's failure ends, never the watch
+  guard_watch $$ &
+  exec "$@"
+fi

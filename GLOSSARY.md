@@ -11,6 +11,7 @@ Terms from agent-microbox (box, runtime, agent, profile, project policy, placeho
 | **Full mode** | AMP with microVM boxes on a KVM host (k3s in WSL2). | |
 | **Lite mode** | AMP with containers through the Cloudflare Sandbox SDK: under `wrangler dev` with Docker locally, on Cloudflare for the live demo. Isolates less than full mode, and says so. | demo mode |
 | **Outbound handler** | The Worker code that receives a lite-mode sandbox's HTTP or HTTPS request for a host and decides it: the model host's handler injects the credential, every other host's records a denial and fails the request. | egress proxy |
+| **Sidecar guard** | In local lite mode, the script next to `wrangler dev` that puts firewall rules into the network namespace of each sandbox's egress sidecar, so the sandbox stays behind its own ([ADR-0016](docs/adr/0016-seal-each-sandbox-inside-its-sidecars-namespace.md)). | |
 | **Forwarder** | Container next to microbox in a run's pod. The box reaches it on loopback; it attaches the run id and the pod's identity and passes model calls to the PII service. | sidecar proxy (ambiguous) |
 | **Run pod** | The pod of a run's Kubernetes Job in full mode (namespace `amp-runs`): the policy gate, the forwarder and microbox with `/dev/kvm`. One per run, gone after it. | run container |
 | **Policy gate** | A run pod's first init container: it lets the run start only once the pod's NetworkPolicy is enforced (an address every run pod is denied no longer answers). | |
