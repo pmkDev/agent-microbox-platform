@@ -237,7 +237,7 @@ not_back() {
 # handle it even when it is ignored).
 way_out() {
   trap '' INT TERM HUP QUIT PIPE
-  exec >&"$OUT" 2>&"$ERR"
+  exec 1>&"$OUT" 2>&"$ERR"
   local was=$switching
   switching=""
   case $was in
