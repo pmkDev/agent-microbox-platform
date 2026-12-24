@@ -30,5 +30,5 @@ Rejected:
 
 - New trusted code: one shell script and a check in the sandbox image. No new privilege: the guard runs as the user who runs `wrangler dev`, with the Docker access that already has, not as root.
 - The guard depends on what the pinned workerd does: the sidecars' names, the two arguments, the port, and `iptables` and `wget` in the sidecar image. If a new wrangler changes one of them, runs fail to start or T2 fails; no run is silently unsealed, except if workerd moved the control port, which T2 checks (`test_the_sidecars_control_port_answers_this_machine_and_no_one_else`).
-- The live demo uses the same sandbox image. There is no sidecar on Cloudflare; the check passes at once when nothing answers on the sandbox's port 39001, and would fail every run if something did.
+- The live demo uses the same sandbox image. The sidecar belongs to `wrangler dev`, so on Cloudflare nothing should answer on the sandbox's port 39001 and the check passes at once. That is not tested before a deploy; if something did answer, every run of the demo would fail to start, and the test after the deploy (`deployed_live_demo.py`) would show it.
 - The user's own containers on the default bridge are not sealed and can still connect to a sandbox's egress port ([limits](../limits.md#lite-mode-limits)).
