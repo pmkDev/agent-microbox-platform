@@ -6,13 +6,14 @@ hostile bundles are built the same way, not with the code under test.
 
 import contextlib
 import hashlib
+import socket
 import stat
 import subprocess
 import zlib
 from pathlib import Path
 
 import pytest
-from amp_sandbox.backend import BackendError
+from amp_sandbox.backend import AgentDefinition, BackendError, RunRequest
 from amp_sandbox.testing.contract import git
 from amp_sandbox.workspace import (
     MAX_FILES,
@@ -24,6 +25,7 @@ from amp_sandbox.workspace import (
     bundle_commit,
     bundle_start_commit,
     unpack_start_commit,
+    workspace_bundle,
 )
 
 OLD_SECRET = "dummy-old-secret-0000"  # noqa: S105 - planted, an obvious dummy
@@ -358,6 +360,38 @@ def test_a_small_tree_of_countless_empty_directories_is_refused(tmp_path: Path) 
 
     with pytest.raises(WorkspaceTooLargeError, match="directories"):
         unpack(tmp_path / "w.bundle", start, tmp_path / "box")
+
+
+def request_for(repository: str, base_commit: str) -> RunRequest:
+    return RunRequest(
+        run_id="r",
+        agent=AgentDefinition(name="a", image="i", profiles=(), secret_source="key-proxy"),
+        workspace_repository=repository,
+        base_commit=base_commit,
+        task="true",
+    )
+
+
+def test_a_repository_that_takes_too_long_to_fetch_is_given_up(tmp_path: Path) -> None:
+    with socket.create_server(("127.0.0.1", 0)) as silent:
+        url = f"git://127.0.0.1:{silent.getsockname()[1]}/repository"
+        with (
+            pytest.raises(WorkspaceTooLargeError, match="1 seconds"),
+            workspace_bundle(request_for(url, ID), 1024, max_seconds=1),
+        ):
+            pass
+
+
+@pytest.mark.parametrize("spelling", ["{}", "file://{}"])
+def test_a_bundle_is_no_repository_to_fetch(repo: Path, tmp_path: Path, spelling: str) -> None:
+    """git would clone one. A bundle is what a caller hands over, so only
+    ``unpack_start_commit`` reads it."""
+    bundle = tmp_path / "w.bundle"
+    git(repo, "bundle", "create", "--quiet", str(bundle), "main")
+    request = request_for(spelling.format(bundle), git(repo, "rev-parse", "HEAD").strip())
+
+    with pytest.raises(GitError), workspace_bundle(request, 1024 * 1024):
+        pass
 
 
 def number(value: int) -> bytes:

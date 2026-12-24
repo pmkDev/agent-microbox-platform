@@ -271,6 +271,30 @@ def test_a_bad_agent_definition_file_stops_startup(
         create_app(agents_file=path, backend=backend, store=InMemoryObjectStore())
 
 
+@pytest.fixture
+def silent_repository() -> Iterator[str]:
+    """The URL of a git server that takes connections and never answers."""
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+        yield f"git://127.0.0.1:{listener.getsockname()[1]}/repository"
+
+
+def test_a_kill_ends_a_run_whose_repository_is_still_being_fetched(
+    client: TestClient, workspace: tuple[str, str], silent_repository: str
+) -> None:
+    """The service does this itself, before there is a sandbox to destroy."""
+    endless = run_body((silent_repository, workspace[1]))
+    # As many as the service runs at once.
+    run_ids = [client.post("/v1/runs", json=endless).json()["run_id"] for _ in range(2)]
+    time.sleep(0.5)
+
+    client.post("/v1/kill")
+
+    assert [wait_for(client, run_id)["status"] for run_id in run_ids] == ["killed", "killed"]
+    client.post("/v1/kill/release")
+    after = client.post("/v1/runs", json=run_body(workspace)).json()["run_id"]
+    assert wait_for(client, after)["status"] == "succeeded"
+
+
 def test_an_unknown_run_is_not_found(client: TestClient) -> None:
     assert client.get("/v1/runs/20261219T000000Z-0000000000000000").status_code == 404
 

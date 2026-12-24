@@ -15,6 +15,7 @@ import httpx2
 import pytest
 from amp_sandbox.backend import BackendError, ExecResult, RunRequest, SandboxId
 from amp_sandbox.fake import FakeBackend
+from amp_sandbox.testing.contract import git
 from amp_sandbox.workspace import bundle_start_commit
 from amp_sandbox_service.agents import load_agent_definitions
 from amp_sandbox_service.app import create_app
@@ -234,6 +235,120 @@ def test_a_run_names_exactly_one_repository(
 
     assert (refused.status_code, refused.json()["code"]) == (422, "invalid_request")
     assert "either workspace_repository or repository_id" in refused.json()["error"]
+
+
+# --- Only by its id, never by where it lies ------------------------------------------------
+
+
+def by_path(handover: Path, bundle: Path) -> str:
+    return str(bundle)
+
+
+def by_url(handover: Path, bundle: Path) -> str:
+    return bundle.as_uri()
+
+
+def by_encoded_url(handover: Path, bundle: Path) -> str:
+    return "file://" + "".join(f"%{byte:02x}" for byte in str(bundle).encode())
+
+
+def by_detour(handover: Path, bundle: Path) -> str:
+    return f"{handover.parent}/x/../{handover.name}/./{bundle.relative_to(handover)}"
+
+
+def by_link(handover: Path, bundle: Path) -> str:
+    link = handover.parent / "link"
+    link.symlink_to(handover)
+    return str(link / bundle.relative_to(handover))
+
+
+def by_the_processs_root(handover: Path, bundle: Path) -> str:
+    return f"/proc/self/root{bundle}"
+
+
+def by_a_name_git_completes(handover: Path, bundle: Path) -> str:
+    return str(bundle.with_suffix(""))
+
+
+def the_storage_itself(handover: Path, bundle: Path) -> str:
+    return str(handover)
+
+
+def relative(handover: Path, bundle: Path) -> str:
+    return f"../../../../../../../../../..{bundle}"
+
+
+SPELLINGS = [
+    by_path,
+    by_url,
+    by_encoded_url,
+    by_detour,
+    by_link,
+    by_the_processs_root,
+    by_a_name_git_completes,
+    the_storage_itself,
+    relative,
+]
+
+
+@pytest.mark.parametrize("spelling", SPELLINGS)
+def test_a_run_cannot_name_a_repository_by_its_place_in_the_storage(
+    client: TestClient,
+    handover: Path,
+    bundle: tuple[bytes, str],
+    spelling: Callable[[Path, Path], str],
+) -> None:
+    """Else a caller could give the service's own git what was not checked yet, or what
+    another caller handed over."""
+    lies_at = handover / hand_over(client, bundle[0]) / "workspace.bundle"
+    assert lies_at.exists()
+    body = run_on("", bundle[1]) | {
+        "repository_id": None,
+        "workspace_repository": spelling(handover, lies_at),
+    }
+
+    refused = client.post("/v1/runs", json=body)
+
+    assert (refused.status_code, refused.json()["code"]) == (422, "invalid_request")
+    assert client.get("/v1/runs").json() == []
+
+
+def test_a_half_uploaded_repository_starts_no_run(
+    agents_file: Path,
+    backend: FakeBackend,
+    handover: Path,
+    workspace: tuple[str, str],
+    tmp_path: Path,
+    serve: Callable[[ASGIApp], int],
+) -> None:
+    """One byte short, the whole bundle is on disk and nothing of it was checked: this one
+    holds a branch, which git would clone."""
+    file = tmp_path / "branch.bundle"
+    git(tmp_path / "workspace", "bundle", "create", "--quiet", str(file), "main")
+    content = file.read_bytes()
+    app = create_app(
+        agents_file=agents_file, backend=backend, store=InMemoryObjectStore(), handover=handover
+    )
+    port = serve(app)
+    base = f"http://127.0.0.1:{port}/v1"
+    announced = httpx2.post(f"{base}/repositories", json={"size_bytes": len(content) + 1})
+    repository_id = announced.json()["repository_id"]
+    lies_at = handover / repository_id / "workspace.bundle"
+
+    with socket.create_connection(("127.0.0.1", port), timeout=10) as connection:
+        connection.sendall(
+            f"PUT /v1/repositories/{repository_id} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n"
+            f"Content-Length: {len(content) + 1}\r\n\r\n".encode()
+            + content
+        )
+        until(lambda: lies_at.exists())
+        by_id = run_on(repository_id, workspace[1])
+        by_place = by_id | {"repository_id": None, "workspace_repository": str(lies_at)}
+
+        refused = [httpx2.post(f"{base}/runs", json=body) for body in (by_id, by_place)]
+
+    codes = [(answer.status_code, answer.json().get("code")) for answer in refused]
+    assert codes == [(404, "unknown_repository"), (422, "invalid_request")]
 
 
 # --- It is removed, however its run ends --------------------------------------------------
