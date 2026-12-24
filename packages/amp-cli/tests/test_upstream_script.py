@@ -468,7 +468,7 @@ def amp_run_shows(cluster: Cluster, tmp_path: Path) -> str:
         upstream_dir=cluster.configmap,
     )
     err = io.StringIO()
-    with TestClient(app) as client:
+    with TestClient(app, base_url="http://127.0.0.1") as client:
         argv = ["run", "--agent", "claude-code", "--workspace", "file:///nowhere"]
         argv += ["--base", "0" * 40, "--task", "true"]
         main(argv, client=client, out=io.StringIO(), err=err)  # type: ignore[arg-type]

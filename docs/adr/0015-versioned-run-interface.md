@@ -2,6 +2,7 @@
 
 - Status: accepted (maintainer decisions: the boundary and the direction of the dependency in the grilling sessions of 2026-12-22 and 2026-12-23, the rules for what may change within version 1 on 2026-12-24; ticket [#51](https://github.com/pmkDev/agent-microbox-platform/issues/51))
 - Date: 2026-12-24
+- Amended: 2026-12-24, a web page is not a caller (ticket [#78](https://github.com/pmkDev/agent-microbox-platform/issues/78), below)
 - Spec: [Two layers and one interface](../spec/repository-runs.md#two-layers-and-one-interface); builds on [ADR-0001](0001-separate-repository-pinned-microbox.md)
 
 ## Context
@@ -19,11 +20,13 @@ The sandbox service's HTTP API was made for the `amp` command. It had no version
 - **A refusal has a code.** Callers go by `code`, people read `error`.
 - **A test holds the page and the service together.** It reads the page's tables and asks the service for every operation, field, status, output and error in them, and fails when the service has one that the page lacks. The rules for the version are prose, which no test reads.
 - **Who may reach it does not change:** the local machine only, through a port-forward. No pod may, a run pod least of all, or an agent could start runs. Login and remote access need a decision of their own.
+- **A web page is not a caller** ([#78](https://github.com/pmkDev/agent-microbox-platform/issues/78)). "The local machine only" means its programs: a page open in a browser there could reach the port as well. The service refuses a request that a browser marks as coming from a page, one for a host name that is not the service's, and a `POST` body that is not marked as JSON ([Who may call it](../run-interface.md#who-may-call-it)). These rules belong to version 1 from the start: they were merged before any caller outside this repository used the interface. Added later, they would refuse what version 1 accepts, and need version 2.
 
 Rejected:
 - The version in a header or a media type: easy to forget, and a request without it needs a default, which is the unversioned interface again.
 - Keeping the old paths as an alias: nobody outside this repository uses them.
 - An OpenAPI document as the contract: it does not say what a status means or what a caller may rely on, so the page would be needed beside it. It can be generated later without changing the interface.
+- The browser's own protection alone: CORS keeps a page from reading an answer but still sends a simple request, a rebound name passes it, and Local Network Access differs between browsers and versions and is a prompt the user can accept.
 - A Python client package shared with the factory: the factory would depend on AMP's code and release cycle instead of on the interface.
 
 ## Consequences

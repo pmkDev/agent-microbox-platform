@@ -1,8 +1,13 @@
-"""The run interface's version and its refusals (``docs/run-interface.md``, ADR-0015).
+"""The run interface's version, its callers and its refusals (``docs/run-interface.md``,
+ADR-0015).
 
 Every operation's path starts with the version (``/v1/runs``). A path that names another
 version, or none, is refused with the versions this service speaks, so a caller built for
 another version learns why instead of getting an answer it misreads.
+
+There is no login, and a browser on the same machine reaches a loopback port too. So
+:class:`ProgramsOnly` refuses, before anything else looks at a request, what only a browser
+sends for a web page, and what only a browser can be tricked into.
 """
 
 import re
@@ -10,15 +15,34 @@ from collections.abc import Awaitable, Callable
 from enum import Enum
 from typing import cast
 
+from starlette.datastructures import Headers
 from starlette.exceptions import HTTPException
 from starlette.requests import Request
 from starlette.responses import JSONResponse
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 #: The version of the run interface this service speaks: the first segment of every path.
 VERSION = "v1"
 
 #: What looks like a version, known or not: v2, V1, v1.1, v1beta.
 _VERSION_SEGMENT = re.compile(r"[vV][0-9].*")
+
+#: The names a program reaches the service by, all documented in docs/run-interface.md: this
+#: machine's loopback (a port-forward) and the Service's names in the cluster. A web page
+#: whose own name was pointed at this machine (DNS rebinding) comes with that name.
+HOSTS = frozenset(
+    {
+        "127.0.0.1",
+        "localhost",
+        "[::1]",
+        "amp-sandbox-service",
+        "amp-sandbox-service.amp",
+        "amp-sandbox-service.amp.svc",
+        "amp-sandbox-service.amp.svc.cluster.local",
+    }
+)
+#: A Host header: a name or an address, and any port (a port-forward may choose its own).
+_HOST = re.compile(r"(\[[^\]]*\]|[^:]*)(?::[0-9]+)?")
 
 
 class ErrorCode(Enum):
@@ -27,6 +51,9 @@ class ErrorCode(Enum):
     A caller tells refusals apart by the code, so one never changes within a version.
     """
 
+    FROM_WEB_PAGE = ("from_web_page", 403)
+    UNKNOWN_HOST = ("unknown_host", 403)
+    WRONG_CONTENT_TYPE = ("wrong_content_type", 415)
     UNKNOWN_VERSION = ("unknown_version", 404)
     UNKNOWN_OPERATION = ("unknown_operation", 404)
     METHOD_NOT_ALLOWED = ("method_not_allowed", 405)
@@ -55,6 +82,45 @@ def _answer(reason: ErrorCode, message: str, **more: object) -> JSONResponse:
     return JSONResponse(
         {"error": message, "code": reason.code, **more}, status_code=reason.http_status
     )
+
+
+class ProgramsOnly:
+    """Refuses requests a web page could have caused; the rest goes on to the service."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self._app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "http":
+            refusal = _not_from_a_program(str(scope["method"]), Headers(scope=scope))
+            if refusal is not None:
+                await refusal(scope, receive, send)
+                return
+        await self._app(scope, receive, send)
+
+
+def _not_from_a_program(method: str, headers: Headers) -> JSONResponse | None:
+    """The refusal of a request with these headers, or None when a program sent it."""
+    # Sec-Fetch-Site is "none" when the user typed the address: no page is involved.
+    if "origin" in headers or headers.get("sec-fetch-site", "none") != "none":
+        return _answer(
+            ErrorCode.FROM_WEB_PAGE,
+            "the request comes from a web page: only programs may use this service",
+        )
+    hosts = headers.getlist("host")
+    host = _HOST.fullmatch(hosts[0]) if len(hosts) == 1 else None
+    if host is None or host.group(1).lower() not in HOSTS:
+        return _answer(
+            ErrorCode.UNKNOWN_HOST,
+            "the service does not go by this host name: use 127.0.0.1 or localhost",
+        )
+    has_body = "transfer-encoding" in headers or headers.get("content-length", "0") != "0"
+    media_type = headers.get("content-type", "").split(";", 1)[0].strip().lower()
+    if method == "POST" and has_body and media_type != "application/json":
+        return _answer(
+            ErrorCode.WRONG_CONTENT_TYPE, "a body needs the header Content-Type: application/json"
+        )
+    return None
 
 
 async def _refused(_: Request, error: Exception) -> JSONResponse:

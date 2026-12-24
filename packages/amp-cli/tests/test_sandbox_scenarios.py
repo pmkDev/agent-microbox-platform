@@ -56,7 +56,8 @@ def client(tmp_path: Path) -> Iterator[TestClient]:
     agents.write_text(AGENTS_TOML)
     backend = FakeBackend(model_credential="dummy-planted-credential-0000", wall_clock_limit_s=60)
     with TestClient(
-        create_app(agents_file=agents, backend=backend, store=InMemoryObjectStore())
+        create_app(agents_file=agents, backend=backend, store=InMemoryObjectStore()),
+        base_url="http://127.0.0.1",
     ) as c:
         yield c
 
@@ -186,7 +187,8 @@ def claude_client(tmp_path: Path) -> Iterator[TestClient]:
     agents.write_text(CLAUDE_AGENTS_TOML)
     backend = FakeBackend(model_credential="dummy-planted-credential-0000", wall_clock_limit_s=60)
     with TestClient(
-        create_app(agents_file=agents, backend=backend, store=InMemoryObjectStore())
+        create_app(agents_file=agents, backend=backend, store=InMemoryObjectStore()),
+        base_url="http://127.0.0.1",
     ) as c:
         yield c
 

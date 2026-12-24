@@ -14,6 +14,7 @@ from typing import Any
 
 import pytest
 from amp_charts import Address, Policies, Renderer, helm_binary, state_values, workload_pods
+from amp_sandbox_service.interface import HOSTS
 
 API = Address("10.0.0.4")
 API_PORT = 6443
@@ -121,3 +122,15 @@ def test_with_ollama_lite_mode_reaches_ollama_through_the_pii_service_and_the_ke
     assert not policies.connects(pods["amp-pii-service"], NODE_BRIDGE, OLLAMA_PORT)
     config = find(manifests, "ConfigMap", "amp-key-proxy")["data"]["config.toml"]
     assert f'url = "http://{NODE_BRIDGE.ip}:{OLLAMA_PORT}"' in config
+
+
+def test_the_sandbox_service_answers_to_the_names_its_service_has(lite: list[Manifest]) -> None:
+    metadata = find(lite, "Service", "amp-sandbox-service")["metadata"]
+    name, namespace = metadata["name"], metadata["namespace"]
+    in_the_cluster = {
+        name,
+        f"{name}.{namespace}",
+        f"{name}.{namespace}.svc",
+        f"{name}.{namespace}.svc.cluster.local",
+    }
+    assert HOSTS - {"127.0.0.1", "localhost", "[::1]"} == in_the_cluster

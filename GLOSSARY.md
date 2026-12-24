@@ -26,7 +26,7 @@ Terms from agent-microbox (box, runtime, agent, profile, project policy, placeho
 | **Scenario** | One entry of the fixed catalog: (a) forbidden host, (b) key hunt, (c) PII round trip, (d) coding task. Run by `amp run`, the smoke test, CI and the live demo. | demo case |
 | **Scripted agent** | A fixed shell script run as the task under the `scripted` agent definition, standing in for an agent in scenarios (a), (b) and (d). | fake agent |
 | **Scenario workspace** | The small repository with a pinned commit that the sandbox scenarios run against, built into the sandbox service image (`amp_sandbox.scenario_workspace`). | |
-| **T1, T2, T3** | AMP's test layers: T1 needs nothing, T2 needs KVM or Docker and a local k3s, T3 needs real Claude through federated credentials. | L1-L3 (agent-microbox's layers) |
+| **T1, T2, T3** | AMP's test layers: T1 needs no cluster, no KVM and no real model (some of its tests need Docker or a local browser), T2 needs KVM or Docker and a local k3s, T3 needs real Claude through federated credentials. | L1-L3 (agent-microbox's layers) |
 | **Evidence** | Proof artefacts in the repo (recordings, screenshots, event files, eval reports) under `docs/evidence/`. | |
 | **Corpus** | The invented job postings (about 200, German and English) the RAG agent answers from by default, with planted, labelled PII that doubles as the PII eval dataset. `packages/amp-corpus`. | dataset (when the postings are meant) |
 | **Baseline** | The committed metrics an eval must keep, within a tolerance, for one dataset. Measured with `amp eval <dataset> --write-baseline`; it moves only in a reviewed change. | threshold |
