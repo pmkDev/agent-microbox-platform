@@ -141,11 +141,39 @@ def test_the_readmes_question_is_answered(agent: AskedAgent) -> None:
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     [command] = re.findall(r"^curl .*localhost:8081/ask.*$", readme, re.MULTILINE)
 
+    _run_against(agent, command)
+
+    assert len(agent.asked) == 1
+
+
+def test_the_question_setup_prints_is_answered(agent: AskedAgent) -> None:
+    """The ``curl`` command ``./setup`` ends with, copied from what it prints. Only the
+    printing statement of ``setup`` runs here."""
+    lines = (ROOT / "setup").read_text(encoding="utf-8").splitlines()
+    [at] = [number for number, line in enumerate(lines) if "localhost:8081/ask" in line]
+    first = next(n for n in range(at, -1, -1) if lines[n].startswith("amp_look "))
+    last = next(n for n in range(at, len(lines)) if not lines[n].endswith("\\"))
+    statement = "\n".join(lines[first : last + 1])
+    printed = subprocess.run(  # noqa: S603
+        ["bash", "-c", 'AMP_ROOT=$1; . "$AMP_ROOT/deploy/lib.sh"; eval "$2"', "setup",  # noqa: S607
+         str(ROOT), statement],
+        check=True, timeout=60, capture_output=True, text=True,
+    ).stdout  # fmt: skip
+
+    [command] = [line for line in printed.splitlines() if "localhost:8081/ask" in line]
+    _run_against(agent, command.strip().removeprefix("look:").strip())
+
+    assert agent.asked == [
+        "Wie hoch ist das Gehalt für die Stelle Projektleiter:in Tiefbau (m/w/d) bei "
+        "Kranichsand Logistik AG in Ostwaldenau?"
+    ]
+
+
+def _run_against(agent: AskedAgent, command: str) -> None:
+    """Runs a documented command in a shell, against the agent on a port of its own."""
     with serve_asgi(create_app(cast(RagAgent, agent))) as url:
         command = command.replace("localhost:8081", url.removeprefix("http://"))
         subprocess.run(["bash", "-c", command], check=True, timeout=60, capture_output=True)  # noqa: S603, S607
-
-    assert len(agent.asked) == 1
 
 
 @pytest.mark.parametrize(
