@@ -6,6 +6,7 @@ Terms from agent-microbox (box, runtime, agent, profile, project policy, placeho
 |---|---|---|
 | **AMP** | Agent Microbox Platform, this repository and the platform it sets up. | |
 | **Run** | One task executed by one agent in one sandbox, started through the sandbox service. Identified by a run id. | job (except the Kubernetes object) |
+| **Run interface** | The versioned HTTP interface of the sandbox service (`/v1`, [docs/run-interface.md](docs/run-interface.md)), through which everything outside AMP starts and reads runs. | sandbox service API |
 | **Sandbox backend** | An implementation of the `SandboxBackend` interface (start, exec, collect, destroy): microVM through agent-microbox, or container through the Cloudflare Sandbox SDK. | |
 | **Full mode** | AMP with microVM boxes on a KVM host (k3s in WSL2). | |
 | **Lite mode** | AMP with containers through the Cloudflare Sandbox SDK: under `wrangler dev` with Docker locally, on Cloudflare for the live demo. Isolates less than full mode, and says so. | demo mode |

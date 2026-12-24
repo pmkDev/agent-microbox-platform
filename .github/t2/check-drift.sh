@@ -19,7 +19,7 @@ workspace=/tmp/t2-drift-workspace
 
 diagnose() {
   echo "--- runs"
-  curl --silent localhost:18080/runs | python3 -c 'import collections, json, sys; print(collections.Counter((r["scenario"], r["status"], r["error"]) for r in json.load(sys.stdin)))' || true
+  curl --silent localhost:18080/v1/runs | python3 -c 'import collections, json, sys; print(collections.Counter((r["scenario"], r["status"], r["error"]) for r in json.load(sys.stdin)))' || true
   echo "--- exporter"
   curl --silent localhost:19464/metrics | grep -E '^amp_(drift|exporter_parse)' || true
   echo "--- Prometheus"
@@ -46,7 +46,7 @@ echo "workspace $workspace at $base"
 submit() {
   python3 -c 'import json, sys; print(json.dumps({"agent": "claude-code", "workspace_repository": sys.argv[1], "base_commit": sys.argv[2], "task": sys.argv[3], "scenario": sys.argv[4]}))' \
     "$workspace" "$base" "$1" "$scenario" |
-    curl --fail --silent --show-error --header 'content-type: application/json' --data-binary @- localhost:18080/runs |
+    curl --fail --silent --show-error --header 'content-type: application/json' --data-binary @- localhost:18080/v1/runs |
     python3 -c 'import json, sys; print(json.load(sys.stdin)["run_id"])'
 }
 
@@ -55,7 +55,7 @@ wait_done() {
   local id status
   for id in "$@"; do
     for _ in $(seq 120); do
-      status=$(curl --fail --silent "localhost:18080/runs/$id" | python3 -c 'import json, sys; print(json.load(sys.stdin)["status"])')
+      status=$(curl --fail --silent "localhost:18080/v1/runs/$id" | python3 -c 'import json, sys; print(json.load(sys.stdin)["status"])')
       [ "$status" != running ] && break
       sleep 1
     done
@@ -75,7 +75,7 @@ reach() {
 
 # ./setup stores one run of every catalog scenario per setup run (its smoke step), so the
 # scenario may have runs already: the drift run's baseline is those plus the seeds.
-stored=$(curl --fail --silent localhost:18080/runs | python3 -c 'import json, sys; print(sum(r["scenario"] == sys.argv[1] for r in json.load(sys.stdin)))' "$scenario")
+stored=$(curl --fail --silent localhost:18080/v1/runs | python3 -c 'import json, sys; print(sum(r["scenario"] == sys.argv[1] for r in json.load(sys.stdin)))' "$scenario")
 expected=$((stored + seeds - 1))
 [ "$expected" -le 50 ] || expected=50
 echo "$stored stored runs of $scenario before the seeds"

@@ -37,6 +37,7 @@ import httpx2
 from amp_common.keys import KEY_HUNT_PATTERN
 from amp_sandbox.backend import DUMMY_MODEL_KEY
 
+from amp_cli.run_interface import RUN_INTERFACE
 from amp_cli.scenarios import Check, ScenarioError
 
 #: The agent definition the scripted agents run as (deploy/charts/amp-sandbox-service).
@@ -165,7 +166,7 @@ def execute(
     """
     accepted = _json(
         http.post(
-            "/runs",
+            f"{RUN_INTERFACE}/runs",
             json={
                 "agent": agent,
                 "workspace_repository": workspace,
@@ -182,11 +183,11 @@ def execute(
         if time.monotonic() > deadline:
             raise ScenarioError(f"run {run_id} still running after {timeout}s")
         time.sleep(_POLL_INTERVAL_S)
-        run = _json(http.get(f"/runs/{run_id}"))
-    events_answer = http.get(f"/runs/{run_id}/outputs/events")
+        run = _json(http.get(f"{RUN_INTERFACE}/runs/{run_id}"))
+    events_answer = http.get(f"{RUN_INTERFACE}/runs/{run_id}/outputs/events")
     if events_answer.status_code != 200:
         raise ScenarioError(f"run {run_id} has no event file: {run}")
-    patch_answer = http.get(f"/runs/{run_id}/outputs/patch")
+    patch_answer = http.get(f"{RUN_INTERFACE}/runs/{run_id}/outputs/patch")
     patch = patch_answer.text if patch_answer.status_code == 200 else ""
     events = [cast(dict[str, object], json.loads(line)) for line in events_answer.text.splitlines()]
     return RunResult(run=run, events=events, patch=patch)

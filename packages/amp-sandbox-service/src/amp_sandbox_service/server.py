@@ -47,7 +47,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument(
         "--upstream-dir",
         type=Path,
-        help="directory with the files name and leaving: the key proxy's upstream (GET /upstream)",
+        help="the files name and leaving: the key proxy's upstream (GET /v1/upstream)",
     )
     parser.add_argument("--wall-clock-limit", type=float, default=1800.0, help="seconds")
     parser.add_argument("--host", default="127.0.0.1")

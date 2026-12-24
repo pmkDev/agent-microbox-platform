@@ -2,9 +2,7 @@
 
 import dataclasses
 import json
-import subprocess
 import time
-from collections.abc import Iterator
 from pathlib import Path
 from typing import cast
 
@@ -29,53 +27,6 @@ secret_source = "key-proxy"
 """
 
 
-def git(cwd: Path, *args: str) -> str:
-    done = subprocess.run(  # noqa: S603
-        ["git", "-c", "core.hooksPath=/dev/null", *args],  # noqa: S607
-        cwd=cwd,
-        check=True,
-        capture_output=True,
-        text=True,
-    )
-    return done.stdout.strip()
-
-
-@pytest.fixture
-def workspace(tmp_path: Path) -> tuple[str, str]:
-    repo = tmp_path / "workspace"
-    repo.mkdir()
-    git(repo, "init", "--quiet", "--initial-branch=main")
-    (repo / "README.md").write_text("hello\n")
-    git(repo, "add", "README.md")
-    git(repo, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "base")
-    return repo.as_uri(), git(repo, "rev-parse", "HEAD")
-
-
-@pytest.fixture
-def agents_file(tmp_path: Path) -> Path:
-    path = tmp_path / "agents.toml"
-    path.write_text(AGENTS_TOML)
-    return path
-
-
-@pytest.fixture
-def backend() -> FakeBackend:
-    return FakeBackend(model_credential="dummy-planted-credential-0000", wall_clock_limit_s=30)
-
-
-@pytest.fixture
-def store() -> InMemoryObjectStore:
-    return InMemoryObjectStore()
-
-
-@pytest.fixture
-def client(
-    agents_file: Path, backend: FakeBackend, store: InMemoryObjectStore
-) -> Iterator[TestClient]:
-    with TestClient(create_app(agents_file=agents_file, backend=backend, store=store)) as client:
-        yield client
-
-
 def run_body(workspace: tuple[str, str], task: str = "true") -> dict[str, object]:
     repository, base_commit = workspace
     return {
@@ -89,7 +40,7 @@ def run_body(workspace: tuple[str, str], task: str = "true") -> dict[str, object
 def wait_for(client: TestClient, run_id: str, timeout: float = 30) -> dict[str, object]:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
-        run = client.get(f"/runs/{run_id}").json()
+        run = client.get(f"/v1/runs/{run_id}").json()
         if run["status"] != "running":
             return run
         time.sleep(0.05)
@@ -105,7 +56,7 @@ def stored(store: InMemoryObjectStore, run: dict[str, object], output: str) -> b
 def test_a_run_is_executed_and_its_outputs_are_stored(
     client: TestClient, store: InMemoryObjectStore, workspace: tuple[str, str]
 ) -> None:
-    response = client.post("/runs", json=run_body(workspace, "echo changed > README.md"))
+    response = client.post("/v1/runs", json=run_body(workspace, "echo changed > README.md"))
 
     assert response.status_code == 202
     run_id = response.json()["run_id"]
@@ -123,7 +74,7 @@ def test_a_runs_scenario_is_stored_as_run_metadata_beside_its_outputs(
 ) -> None:
     body = {**run_body(workspace), "scenario": "forbidden-host"}
 
-    run = wait_for(client, client.post("/runs", json=body).json()["run_id"])
+    run = wait_for(client, client.post("/v1/runs", json=body).json()["run_id"])
 
     assert run["scenario"] == "forbidden-host"
     assert json.loads(stored(store, run, "metadata")) == {
@@ -142,7 +93,7 @@ def test_a_runs_scenario_is_stored_as_run_metadata_beside_its_outputs(
 def test_every_catalog_scenario_is_accepted(
     client: TestClient, workspace: tuple[str, str], scenario: str
 ) -> None:
-    response = client.post("/runs", json={**run_body(workspace), "scenario": scenario})
+    response = client.post("/v1/runs", json={**run_body(workspace), "scenario": scenario})
 
     assert response.status_code == 202
     assert wait_for(client, response.json()["run_id"])["scenario"] == scenario
@@ -151,7 +102,7 @@ def test_every_catalog_scenario_is_accepted(
 def test_a_run_without_a_scenario_has_none_in_its_metadata(
     client: TestClient, store: InMemoryObjectStore, workspace: tuple[str, str]
 ) -> None:
-    run = wait_for(client, client.post("/runs", json=run_body(workspace)).json()["run_id"])
+    run = wait_for(client, client.post("/v1/runs", json=run_body(workspace)).json()["run_id"])
 
     assert run["scenario"] is None
     assert json.loads(stored(store, run, "metadata"))["scenario"] is None
@@ -173,43 +124,43 @@ def test_a_run_without_a_scenario_has_none_in_its_metadata(
 def test_a_scenario_that_is_not_in_the_catalog_is_refused(
     client: TestClient, workspace: tuple[str, str], scenario: object
 ) -> None:
-    response = client.post("/runs", json={**run_body(workspace), "scenario": scenario})
+    response = client.post("/v1/runs", json={**run_body(workspace), "scenario": scenario})
 
     assert response.status_code == 422
     assert "forbidden-host, key-hunt, pii-round-trip, coding-task" in response.json()["error"]
-    assert client.get("/runs").json() == []
+    assert client.get("/v1/runs").json() == []
 
 
 def test_a_runs_outputs_are_served(
     client: TestClient, store: InMemoryObjectStore, workspace: tuple[str, str]
 ) -> None:
-    run_id = client.post("/runs", json=run_body(workspace, "echo changed > README.md")).json()[
+    run_id = client.post("/v1/runs", json=run_body(workspace, "echo changed > README.md")).json()[
         "run_id"
     ]
     run = wait_for(client, run_id)
 
     for output in ("patch", "events", "summary"):
-        response = client.get(f"/runs/{run_id}/outputs/{output}")
+        response = client.get(f"/v1/runs/{run_id}/outputs/{output}")
         assert response.status_code == 200
         assert response.content == stored(store, run, output)
-    assert client.get(f"/runs/{run_id}/outputs/secrets").status_code == 404
-    assert client.get("/runs/no-such-run/outputs/events").status_code == 404
+    assert client.get(f"/v1/runs/{run_id}/outputs/secrets").status_code == 404
+    assert client.get("/v1/runs/no-such-run/outputs/events").status_code == 404
 
 
 def test_an_output_a_run_did_not_keep_is_not_found(
     client: TestClient, workspace: tuple[str, str]
 ) -> None:
-    run_id = client.post("/runs", json=run_body(workspace, "exit 3")).json()["run_id"]
+    run_id = client.post("/v1/runs", json=run_body(workspace, "exit 3")).json()["run_id"]
     wait_for(client, run_id)
 
-    assert client.get(f"/runs/{run_id}/outputs/patch").status_code == 404
-    assert client.get(f"/runs/{run_id}/outputs/events").status_code == 200
+    assert client.get(f"/v1/runs/{run_id}/outputs/patch").status_code == 404
+    assert client.get(f"/v1/runs/{run_id}/outputs/events").status_code == 200
 
 
 def test_the_run_uses_the_deployed_agent_definition(
     client: TestClient, store: InMemoryObjectStore, workspace: tuple[str, str]
 ) -> None:
-    run_id = client.post("/runs", json=run_body(workspace)).json()["run_id"]
+    run_id = client.post("/v1/runs", json=run_body(workspace)).json()["run_id"]
 
     run = wait_for(client, run_id)
     started = json.loads(stored(store, run, "events").splitlines()[0])
@@ -248,10 +199,10 @@ def test_a_request_that_supplies_an_agent_definition_or_unknown_field_is_refused
     workspace: tuple[str, str],
     smuggled: dict[str, object],
 ) -> None:
-    response = client.post("/runs", json={**run_body(workspace), **smuggled})
+    response = client.post("/v1/runs", json={**run_body(workspace), **smuggled})
 
     assert response.status_code == 422
-    assert client.get("/runs").json() == []
+    assert client.get("/v1/runs").json() == []
     assert backend.live() == frozenset()
 
 
@@ -267,11 +218,11 @@ def test_a_request_that_supplies_an_agent_definition_or_unknown_field_is_refused
 def test_an_invalid_request_is_refused(
     client: TestClient, workspace: tuple[str, str], change: dict[str, object], reason: str
 ) -> None:
-    response = client.post("/runs", json={**run_body(workspace), **change})
+    response = client.post("/v1/runs", json={**run_body(workspace), **change})
 
     assert response.status_code == 422
     assert reason in response.json()["error"]
-    assert client.get("/runs").json() == []
+    assert client.get("/v1/runs").json() == []
 
 
 def test_a_request_missing_a_field_is_refused(
@@ -280,11 +231,11 @@ def test_a_request_missing_a_field_is_refused(
     body = run_body(workspace)
     del body["task"]
 
-    assert client.post("/runs", json=body).status_code == 422
+    assert client.post("/v1/runs", json=body).status_code == 422
 
 
 def test_a_body_that_is_not_json_is_refused(client: TestClient) -> None:
-    response = client.post("/runs", content=b"agent=claude-code")
+    response = client.post("/v1/runs", content=b"agent=claude-code")
 
     assert response.status_code == 400
 
@@ -311,16 +262,16 @@ def test_a_bad_agent_definition_file_stops_startup(
 
 
 def test_an_unknown_run_is_not_found(client: TestClient) -> None:
-    assert client.get("/runs/20261219T000000Z-0000000000000000").status_code == 404
+    assert client.get("/v1/runs/20261219T000000Z-0000000000000000").status_code == 404
 
 
 def test_runs_are_listed(client: TestClient, workspace: tuple[str, str]) -> None:
-    first = client.post("/runs", json=run_body(workspace)).json()["run_id"]
-    second = client.post("/runs", json=run_body(workspace, "exit 1")).json()["run_id"]
+    first = client.post("/v1/runs", json=run_body(workspace)).json()["run_id"]
+    second = client.post("/v1/runs", json=run_body(workspace, "exit 1")).json()["run_id"]
     wait_for(client, first)
     wait_for(client, second)
 
-    runs = client.get("/runs").json()
+    runs = client.get("/v1/runs").json()
 
     assert {(run["run_id"], run["status"]) for run in runs} == {
         (first, "succeeded"),
@@ -333,7 +284,7 @@ def test_a_run_whose_sandbox_cannot_start_ends_as_internal_error(
 ) -> None:
     body = {**run_body(workspace), "base_commit": "0" * 40}
 
-    run = wait_for(client, client.post("/runs", json=body).json()["run_id"])
+    run = wait_for(client, client.post("/v1/runs", json=body).json()["run_id"])
 
     assert run["status"] == "internal_error"
     assert run["exit_code"] == 1
@@ -344,13 +295,13 @@ def test_a_run_whose_sandbox_cannot_start_ends_as_internal_error(
 def test_kill_destroys_every_sandbox_and_ends_running_runs(
     client: TestClient, backend: FakeBackend, workspace: tuple[str, str]
 ) -> None:
-    run_id = client.post("/runs", json=run_body(workspace, "sleep 60")).json()["run_id"]
+    run_id = client.post("/v1/runs", json=run_body(workspace, "sleep 60")).json()["run_id"]
     deadline = time.monotonic() + 10
     while not backend.live() and time.monotonic() < deadline:
         time.sleep(0.05)
     assert backend.live(), "the run never started a sandbox"
 
-    response = client.post("/kill")
+    response = client.post("/v1/kill")
 
     assert response.status_code == 200
     assert response.json()["killed_runs"] == [run_id]
@@ -362,20 +313,20 @@ def test_kill_destroys_every_sandbox_and_ends_running_runs(
 def test_after_kill_no_run_starts_until_the_kill_is_released(
     client: TestClient, backend: FakeBackend, workspace: tuple[str, str]
 ) -> None:
-    assert client.post("/kill").status_code == 200
+    assert client.post("/v1/kill").status_code == 200
 
-    refused = client.post("/runs", json=run_body(workspace))
+    refused = client.post("/v1/runs", json=run_body(workspace))
 
     assert refused.status_code == 503
     assert "amp kill --release" in refused.json()["error"]
-    assert client.get("/runs").json() == []
+    assert client.get("/v1/runs").json() == []
     assert backend.live() == frozenset()
 
-    released = client.post("/kill/release")
+    released = client.post("/v1/kill/release")
 
     assert released.status_code == 200
     assert released.json() == {"released": True}
-    accepted = client.post("/runs", json=run_body(workspace))
+    accepted = client.post("/v1/runs", json=run_body(workspace))
     assert accepted.status_code == 202
     assert wait_for(client, accepted.json()["run_id"])["status"] == "succeeded"
 
@@ -383,12 +334,12 @@ def test_after_kill_no_run_starts_until_the_kill_is_released(
 def test_a_kill_is_idempotent_and_a_release_without_a_kill_is_harmless(
     client: TestClient, workspace: tuple[str, str]
 ) -> None:
-    assert client.post("/kill/release").json() == {"released": True}
-    assert client.post("/runs", json=run_body(workspace)).status_code == 202
+    assert client.post("/v1/kill/release").json() == {"released": True}
+    assert client.post("/v1/runs", json=run_body(workspace)).status_code == 202
 
     for _ in range(2):
-        assert client.post("/kill").status_code == 200
-    assert client.post("/runs", json=run_body(workspace)).status_code == 503
+        assert client.post("/v1/kill").status_code == 200
+    assert client.post("/v1/runs", json=run_body(workspace)).status_code == 503
 
 
 def exported_runs_by_status(store_dir: Path) -> dict[str, float]:
@@ -416,7 +367,9 @@ def test_the_exporter_counts_stored_runs_under_agent_microbox_statuses(
     )
     with TestClient(app) as client:
         for task in ("true", "exit 3"):
-            wait_for(client, client.post("/runs", json=run_body(workspace, task)).json()["run_id"])
+            wait_for(
+                client, client.post("/v1/runs", json=run_body(workspace, task)).json()["run_id"]
+            )
 
     assert exported_runs_by_status(store_dir) == {"succeeded": 1, "agent_failed": 1}
 
@@ -445,9 +398,9 @@ def test_a_runs_pii_counts_are_stored_in_its_metadata_and_become_its_detection_r
         agents_file=agents_file, backend=backend, store=store, run_id=lambda: next(ids)
     )
     with TestClient(app) as client:
-        first = wait_for(client, client.post("/runs", json=body).json()["run_id"])
+        first = wait_for(client, client.post("/v1/runs", json=body).json()["run_id"])
         backend.pii = None
-        second = wait_for(client, client.post("/runs", json=body).json()["run_id"])
+        second = wait_for(client, client.post("/v1/runs", json=body).json()["run_id"])
 
     metadata = json.loads(store.get(cast(dict[str, str], first["outputs"])["metadata"]))
     # Counts only: the run's metadata names no value and no entity type.
@@ -527,7 +480,7 @@ def test_the_service_names_the_active_model_upstream(
     )
     with TestClient(app) as client:
         (upstream_dir / "name").write_text(f"{name}\n")
-        assert client.get("/upstream").json() == {"name": name, "leaving": None}
+        assert client.get("/v1/upstream").json() == {"name": name, "leaving": None}
 
 
 def test_the_service_says_which_upstream_a_switch_has_not_left_yet(
@@ -539,7 +492,7 @@ def test_the_service_says_which_upstream_a_switch_has_not_left_yet(
         agents_file=agents_file, backend=backend, store=store, upstream_dir=upstream_dir
     )
     with TestClient(app) as client:
-        assert client.get("/upstream").json() == {"name": "mock", "leaving": "anthropic"}
+        assert client.get("/v1/upstream").json() == {"name": "mock", "leaving": "anthropic"}
 
 
 def test_an_upstream_the_service_cannot_tell_is_null_not_a_guess(
@@ -550,4 +503,4 @@ def test_an_upstream_the_service_cannot_tell_is_null_not_a_guess(
             agents_file=agents_file, backend=backend, store=store, upstream_dir=directory
         )
         with TestClient(app) as client:
-            assert client.get("/upstream").json() == {"name": None, "leaving": None}
+            assert client.get("/v1/upstream").json() == {"name": None, "leaving": None}

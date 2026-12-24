@@ -13,7 +13,7 @@
 #   RAG agent             -> the PII service and its Postgres (and Langfuse's web server
 #                            with monitoring); not the key proxy, not out
 #   anything else         -> nothing (not the PII service, the key proxy, Redis, Postgres,
-#                            Ollama or out)
+#                            the sandbox service, Ollama or out)
 #
 # The key proxy's upstream is read from its deployed configuration. With Ollama (./setup
 # --upstream ollama) the key proxy must reach Ollama's address and port and no longer
@@ -48,6 +48,8 @@ key_proxy=amp-key-proxy.amp.svc:8080
 mock=amp-mock-model.amp.svc:8080
 redis=amp-pii-redis.amp.svc:6379
 postgres=amp-rag-postgres.amp.svc:5432
+# The run interface: no pod may start or read runs, least of all a run pod.
+sandbox=amp-sandbox-service.amp.svc:8080
 # Outside the cluster: a public resolver's HTTPS port, and its plain HTTP port.
 outside=1.1.1.1:443
 outside_http=1.1.1.1:80
@@ -172,12 +174,12 @@ EOF
 }
 
 probe probe-run-pod amp-runs app.kubernetes.io/component=run \
-  "$pii=open" "$key_proxy=closed" "$mock=closed" "$redis=closed" "$postgres=closed" "$outside=closed" \
-  ${ollama[@]+"${ollama[@]}"}
+  "$pii=open" "$key_proxy=closed" "$mock=closed" "$redis=closed" "$postgres=closed" "$sandbox=closed" \
+  "$outside=closed" ${ollama[@]+"${ollama[@]}"}
 if "${kubectl[@]}" get configmap amp-forwarder --namespace amp-runs >/dev/null 2>&1; then
   probe probe-microvm-run-pod amp-runs app.kubernetes.io/component=run,app.kubernetes.io/name=amp-microvm-run \
     "$pii=open" "$outside=open" "$outside_http=closed" "$key_proxy=closed" "$mock=closed" "$redis=closed" \
-    "$api=closed" ${ollama[@]+"${ollama[@]}"}
+    "$sandbox=closed" "$api=closed" ${ollama[@]+"${ollama[@]}"}
 fi
 probe probe-runs-unlabelled amp-runs app.kubernetes.io/component=other \
   "$pii=closed" "$key_proxy=closed"
@@ -191,15 +193,15 @@ if [ -z "$monitoring" ]; then
     "$pii=open" "$postgres=open" "$key_proxy=closed" "$mock=closed" "$redis=closed" "$outside=closed" \
     ${ollama[@]+"${ollama[@]}"}
   probe probe-stranger amp app.kubernetes.io/name=stranger \
-    "$pii=closed" "$key_proxy=closed" "$mock=closed" "$redis=closed" "$postgres=closed" "$api=closed" \
-    "$outside=closed" ${ollama[@]+"${ollama[@]}"}
+    "$pii=closed" "$key_proxy=closed" "$mock=closed" "$redis=closed" "$postgres=closed" "$sandbox=closed" \
+    "$api=closed" "$outside=closed" ${ollama[@]+"${ollama[@]}"}
 else
   probe probe-as-rag-agent amp app.kubernetes.io/name=amp-rag-agent,app.kubernetes.io/instance=amp-rag-agent \
     "$pii=open" "$postgres=open" "$langfuse=open" "$key_proxy=closed" "$mock=closed" "$redis=closed" \
     "$lf_postgres=closed" "$prometheus=closed" "$outside=closed" ${ollama[@]+"${ollama[@]}"}
   probe probe-stranger amp app.kubernetes.io/name=stranger \
-    "$pii=closed" "$key_proxy=closed" "$mock=closed" "$redis=closed" "$postgres=closed" "$api=closed" \
-    "$langfuse=closed" "$outside=closed" ${ollama[@]+"${ollama[@]}"}
+    "$pii=closed" "$key_proxy=closed" "$mock=closed" "$redis=closed" "$postgres=closed" "$sandbox=closed" \
+    "$api=closed" "$langfuse=closed" "$outside=closed" ${ollama[@]+"${ollama[@]}"}
   probe probe-as-prometheus amp-monitoring app.kubernetes.io/name=prometheus \
     "$pii_metrics=open" "$exporter_metrics=open" "$rag_metrics=open" "$alertmanager=open" "$api=open" \
     "$pii=closed" "$key_proxy=closed" "$lf_postgres=closed" "$outside=closed"

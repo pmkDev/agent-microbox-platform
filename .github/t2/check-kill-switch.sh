@@ -56,10 +56,10 @@ submit() {
   python3 -c 'import json, sys; print(json.dumps({"agent": "claude-code", "workspace_repository": sys.argv[1], "base_commit": sys.argv[2], "task": sys.argv[3]}))' \
     "$workspace" "$base" "$1" |
     curl --silent --output "$answer" --write-out '%{http_code}' \
-      --header 'content-type: application/json' --data-binary @- localhost:18081/runs
+      --header 'content-type: application/json' --data-binary @- localhost:18081/v1/runs
 }
 
-run_status() { curl --fail --silent "localhost:18081/runs/$1" | python3 -c 'import json, sys; print(json.load(sys.stdin)["status"])'; }
+run_status() { curl --fail --silent "localhost:18081/v1/runs/$1" | python3 -c 'import json, sys; print(json.load(sys.stdin)["status"])'; }
 
 lite=""
 if grep -qF -- '--backend=container' <<<"$(kubectl get deployment --namespace amp amp-sandbox-service \

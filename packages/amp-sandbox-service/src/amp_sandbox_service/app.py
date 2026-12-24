@@ -1,18 +1,10 @@
-"""The sandbox service's HTTP API (ASGI, cluster-internal only).
+"""The sandbox service: the run interface (ASGI, cluster-internal only) and its runs.
 
-- ``POST /runs`` with exactly ``agent`` (the name of a deployed agent definition),
-  ``workspace_repository``, ``base_commit`` and ``task``, and optionally ``scenario``,
-  starts a run and answers 202 with its run id. Any other field, and an agent given as
-  anything but a name, is refused with 422: a caller can never supply or extend an agent
-  definition.
-- ``GET /runs`` lists runs, ``GET /runs/<id>`` shows one, and
-  ``GET /runs/<id>/outputs/<patch|events|summary>`` serves one of its stored outputs.
-- ``GET /upstream`` names the model upstream the key proxy uses now, and the one that a
-  switch has not left yet (``leaving``), so that a caller can show it before a run starts:
-  with real Claude a run costs money.
-- ``POST /kill`` ends every running run and destroys every sandbox of the backend; until
-  ``POST /kill/release``, no new run starts (503). ``amp kill`` calls it after pulling the
-  key proxy's kill switch, ``amp kill --release`` releases both.
+The run interface is the boundary to everything that starts or reads runs (ADR-0015). Its
+operations, fields, statuses and errors are documented in ``docs/run-interface.md``, which
+a test keeps equal to what this module answers; its version and refusals are in
+:mod:`amp_sandbox_service.interface`. A run request holds exactly the documented fields: a
+caller can never supply or extend an agent definition.
 
 Each run goes through the SandboxBackend (start, exec, collect, destroy) on a
 worker thread; its patch, event file and run summary go to the run store (a volume, not
@@ -48,16 +40,23 @@ from starlette.applications import Starlette
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
-from starlette.routing import Route
+from starlette.routing import Mount, Route, Router
 
 from amp_sandbox_service.agents import load_agent_definitions
+from amp_sandbox_service.interface import (
+    EXCEPTION_HANDLERS,
+    VERSION,
+    ErrorCode,
+    RefusedError,
+)
 from amp_sandbox_service.storage import ObjectStore
 
 RUNNING = "running"
 KILLED = "killed"
 _KILLED_MESSAGE = "the platform is killed (amp kill): no run starts until amp kill --release"
-_REQUEST_FIELDS = ("agent", "workspace_repository", "base_commit", "task")
-_OPTIONAL_FIELDS = ("scenario",)
+#: The fields of a run request, all documented in docs/run-interface.md; any other is refused.
+REQUIRED_FIELDS = ("agent", "workspace_repository", "base_commit", "task")
+OPTIONAL_FIELDS = ("scenario",)
 #: The scenario catalog (GLOSSARY.md, Scenario): (a) to (d). A run may name one; its drift
 #: baseline is kept per scenario, and the name becomes a metric label.
 SCENARIOS = ("forbidden-host", "key-hunt", "pii-round-trip", "coding-task")
@@ -72,55 +71,55 @@ _OUTPUT_TYPES = {
 }
 
 
-class KilledError(Exception):
-    """A run was submitted while the platform is killed."""
-
-
-class RequestRefusedError(Exception):
-    def __init__(self, status_code: int, message: str) -> None:
-        super().__init__(message)
-        self.status_code = status_code
+def _invalid(message: str) -> RefusedError:
+    return RefusedError(ErrorCode.INVALID_REQUEST, message)
 
 
 @dataclass(frozen=True)
 class Submission:
-    """A parsed ``POST /runs``: what the backend runs, and what AMP records about it."""
+    """A parsed ``POST /v1/runs``: what the backend runs, and what AMP records about it."""
 
     request: RunRequest
     scenario: str | None
 
 
+def _text(name: str, value: object) -> str:
+    """A request field's value; refused unless it is text that a run can be given."""
+    if not isinstance(value, str) or not value:
+        hint = " (the name of a deployed agent definition)" if name == "agent" else ""
+        raise _invalid(f"{name} must be a non-empty string{hint}")
+    try:
+        size = len(value.encode())
+    except UnicodeEncodeError as error:
+        # JSON can escape half a surrogate pair, which no command line can hold.
+        raise _invalid(f"{name} is not valid Unicode text") from error
+    if size > _MAX_FIELD_BYTES:
+        raise _invalid(f"{name} is larger than {_MAX_FIELD_BYTES} bytes")
+    return value
+
+
 def parse_run_request(
     body: object, agents: Mapping[str, AgentDefinition], run_id: str
 ) -> Submission:
-    """Turn a ``POST /runs`` body into a submission, using only deployed agent definitions."""
+    """Turn a ``POST /v1/runs`` body into a submission, using only deployed agent definitions."""
     if not isinstance(body, dict):
-        raise RequestRefusedError(422, "the body must be a JSON object")
+        raise _invalid("the body must be a JSON object")
     fields = cast(dict[str, object], body)
-    unknown = sorted(set(fields) - set(_REQUEST_FIELDS) - set(_OPTIONAL_FIELDS))
+    unknown = sorted(set(fields) - set(REQUIRED_FIELDS) - set(OPTIONAL_FIELDS))
     if unknown:
-        raise RequestRefusedError(
-            422,
+        raise _invalid(
             f"unknown fields {unknown}: agent definitions come only from deployed configuration",
         )
-    missing = [name for name in _REQUEST_FIELDS if name not in fields]
+    missing = [name for name in REQUIRED_FIELDS if name not in fields]
     if missing:
-        raise RequestRefusedError(422, f"missing fields {missing}")
-    values: dict[str, str] = {}
-    for name in _REQUEST_FIELDS:
-        value = fields[name]
-        if not isinstance(value, str) or not value or len(value.encode()) > _MAX_FIELD_BYTES:
-            hint = " (the name of a deployed agent definition)" if name == "agent" else ""
-            raise RequestRefusedError(422, f"{name} must be a non-empty string{hint}")
-        values[name] = value
+        raise _invalid(f"missing fields {missing}")
+    values = {name: _text(name, fields[name]) for name in REQUIRED_FIELDS}
     scenario = fields.get("scenario")
     if scenario is not None and (not isinstance(scenario, str) or scenario not in SCENARIOS):
-        raise RequestRefusedError(
-            422, f"scenario must be one of the catalog's: {', '.join(SCENARIOS)}"
-        )
+        raise _invalid(f"scenario must be one of the catalog's: {', '.join(SCENARIOS)}")
     agent = agents.get(values["agent"])
     if agent is None:
-        raise RequestRefusedError(422, f"unknown agent definition {values['agent']!r}")
+        raise _invalid(f"unknown agent definition {values['agent']!r}")
     try:
         request = RunRequest(
             run_id=run_id,
@@ -130,7 +129,7 @@ def parse_run_request(
             task=values["task"],
         )
     except ValueError as invalid:
-        raise RequestRefusedError(422, str(invalid)) from invalid
+        raise _invalid(str(invalid)) from invalid
     return Submission(request, scenario)
 
 
@@ -173,11 +172,11 @@ class _Runs:
         self._executor = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="amp-run")
 
     def submit(self, submission: Submission) -> _Run:
-        """Start a run; raises KilledError while the platform is killed."""
+        """Start a run; refused while the platform is killed."""
         run = _Run(request=submission.request, scenario=submission.scenario)
         with self._lock:
             if self._killed:
-                raise KilledError(_KILLED_MESSAGE)
+                raise RefusedError(ErrorCode.PLATFORM_KILLED, _KILLED_MESSAGE)
             self._runs[run.request.run_id] = run
         self._executor.submit(self._execute, run)
         return run
@@ -186,17 +185,23 @@ class _Runs:
         with self._lock:
             return [run.view() for run in self._runs.values()]
 
-    def view(self, run_id: str) -> dict[str, object] | None:
+    def view(self, run_id: str) -> dict[str, object]:
         with self._lock:
-            run = self._runs.get(run_id)
-            return None if run is None else run.view()
+            return self._get(run_id).view()
 
-    def output(self, run_id: str, name: str) -> bytes | None:
-        """A stored output of a run, or ``None`` when there is no such run or output."""
+    def output(self, run_id: str, name: str) -> bytes:
+        """A stored output of a run; refused when there is no such run or output."""
         with self._lock:
-            run = self._runs.get(run_id)
-            key = None if run is None else run.outputs.get(name)
-        return None if key is None else self._store.get(key)
+            key = self._get(run_id).outputs.get(name) if name in _OUTPUT_TYPES else None
+        if key is None:
+            raise RefusedError(ErrorCode.UNKNOWN_OUTPUT, "the run has no such output")
+        return self._store.get(key)
+
+    def _get(self, run_id: str) -> _Run:
+        run = self._runs.get(run_id)
+        if run is None:
+            raise RefusedError(ErrorCode.UNKNOWN_RUN, "no such run")
+        return run
 
     def kill(self) -> dict[str, object]:
         """End every running run, destroy every sandbox the backend has, and start no
@@ -304,37 +309,27 @@ def create_app(
     async def post_run(request: Request) -> JSONResponse:
         raw = await request.body()
         if len(raw) > _MAX_BODY_BYTES:
-            return _error(413, "the body is too large")
+            raise RefusedError(ErrorCode.BODY_TOO_LARGE, "the body is too large")
         try:
             body: object = json.loads(raw)
-        except (json.JSONDecodeError, UnicodeDecodeError):
-            return _error(400, "the body must be JSON")
-        try:
-            submission = parse_run_request(body, agents, run_id())
-        except RequestRefusedError as refused:
-            return _error(refused.status_code, str(refused))
-        try:
-            run = runs.submit(submission)
-        except KilledError as killed:
-            return _error(503, str(killed))
+        except (ValueError, RecursionError) as error:
+            # ValueError: not JSON, not UTF-8, or a number with too many digits.
+            raise RefusedError(ErrorCode.INVALID_JSON, "the body must be JSON") from error
+        run = runs.submit(parse_run_request(body, agents, run_id()))
         return JSONResponse({"run_id": run.request.run_id, "status": RUNNING}, status_code=202)
 
     async def list_runs(_: Request) -> JSONResponse:
         return JSONResponse(runs.views())
 
+    async def start_or_list_runs(request: Request) -> JSONResponse:
+        return await (post_run if request.method == "POST" else list_runs)(request)
+
     async def get_run(request: Request) -> JSONResponse:
-        view = runs.view(str(request.path_params["run_id"]))
-        if view is None:
-            return _error(404, "no such run")
-        return JSONResponse(view)
+        return JSONResponse(runs.view(str(request.path_params["run_id"])))
 
     async def get_output(request: Request) -> Response:
         name = str(request.path_params["name"])
-        if name not in _OUTPUT_TYPES:
-            return _error(404, "no such output")
         data = runs.output(str(request.path_params["run_id"]), name)
-        if data is None:
-            return _error(404, "no such run or output")
         return Response(data, media_type=_OUTPUT_TYPES[name])
 
     async def get_upstream(_: Request) -> JSONResponse:
@@ -356,18 +351,25 @@ def create_app(
         finally:
             await run_in_threadpool(runs.shutdown)
 
-    return Starlette(
-        routes=[
-            Route("/runs", post_run, methods=["POST"]),
-            Route("/runs", list_runs, methods=["GET"]),
+    operations = Router(
+        [
+            # One route, so that the header Allow of a refusal names both methods.
+            Route("/runs", start_or_list_runs, methods=["POST", "GET"]),
             Route("/runs/{run_id}", get_run, methods=["GET"]),
             Route("/runs/{run_id}/outputs/{name}", get_output, methods=["GET"]),
             Route("/upstream", get_upstream, methods=["GET"]),
             Route("/kill", kill, methods=["POST"]),
             Route("/kill/release", release, methods=["POST"]),
         ],
+        redirect_slashes=False,
+    )
+    app = Starlette(
+        routes=[Mount(f"/{VERSION}", app=operations)],
+        exception_handlers=EXCEPTION_HANDLERS,
         lifespan=lifespan,
     )
+    app.router.redirect_slashes = False
+    return app
 
 
 def _upstream_field(directory: Path | None, field: str) -> str | None:
@@ -378,7 +380,3 @@ def _upstream_field(directory: Path | None, field: str) -> str | None:
         return (directory / field).read_text(encoding="utf-8").strip() or None
     except (OSError, UnicodeDecodeError):
         return None
-
-
-def _error(status_code: int, message: str) -> JSONResponse:
-    return JSONResponse({"error": message}, status_code=status_code)
