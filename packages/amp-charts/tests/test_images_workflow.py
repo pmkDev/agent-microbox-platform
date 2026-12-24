@@ -125,7 +125,6 @@ def test_the_publishing_job_builds_nothing_and_runs_no_repository_code() -> None
     assert "checkout" not in text
     assert uses == {
         "actions/download-artifact",
-        "sigstore/cosign-installer",
         "actions/attest",
         "actions/upload-artifact",
     }
@@ -613,8 +612,10 @@ def test_a_tag_instead_of_a_digest_fails_the_verification(tmp_path: Path) -> Non
 def test_a_refused_signature_fails_the_verification(tmp_path: Path) -> None:
     code, _, calls = _verify(tmp_path, _all_published(), cosign="exit 1")
 
+    # A registry that is down and a refusal look the same: tried again, never accepted.
     assert code == 1
-    assert len([call for call in calls if call.startswith("cosign verify")]) == 1
+    assert len(_calls(calls, "cosign verify")) == 4
+    assert not _calls(calls, "gh")
     assert not (tmp_path / "runner/image-digests/image-digests.json").exists()
 
 
