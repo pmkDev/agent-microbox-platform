@@ -157,7 +157,7 @@ prove_the_local_switch() {
   printf '%s\n' "$output"
   { [ "$status" = 1 ] && grep -q "Anthropic refused .* (4" <<<"$output"; } ||
     fail "deploy/upstream.sh claude with made-up IDs: no refusal from Anthropic (exit $status)"
-  grep -q "The mock model is the upstream, as before." <<<"$output" ||
+  grep -q "The mock model is the upstream now." <<<"$output" ||
     fail "deploy/upstream.sh claude did not switch back after the refusal"
   grep -q mock <<<"$("$AMP_ROOT/deploy/upstream.sh" status)" || fail "the mock model is not back after the refusal"
 
@@ -220,7 +220,7 @@ prove_ones_own_key() {
   printf '%s\n' "$output"
   { [ "$status" = 1 ] && grep -q "Anthropic does not accept this key (HTTP 401)" <<<"$output"; } ||
     fail "deploy/upstream.sh claude-key with a made-up key: no refusal from Anthropic (exit $status)"
-  grep -q "The mock model is the upstream, as before." <<<"$output" ||
+  grep -q "The mock model is the upstream now." <<<"$output" ||
     fail "deploy/upstream.sh claude-key did not switch back after the refusal"
   KUBECTL="k3s kubectl" "$AMP_ROOT/deploy/check-no-real-key.sh" || fail "a refused key is left in the cluster"
   probe_until 200 "the mock model through the key proxy, after a refused key" 60

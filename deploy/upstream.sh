@@ -252,7 +252,7 @@ way_out() {
       tell amp_warn "switching back to the mock model; this takes up to a few minutes"
       if setsid --wait "$AMP_ROOT/deploy/upstream.sh" mock 2>&1 |
         while IFS= read -r line; do tell echo "$line"; done; then
-        tell amp_info "The mock model is the upstream, as before."
+        tell amp_info "The mock model is the upstream now."
       else
         not_back "could not switch back to the mock model"
       fi

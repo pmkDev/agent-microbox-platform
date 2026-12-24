@@ -380,7 +380,7 @@ def test_a_refused_exchange_leaves_the_mock_model_and_names_the_usual_reasons(
     for reason in ("keys", "subject", "rule's ID", "archived", "ANTHROPIC_WORKSPACE_ID"):
         assert reason in output
     assert cluster.upstream() == "mock"
-    assert "The mock model is the upstream, as before." in output
+    assert "The mock model is the upstream now." in output
 
 
 def test_ids_anthropic_does_not_know_are_named_as_the_reason_not_the_clusters_keys(
@@ -397,7 +397,7 @@ def test_ids_anthropic_does_not_know_are_named_as_the_reason_not_the_clusters_ke
     assert "claude.env" in output
     assert "issuer" not in output
     assert cluster.upstream() == "mock"
-    assert "The mock model is the upstream, as before." in output
+    assert "The mock model is the upstream now." in output
 
 
 def test_no_answer_from_anthropic_leaves_the_mock_model(cluster: Cluster) -> None:
@@ -409,7 +409,7 @@ def test_no_answer_from_anthropic_leaves_the_mock_model(cluster: Cluster) -> Non
     assert status == 1
     assert "unreachable" in output
     assert cluster.upstream() == "mock"
-    assert "The mock model is the upstream, as before." in output
+    assert "The mock model is the upstream now." in output
 
 
 def test_a_token_that_anthropic_does_not_accept_for_the_api_leaves_the_mock_model(
@@ -424,7 +424,7 @@ def test_a_token_that_anthropic_does_not_accept_for_the_api_leaves_the_mock_mode
     assert status == 1
     assert "403" in output
     assert cluster.upstream() == "mock"
-    assert "The mock model is the upstream, as before." in output
+    assert "The mock model is the upstream now." in output
 
 
 def test_the_mock_models_last_answer_does_not_make_a_refused_token_right(cluster: Cluster) -> None:
@@ -584,7 +584,7 @@ def test_a_second_interrupt_does_not_stop_the_way_back(
     assert process.returncode == {signal.SIGHUP: 129, signal.SIGQUIT: 131}.get(stop, 130)
     assert cluster.upstream() == "mock"
     assert "switching back to the mock model" in output
-    assert "The mock model is the upstream, as before." in output
+    assert "The mock model is the upstream now." in output
 
 
 def amp_run_shows(cluster: Cluster, tmp_path: Path) -> str:
@@ -801,7 +801,7 @@ def test_a_wrong_key_says_so_and_leaves_the_mock_model_and_no_key(
     assert status == 1
     assert "Anthropic does not accept this key" in output
     assert "platform.claude.com/settings/keys" in output
-    assert "The mock model is the upstream, as before." in output
+    assert "The mock model is the upstream now." in output
     assert cluster.upstream() == "mock"
     assert cluster.stored() == {"amp-model-credential": "dummy-secret-0000"}
     assert [file.name for file in cluster.configmap.iterdir()] == ["name"]
@@ -1130,8 +1130,21 @@ def test_until_it_says_that_real_claude_is_on_an_interrupt_goes_back(
 
     assert cluster.upstream() == "mock"
     assert cluster.stored() == DUMMY_ONLY
-    assert "The mock model is the upstream, as before." in terminal.shown
+    assert "The mock model is the upstream now." in terminal.shown
     assert "costs money" not in terminal.shown.split("switching back")[1]
+
+
+def test_it_does_not_say_as_before_when_real_claude_was_on_before(cluster: Cluster) -> None:
+    cluster.configure()
+    cluster.set("upstream", "anthropic")
+    cluster.log("refused.jsonl")
+
+    status, output = cluster.run("claude")
+
+    assert status == 1
+    assert cluster.upstream() == "mock"
+    assert "The mock model is the upstream now." in output
+    assert "as before" not in output
 
 
 def test_ctrl_c_goes_back_and_says_so_also_when_it_ends_the_reader_of_the_output(
@@ -1146,7 +1159,7 @@ def test_ctrl_c_goes_back_and_says_so_also_when_it_ends_the_reader_of_the_output
 
     terminal.type("\x03")
     terminal.until(terminal.ended, "the switch ends")
-    terminal.until(lambda: "as before." in terminal.shown, "it says so")
+    terminal.until(lambda: "is the upstream now." in terminal.shown, "it says so")
 
     assert cluster.upstream() == "mock"
     assert cluster.stored() == DUMMY_ONLY
@@ -1163,7 +1176,7 @@ def test_a_reader_of_the_output_that_goes_away_ends_the_switch_not_the_way_back(
 
     assert cluster.upstream() == "mock"
     assert cluster.stored() == DUMMY_ONLY
-    assert "The mock model is the upstream, as before." in terminal.shown
+    assert "The mock model is the upstream now." in terminal.shown
 
 
 @pytest.mark.parametrize("stop", ["\x03", "\x1c", signal.SIGTERM, signal.SIGHUP])
@@ -1293,7 +1306,7 @@ def test_an_interrupt_while_a_call_without_output_runs_still_says_how_it_ended(
 
     if way_back == "works":
         assert cluster.upstream() == "mock"
-        assert "The mock model is the upstream, as before." in terminal.shown
+        assert "The mock model is the upstream now." in terminal.shown
     else:
         assert cluster.upstream() == upstream
         assert "real Claude may still answer" in terminal.shown
@@ -1361,7 +1374,7 @@ def test_what_the_way_back_says_is_seen_also_when_nobody_reads_the_output(
 
     assert "switching back to the mock model" in terminal.shown
     assert "Your API key is out of the cluster, which does not end it" in terminal.shown
-    assert "The mock model is the upstream" in terminal.shown
+    assert "The mock model is the upstream now." in terminal.shown
     assert key not in terminal.shown
     assert base64.b64encode(key.encode()).decode() not in terminal.shown
 
