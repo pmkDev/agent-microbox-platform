@@ -50,11 +50,12 @@ AMP_CLUSTER_KEY_ID=key-one
 #: k3s kubectl against a cluster kept in files: the upstream, the refresher's log, the
 #: status the count_tokens probe gets (the probe's own code runs). It logs every call.
 #: ``lingers`` is how many more times the pod with the token is still there after a switch
-#: back; with ``stuck`` the key proxy's new pod never gets ready, and with ``hangs`` the
-#: script is still waiting for it. ``configmap`` holds the files of the ConfigMap
-#: amp-key-proxy-upstream, as the sandbox service's volume shows them; ``secrets`` one file
-#: per Secret, with its value. With ``anthropic-knows`` the probe is answered as Anthropic
-#: answers a key: 200 for the one in that file, 401 for any other in the Secret.
+#: back; with ``stuck`` the key proxy's new pod never gets ready. ``hangs`` names the call that
+#: does not return while that file is there: a part of "<upstream>: <call>$". ``configmap``
+#: holds the files of the ConfigMap amp-key-proxy-upstream, as the sandbox service's volume
+#: shows them; ``secrets`` one file per Secret, with its value. With ``anthropic-knows`` the
+#: probe is answered as Anthropic answers a key: 200 for the one in that file, 401 for any
+#: other in the Secret.
 #: ``old-pods`` is how many more times a pod without a real credential is still there after a
 #: switch to real Claude; ``refuses-token`` is Anthropic's status for the federated token once
 #: they are gone. With ``failed-pod`` a pod with a real credential and one without have ended as
@@ -66,7 +67,13 @@ arguments = sys.argv[2:]
 line = " ".join(arguments)
 with (cluster / "calls").open("a") as calls:
     calls.write(line + "\\n")
-real = (cluster / "configmap" / "name").read_text() == "anthropic"
+upstream = (cluster / "configmap" / "name").read_text()
+real = upstream == "anthropic"
+def hangs():
+    file = cluster / "hangs"
+    return file.exists() and file.read_text() in f"{{upstream}}: {{line}}$"
+while hangs():
+    time.sleep(0.05)
 accepted = (cluster / "accepted").exists()
 lingers = int((cluster / "lingers").read_text())
 own_key = cluster / "secrets" / "amp-own-api-key"
@@ -106,8 +113,6 @@ elif "get pods" in line and "amp.pmkdev.github.io/credential" in line:
 elif line.startswith("logs"):
     print((cluster / "refresher.log").read_text(), end="")
 elif line.startswith("rollout status"):
-    while (cluster / "hangs").exists() and not real:
-        time.sleep(0.05)
     sys.exit(1 if (cluster / "stuck").exists() or (real and not accepted) else 0)
 elif line.startswith("exec") and "amp-pii-service" in line:
     def urlopen(request, timeout):
@@ -602,7 +607,7 @@ def test_amp_run_does_not_promise_no_cost_while_a_switch_back_hangs(
     cluster: Cluster, tmp_path: Path
 ) -> None:
     cluster.set("upstream", "anthropic")
-    cluster.set("hangs", "")
+    cluster.set("hangs", "mock: rollout status")
     cluster.set("stuck", "")
     switch = subprocess.Popen(  # noqa: S603
         ["/bin/bash", str(SCRIPT), "mock"],
@@ -1220,6 +1225,91 @@ def test_a_switch_back_that_is_interrupted_says_that_it_is_not_complete(
     terminal.type("\x03")
     terminal.until(terminal.ended, "it ends")
     terminal.until(lambda: "not complete" in terminal.shown, "it says so")
+
+    assert "real Claude may still answer" in terminal.shown
+    assert "deploy/upstream.sh mock" in terminal.shown.split("not complete")[1]
+
+
+#: Calls whose own output the script throws away, each with the upstream at that time.
+ROLLOUT = "anthropic: rollout status"
+SANDBOX_SERVICE = "anthropic: annotate pods"
+KEYS_SECRET = f"mock: get secret --namespace amp {OWN_KEY}$"
+
+
+def waits_in(cluster: Cluster, call: str) -> bool:
+    last = f"{cluster.upstream()}: {''.join(cluster.calls()[-1:])}$"
+    return call in last
+
+
+@pytest.mark.parametrize("way_back", ["works", "fails"])
+@pytest.mark.parametrize(
+    ("command", "during", "stop"),
+    [
+        ("claude-key", ROLLOUT, "\x03"),
+        ("claude-key", ROLLOUT, signal.SIGTERM),
+        ("claude-key 2>&1 | tee /dev/null", ROLLOUT, "\x03"),
+        ("claude-key", SANDBOX_SERVICE, "\x03"),
+        ("claude-key", KEYS_SECRET, "\x03"),
+        ("claude", ROLLOUT, "\x03"),
+        ("claude", SANDBOX_SERVICE, "\x03"),
+    ],
+)
+def test_an_interrupt_while_a_call_without_output_runs_still_says_how_it_ended(
+    cluster: Cluster,
+    key: str,
+    terminal: Terminal,
+    command: str,
+    during: str,
+    stop: str | signal.Signals,
+    way_back: str,
+) -> None:
+    cluster.configure()
+    cluster.set("hangs", during)
+    terminal.run(f"{SCRIPT} {command}")
+    if command.startswith("claude-key"):
+        terminal.until(lambda: not terminal.echoes(), "it asks for the key")
+        terminal.type(key + "\n")
+    terminal.until(lambda: waits_in(cluster, during), "it waits")
+    upstream = cluster.upstream()
+    if way_back == "fails":
+        cluster.set("locked", "")
+
+    if isinstance(stop, str):
+        terminal.type(stop)
+    else:
+        terminal.signal(stop)
+    terminal.until(terminal.ended, "the switch ends")
+
+    if way_back == "works":
+        assert cluster.upstream() == "mock"
+        assert "The mock model is the upstream, as before." in terminal.shown
+    else:
+        assert cluster.upstream() == upstream
+        assert "real Claude may still answer" in terminal.shown
+        assert "deploy/upstream.sh mock" in terminal.shown.split("real Claude may still answer")[1]
+    assert cluster.stored() == DUMMY_ONLY
+
+
+@pytest.mark.parametrize("stop", ["\x03", signal.SIGTERM])
+@pytest.mark.parametrize("reader", ["", " 2>&1 | tee /dev/null"])
+@pytest.mark.parametrize(
+    "during",
+    ["mock: rollout status", "anthropic: get secret --namespace amp amp-model-credential$"],
+)
+def test_a_switch_back_interrupted_while_a_call_without_output_runs_says_so(
+    cluster: Cluster, terminal: Terminal, during: str, reader: str, stop: str | signal.Signals
+) -> None:
+    cluster.set("upstream", "anthropic")
+    cluster.set("hangs", during)
+    terminal.run(f"{SCRIPT} mock{reader}")
+    terminal.until(lambda: waits_in(cluster, during), "it waits")
+
+    if isinstance(stop, str):
+        terminal.type(stop)
+    else:
+        terminal.signal(stop)
+    terminal.until(terminal.ended, "it ends")
+    terminal.until(lambda: "not complete" in terminal.shown, "it says so", seconds=5)
 
     assert "real Claude may still answer" in terminal.shown
     assert "deploy/upstream.sh mock" in terminal.shown.split("not complete")[1]
