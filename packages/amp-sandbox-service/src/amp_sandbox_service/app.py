@@ -82,6 +82,15 @@ class Submission:
     scenario: str | None
 
 
+def _fits(value: str) -> bool:
+    """Whether ``value`` is text of at most the field limit. JSON can escape half a surrogate
+    pair, which no encoding, and so no command line, can hold."""
+    try:
+        return len(value.encode()) <= _MAX_FIELD_BYTES
+    except UnicodeEncodeError:
+        return False
+
+
 def parse_run_request(
     body: object, agents: Mapping[str, AgentDefinition], run_id: str
 ) -> Submission:
@@ -100,9 +109,9 @@ def parse_run_request(
     values: dict[str, str] = {}
     for name in _REQUEST_FIELDS:
         value = fields[name]
-        if not isinstance(value, str) or not value or len(value.encode()) > _MAX_FIELD_BYTES:
+        if not isinstance(value, str) or not value or not _fits(value):
             hint = " (the name of a deployed agent definition)" if name == "agent" else ""
-            raise _invalid(f"{name} must be a non-empty string{hint}")
+            raise _invalid(f"{name} must be a non-empty string of at most 64 KiB{hint}")
         values[name] = value
     scenario = fields.get("scenario")
     if scenario is not None and (not isinstance(scenario, str) or scenario not in SCENARIOS):
@@ -302,7 +311,8 @@ def create_app(
             raise RefusedError(ErrorCode.BODY_TOO_LARGE, "the body is too large")
         try:
             body: object = json.loads(raw)
-        except (json.JSONDecodeError, UnicodeDecodeError) as error:
+        except (ValueError, RecursionError) as error:
+            # ValueError: not JSON, not UTF-8, or a number with too many digits.
             raise RefusedError(ErrorCode.INVALID_JSON, "the body must be JSON") from error
         run = runs.submit(parse_run_request(body, agents, run_id()))
         return JSONResponse({"run_id": run.request.run_id, "status": RUNNING}, status_code=202)
