@@ -5,11 +5,15 @@ failure leaves the platform on anything but the mock model."""
 import base64
 import io
 import os
+import pty
 import secrets
+import select
 import signal
 import subprocess
 import sys
+import termios
 import time
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
@@ -52,7 +56,9 @@ AMP_CLUSTER_KEY_ID=key-one
 #: per Secret, with its value. With ``anthropic-knows`` the probe is answered as Anthropic
 #: answers a key: 200 for the one in that file, 401 for any other in the Secret.
 #: ``old-pods`` is how many more times a pod without a real credential is still there after a
-#: switch to real Claude.
+#: switch to real Claude; ``refuses-token`` is Anthropic's status for the federated token once
+#: they are gone. With ``failed-pod`` a pod with a real credential and one without have ended as
+#: Failed and stay listed; with ``sandbox-late`` the sandbox service never shows a new name.
 K3S = """#!{python}
 import base64, io, json, os, pathlib, sys, time, urllib.error, urllib.request
 cluster = pathlib.Path(os.environ["CLUSTER"])
@@ -84,11 +90,15 @@ elif line.startswith("patch configmap") and "amp-key-proxy-upstream" in line:
             (cluster / "configmap" / key).write_text(value)
 elif "get pods" in line and "!amp.pmkdev.github.io/credential" in line:
     old_pods = int((cluster / "old-pods").read_text())
+    if (cluster / "failed-pod").exists() and "status.phase!=Failed" not in line:
+        print("pod/amp-key-proxy-evicted")
     if old_pods or not real:
         print("pod/amp-key-proxy-old")
     if real:
         (cluster / "old-pods").write_text(str(max(0, old_pods - 1)))
 elif "get pods" in line and "amp.pmkdev.github.io/credential" in line:
+    if (cluster / "failed-pod").exists() and "status.phase!=Failed" not in line:
+        print("pod/amp-key-proxy-evicted")
     if real or lingers:
         print("pod/amp-key-proxy-new")
     if lingers and not real:
@@ -104,8 +114,12 @@ elif line.startswith("exec") and "amp-pii-service" in line:
         # The first status in the file is used up; the last one stays.
         status, _, later = (cluster / "probe").read_text().partition(" ")
         knows = cluster / "anthropic-knows"
-        if status == "200" and knows.exists() and not int((cluster / "old-pods").read_text()):
+        old_pods = int((cluster / "old-pods").read_text())
+        if status == "200" and own_key.exists() and knows.exists() and not old_pods:
             status = "200" if own_key.read_text() == knows.read_text() else "401"
+        refuses = cluster / "refuses-token"
+        if refuses.exists() and not old_pods:
+            status = refuses.read_text()
         if later:
             (cluster / "probe").write_text(later)
         if status != "200":
@@ -117,6 +131,8 @@ elif line.startswith("exec") and "amp-pii-service" in line:
     urllib.request.urlopen = urlopen
     exec(arguments[-1])
 elif line.startswith("exec") and "amp-sandbox-service" in line:
+    if (cluster / "sandbox-late").exists():
+        sys.exit("the old name")
     for file in sorted((cluster / "configmap").iterdir(), reverse=True):  # name, leaving
         print(file.read_text(), end="")
 elif line.startswith("get secret "):
@@ -400,6 +416,45 @@ def test_a_token_that_anthropic_does_not_accept_for_the_api_leaves_the_mock_mode
     assert "The mock model is the upstream, as before." in output
 
 
+def test_the_mock_models_last_answer_does_not_make_a_refused_token_right(cluster: Cluster) -> None:
+    cluster.configure()
+    cluster.set("accepted", "")
+    cluster.set("old-pods", "2")  # it still answers, and with 200
+    cluster.set("refuses-token", "403")
+
+    status, output = cluster.run("claude")
+
+    assert status == 1
+    assert "does not accept it for the API (HTTP 403)" in output
+    assert cluster.upstream() == "mock"
+
+
+def test_an_old_pod_that_does_not_end_is_named_not_anthropic(cluster: Cluster) -> None:
+    cluster.configure()
+    cluster.set("accepted", "")
+    cluster.set("old-pods", "1000")
+
+    status, output = cluster.run("claude")
+
+    assert status == 1
+    assert "the key proxy's old pod did not end" in output
+    assert "Anthropic gave a token" not in output
+    assert cluster.upstream() == "mock"
+
+
+def test_a_pod_that_ended_as_failed_blocks_no_switch(cluster: Cluster) -> None:
+    # An evicted pod stays listed, but its containers, and what they held, are gone.
+    cluster.configure()
+    cluster.set("accepted", "")
+    cluster.set("failed-pod", "")
+
+    to_claude, output = cluster.run("claude")
+    assert to_claude == 0, output
+    back, output = cluster.run("mock")
+
+    assert back == 0, output
+
+
 def test_after_the_machine_slept_it_waits_for_the_next_token(cluster: Cluster) -> None:
     cluster.configure()
     cluster.set("upstream", "anthropic")
@@ -488,7 +543,7 @@ def test_mock_returns_only_when_the_pod_with_the_token_is_gone(cluster: Cluster)
     assert (cluster.directory / "lingers").read_text() == "0"
 
 
-@pytest.mark.parametrize("stop", [signal.SIGINT, signal.SIGTERM])
+@pytest.mark.parametrize("stop", [signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT])
 def test_a_second_interrupt_does_not_stop_the_way_back(
     cluster: Cluster, stop: signal.Signals
 ) -> None:
@@ -515,7 +570,7 @@ def test_a_second_interrupt_does_not_stop_the_way_back(
     interrupt_after(2)  # while helm switches back
     output, _ = process.communicate(timeout=60)
 
-    assert process.returncode == 130
+    assert process.returncode == {signal.SIGHUP: 129, signal.SIGQUIT: 131}.get(stop, 130)
     assert cluster.upstream() == "mock"
     assert "switching back to the mock model" in output
     assert "The mock model is the upstream, as before." in output
@@ -916,3 +971,255 @@ def test_the_way_without_a_key_does_not_start_over_ones_own_key(cluster: Cluster
     assert status == 1
     assert "deploy/upstream.sh mock" in output
     assert cluster.stored()[OWN_KEY] == key
+
+
+# --- Interrupted --------------------------------------------------------------------------
+
+
+class Terminal:
+    """An interactive shell at a terminal, as a person has it in front of them."""
+
+    def __init__(self, cluster: Cluster) -> None:
+        self.shown = ""
+        self.shell_waits = 0
+        self.device, inner = pty.openpty()
+        self.shell = subprocess.Popen(
+            [
+                "/usr/bin/setsid",
+                "--ctty",
+                "/bin/bash",
+                "--noprofile",
+                "--norc",
+                "--noediting",
+                "-i",
+            ],
+            stdin=inner,
+            stdout=inner,
+            stderr=inner,
+            env={**cluster.environment(), "AMP_UPSTREAM_WAIT_SECONDS": "60", "PS1": "[shell] "},
+        )
+        os.close(inner)
+        self.until(lambda: "[shell] " in self.shown, "the shell starts")
+
+    def read(self) -> None:
+        while select.select([self.device], [], [], 0.02)[0]:
+            self.shown += os.read(self.device, 65536).decode(errors="replace")
+
+    def until(self, condition: Callable[[], bool], what: str, seconds: float = 30) -> None:
+        deadline = time.monotonic() + seconds
+        while not condition():
+            assert time.monotonic() < deadline, f"{what}: not within {seconds} s\n{self.shown}"
+            self.read()
+
+    def type(self, text: str) -> None:
+        os.write(self.device, text.encode())
+
+    def run(self, command: str) -> None:
+        self.shell_waits = self.shown.count("[shell] ")
+        self.type(command + "\n")
+
+    def ended(self) -> bool:
+        """The shell shows its prompt again."""
+        return self.shown.count("[shell] ") > self.shell_waits
+
+    def echoes(self) -> bool:
+        return bool(termios.tcgetattr(self.device)[3] & termios.ECHO)
+
+    def signal(self, number: signal.Signals) -> None:
+        """To the whole foreground job, as the terminal's own keys do."""
+        os.killpg(os.tcgetpgrp(self.device), number)
+
+    def enter_key(self, key: str) -> None:
+        self.until(lambda: "API key (not shown)" in self.shown and not self.echoes(), "it asks")
+        self.type(key + "\n")
+
+    def close(self) -> None:
+        if self.device >= 0:
+            os.close(self.device)
+            self.device = -1
+        self.shell.wait(timeout=20)
+
+
+@pytest.fixture
+def terminal(cluster: Cluster) -> Iterator[Terminal]:
+    opened = Terminal(cluster)
+    yield opened
+    opened.close()
+
+
+def eventually(condition: Callable[[], bool], what: str) -> None:
+    deadline = time.monotonic() + 30
+    while not condition():
+        assert time.monotonic() < deadline, what
+        time.sleep(0.05)
+
+
+DUMMY_ONLY = {"amp-model-credential": "dummy-secret-0000"}
+
+
+@pytest.mark.parametrize("away", ["ctrl-z", "stop"])
+def test_who_leaves_the_prompt_and_comes_back_still_types_the_key_unseen(
+    cluster: Cluster, key: str, terminal: Terminal, away: str
+) -> None:
+    terminal.run(f"{SCRIPT} claude-key")
+    terminal.until(lambda: not terminal.echoes(), "it asks for the key")
+    if away == "ctrl-z":
+        terminal.type("\x1a")
+    else:
+        terminal.signal(signal.SIGSTOP)  # no program can ignore this one
+        terminal.until(terminal.ended, "the shell takes over")
+    time.sleep(0.5)
+    terminal.read()
+    if terminal.ended():  # suspended: the shell has its terminal back, with echo
+        terminal.run("fg")
+        time.sleep(1)
+
+    terminal.type(key + "\n")
+    terminal.until(terminal.ended, "the switch ends")
+
+    assert key not in terminal.shown
+    assert away != "ctrl-z" or "Stopped" not in terminal.shown
+    assert cluster.stored()[OWN_KEY] == key  # it was typed, and taken
+    assert terminal.echoes()
+
+
+@pytest.mark.parametrize("command", ["claude-key", "claude"])
+@pytest.mark.parametrize("stop", ["\x03", "\x1c", signal.SIGTERM])
+def test_until_it_says_that_real_claude_is_on_an_interrupt_goes_back(
+    cluster: Cluster, key: str, terminal: Terminal, command: str, stop: str | signal.Signals
+) -> None:
+    cluster.configure()
+    cluster.set("sandbox-late", "")
+    terminal.run(f"{SCRIPT} {command}")
+    if command == "claude-key":
+        terminal.enter_key(key)
+    waits = "exec --namespace amp deploy/amp-sandbox-service"
+    terminal.until(lambda: any(waits in call for call in cluster.calls()), "Anthropic accepts it")
+    (cluster.directory / "sandbox-late").unlink()
+
+    if isinstance(stop, str):
+        terminal.type(stop)
+    else:
+        terminal.signal(stop)
+    terminal.until(terminal.ended, "the switch ends")
+
+    assert cluster.upstream() == "mock"
+    assert cluster.stored() == DUMMY_ONLY
+    assert "The mock model is the upstream, as before." in terminal.shown
+    assert "costs money" not in terminal.shown.split("switching back")[1]
+
+
+def test_ctrl_c_goes_back_and_says_so_also_when_it_ends_the_reader_of_the_output(
+    cluster: Cluster, key: str, terminal: Terminal, tmp_path: Path
+) -> None:
+    cluster.set("probe", "502")  # the test call has no answer yet
+    cluster.set("slow", "")
+    terminal.run(f"{SCRIPT} claude-key 2>&1 | tee {tmp_path / 'log'}")
+    terminal.enter_key(key)
+    terminal.until(lambda: cluster.helm_calls() == 1, "it switches")
+    time.sleep(0.5)
+
+    terminal.type("\x03")
+    terminal.until(terminal.ended, "the switch ends")
+    terminal.until(lambda: "as before." in terminal.shown, "it says so")
+
+    assert cluster.upstream() == "mock"
+    assert cluster.stored() == DUMMY_ONLY
+    assert "could not switch back" not in terminal.shown
+
+
+def test_a_reader_of_the_output_that_goes_away_ends_the_switch_not_the_way_back(
+    cluster: Cluster, key: str, terminal: Terminal
+) -> None:
+    terminal.run(f"{SCRIPT} claude-key 2>&1 | grep -m 1 'asking Anthropic'")
+    terminal.until(lambda: not terminal.echoes(), "it asks for the key")
+    terminal.type(key + "\n")
+    terminal.until(terminal.ended, "the switch ends")
+
+    assert cluster.upstream() == "mock"
+    assert cluster.stored() == DUMMY_ONLY
+    assert "The mock model is the upstream, as before." in terminal.shown
+
+
+@pytest.mark.parametrize("stop", ["\x03", "\x1c", signal.SIGTERM, signal.SIGHUP])
+def test_an_interrupt_at_the_prompt_changes_nothing_and_gives_the_echo_back(
+    cluster: Cluster, terminal: Terminal, stop: str | signal.Signals
+) -> None:
+    terminal.run(f"{SCRIPT} claude-key")
+    terminal.until(lambda: not terminal.echoes(), "it asks for the key")
+    if isinstance(stop, str):
+        terminal.type(stop)
+    else:
+        terminal.signal(stop)
+    terminal.until(terminal.ended, "it ends")
+
+    assert terminal.echoes()
+    assert cluster.helm_calls() == 0
+    assert cluster.stored() == DUMMY_ONLY
+
+
+def test_a_terminal_that_is_closed_leaves_no_key(
+    cluster: Cluster, key: str, terminal: Terminal
+) -> None:
+    cluster.set("probe", "502")
+    terminal.run(f"{SCRIPT} claude-key")
+    terminal.enter_key(key)
+    terminal.until(lambda: cluster.helm_calls() == 1, "it switches")
+    assert OWN_KEY in cluster.stored()
+
+    terminal.close()
+
+    eventually(lambda: cluster.stored() == DUMMY_ONLY, "the key is still there")
+    eventually(lambda: cluster.upstream() == "mock", "real Claude is still on")
+    eventually(lambda: not (cluster.configmap / "leaving").exists(), "the switch back ended early")
+
+
+def test_a_switch_that_is_killed_is_named_and_can_be_undone(
+    cluster: Cluster, key: str, terminal: Terminal
+) -> None:
+    cluster.set("probe", "502")
+    terminal.run(f"{SCRIPT} claude-key")
+    terminal.enter_key(key)
+    terminal.until(lambda: cluster.helm_calls() == 1, "it switches")
+    # Nothing can run after this, so it has said before what to do.
+    before = terminal.shown
+    terminal.signal(signal.SIGKILL)
+    terminal.until(terminal.ended, "it is killed")
+
+    assert "deploy/upstream.sh status" in before
+    assert "deploy/upstream.sh mock" in before
+    assert "your own API key, stored in this cluster" in cluster.run("status")[1]
+    assert cluster.run("mock")[0] == 0
+    assert cluster.stored() == DUMMY_ONLY
+
+
+def test_a_switch_back_that_is_interrupted_says_that_it_is_not_complete(
+    cluster: Cluster, terminal: Terminal
+) -> None:
+    cluster.set("upstream", "anthropic")
+    cluster.set("slow", "")
+    terminal.run(f"{SCRIPT} mock 2>&1 | tee /dev/null")
+    terminal.until(lambda: cluster.helm_calls() == 1, "it switches back")
+
+    terminal.type("\x03")
+    terminal.until(terminal.ended, "it ends")
+    terminal.until(lambda: "not complete" in terminal.shown, "it says so")
+
+    assert "real Claude may still answer" in terminal.shown
+    assert "deploy/upstream.sh mock" in terminal.shown.split("not complete")[1]
+
+
+def test_a_switch_back_goes_on_when_its_terminal_is_closed(
+    cluster: Cluster, terminal: Terminal
+) -> None:
+    cluster.set("upstream", "anthropic")
+    (cluster.secrets / OWN_KEY).write_text("dummy-own-key-0000")
+    cluster.set("slow", "")
+    terminal.run(f"{SCRIPT} mock")
+    terminal.until(lambda: cluster.helm_calls() == 1, "it switches back")
+
+    terminal.close()
+
+    eventually(lambda: cluster.upstream() == "mock", "real Claude is still on")
+    eventually(lambda: not (cluster.configmap / "leaving").exists(), "it is not complete")
+    assert cluster.stored() == DUMMY_ONLY
