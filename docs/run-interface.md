@@ -26,6 +26,8 @@ There is no login: every program that reaches the port may start and end runs. A
 
 An HTTP client sends neither of the first two on its own, and the third comes from the address it is given. The rules are part of version 1 from the start. They keep web pages out, not programs: they are no login. Login and remote access are not part of the [spec](spec/repository-runs.md#two-layers-and-one-interface).
 
+A page's WebSocket handshake is refused the same way, with `403` and `from_web_page`: no WebSocket library is installed, so the server reads the handshake as a plain `GET`. No operation takes a WebSocket.
+
 ## Version
 
 Every path starts with the version, `/v1`. A path with another version, or with none, is refused with `unknown_version` and the versions the service speaks:

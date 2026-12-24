@@ -3,9 +3,18 @@
 The rules one by one, at the HTTP interface; ``test_web_page.py`` asks a real browser.
 """
 
+from collections.abc import Callable
+from pathlib import Path
+
+import httpx2
 import pytest
+from amp_common.callers import Refusal
 from amp_sandbox.fake import FakeBackend
+from amp_sandbox_service.app import create_app
+from amp_sandbox_service.interface import ErrorCode
+from amp_sandbox_service.storage import InMemoryObjectStore
 from starlette.testclient import TestClient
+from starlette.types import ASGIApp
 
 JSON = "application/json"
 Headers = list[tuple[str, str]]
@@ -172,3 +181,31 @@ def test_a_program_reaches_the_service_by_its_loopback_and_cluster_names(
 
 def test_an_address_typed_into_the_browser_is_no_web_page(client: TestClient) -> None:
     assert client.get("/v1/runs", headers={"Sec-Fetch-Site": "none"}).status_code == 200
+
+
+def test_the_server_answers_a_web_pages_websocket_handshake_with_403(
+    agents_file: Path,
+    backend: FakeBackend,
+    store: InMemoryObjectStore,
+    serve: Callable[[ASGIApp], int],
+) -> None:
+    """What the page sees on the wire: the server has no WebSocket library, so the handshake
+    reaches the check as a plain ``GET``."""
+    port = serve(create_app(agents_file=agents_file, backend=backend, store=store))
+    handshake = {
+        "Connection": "Upgrade",
+        "Upgrade": "websocket",
+        "Sec-WebSocket-Version": "13",
+        "Sec-WebSocket-Key": "dGhlIHNhbXBsZSBub25jZQ==",
+        "Origin": "https://page.example",
+    }
+
+    response = httpx2.get(f"http://127.0.0.1:{port}/v1/runs", headers=handshake, trust_env=False)
+
+    assert (response.status_code, response.json()["code"]) == (403, "from_web_page")
+
+
+def test_every_refusal_of_the_shared_check_has_its_code_in_the_interface() -> None:
+    for refusal in Refusal:
+        code = ErrorCode[refusal.name]
+        assert (code.code, code.http_status) == (refusal.code, refusal.http_status)

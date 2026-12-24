@@ -9,6 +9,7 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import cast
 
+import httpx2
 import pytest
 from amp_conformance import serve_asgi
 from amp_rag_agent.agent import RagAgent
@@ -134,6 +135,22 @@ def test_a_web_page_gets_no_websocket(client: TestClient) -> None:
         pass
 
     assert refused.value.code == 1008
+
+
+def test_the_server_answers_a_web_pages_websocket_handshake_with_403(agent: AskedAgent) -> None:
+    """What the page sees on the wire: the server has no WebSocket library, so the handshake
+    reaches the check as a plain ``GET``."""
+    handshake = {
+        "Connection": "Upgrade",
+        "Upgrade": "websocket",
+        "Sec-WebSocket-Version": "13",
+        "Sec-WebSocket-Key": "dGhlIHNhbXBsZSBub25jZQ==",
+        "Origin": "https://page.example",
+    }
+    with serve_asgi(create_app(cast(RagAgent, agent))) as url:
+        response = httpx2.get(f"{url}/ask", headers=handshake, trust_env=False)
+
+    assert (response.status_code, response.json()["error"]["code"]) == (403, "from_web_page")
 
 
 def test_the_readmes_question_is_answered(agent: AskedAgent) -> None:
