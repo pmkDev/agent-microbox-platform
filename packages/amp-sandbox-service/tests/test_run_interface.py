@@ -291,8 +291,16 @@ def test_every_documented_error_is_answered_with_its_status_and_code(
     )
 
 
-def test_a_method_an_operation_does_not_have_is_told_which_it_has(client: TestClient) -> None:
-    assert client.get("/v1/kill").headers["allow"] == "POST"
+def test_a_method_a_path_does_not_have_is_told_all_it_has(client: TestClient) -> None:
+    methods: dict[str, set[str]] = {}
+    for operation in OPERATIONS:
+        method, path = operation.split(" ", 1)
+        methods.setdefault(path, set()).add(method)
+    assert methods["/v1/runs"] == {"GET", "POST"}
+
+    for path, documented in methods.items():
+        allowed = client.delete(path).headers["allow"].split(", ")
+        assert set(allowed) - {"HEAD"} == documented, path
 
 
 def test_a_fault_in_the_service_is_answered_without_its_details(
