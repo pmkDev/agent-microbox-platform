@@ -320,6 +320,9 @@ def create_app(
     async def list_runs(_: Request) -> JSONResponse:
         return JSONResponse(runs.views())
 
+    async def start_or_list_runs(request: Request) -> JSONResponse:
+        return await (post_run if request.method == "POST" else list_runs)(request)
+
     async def get_run(request: Request) -> JSONResponse:
         return JSONResponse(runs.view(str(request.path_params["run_id"])))
 
@@ -349,8 +352,8 @@ def create_app(
 
     operations = Router(
         [
-            Route("/runs", post_run, methods=["POST"]),
-            Route("/runs", list_runs, methods=["GET"]),
+            # One route, so that the header Allow of a refusal names both methods.
+            Route("/runs", start_or_list_runs, methods=["POST", "GET"]),
             Route("/runs/{run_id}", get_run, methods=["GET"]),
             Route("/runs/{run_id}/outputs/{name}", get_output, methods=["GET"]),
             Route("/upstream", get_upstream, methods=["GET"]),
