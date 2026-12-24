@@ -148,7 +148,9 @@ async fn alpn_negotiates_http_1_1_and_every_handshake_logs_its_protocol() {
         .await
         .unwrap();
     drop(none);
-    forwarder.events("tls_established", 1).await;
+    // Only the client without ALPN has finished its handshake, so this line is its own.
+    let first = forwarder.events("tls_established", 1).await;
+    assert!(first[0]["alpn"].is_null(), "{first:?}");
     release.send(()).unwrap();
     // HTTP/2 only has no protocol in common: the handshake fails.
     let h2_only = tls_connect_offering(forwarder.addr, &ca, HOST_SERVICE_NAME, &[b"h2"]).await;
