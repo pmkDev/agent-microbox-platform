@@ -31,7 +31,7 @@ flowchart LR
         fwd["forwarder<br>adds the run identity"]
         box -- "loopback, the box's only way out" --> fwd
       end
-      sandbox["sandbox service<br>POST /runs"]
+      sandbox["sandbox service<br>POST /v1/runs"]
       rag["RAG agent<br>invented corpus, pgvector"]
       pii["PII service<br>pseudonymize, re-identify"]
       keyproxy["key proxy<br>the only holder of a credential"]
@@ -183,7 +183,7 @@ AMP is a personal project, designed and decided by its maintainer and implemente
 
 ## Documentation
 
-[Spec](docs/spec/) · [Setup](docs/setup.md) · [Limits](docs/limits.md) · [Evidence](docs/evidence/README.md) · [Evals](docs/evals.md) · [microVM backend](docs/microvm-backend.md) · [Container backend](docs/container-backend.md) · [Sandbox service](docs/sandbox-service.md) · [Live demo](docs/live-demo.md) · [CI evidence](docs/ci-evidence.md) · [Real Claude](docs/real-claude.md) · [Decisions](docs/adr/) · [Security](SECURITY.md)
+[Spec](docs/spec/) · [Setup](docs/setup.md) · [Limits](docs/limits.md) · [Evidence](docs/evidence/README.md) · [Evals](docs/evals.md) · [microVM backend](docs/microvm-backend.md) · [Container backend](docs/container-backend.md) · [Sandbox service](docs/sandbox-service.md) · [Run interface](docs/run-interface.md) · [Live demo](docs/live-demo.md) · [CI evidence](docs/ci-evidence.md) · [Real Claude](docs/real-claude.md) · [Decisions](docs/adr/) · [Security](SECURITY.md)
 
 ## License
 

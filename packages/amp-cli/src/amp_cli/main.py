@@ -1,4 +1,5 @@
-"""The ``amp`` command line, a thin client of the sandbox service API.
+"""The ``amp`` command line, a thin client of the run interface
+(docs/run-interface.md), which the sandbox service serves.
 
 ::
 
@@ -64,6 +65,7 @@ from amp_sandbox.scenario_workspace import SCENARIO_BASE_COMMIT, SCENARIO_WORKSP
 
 from amp_cli.alerts import AlertmanagerError, alert_test, new_test_id
 from amp_cli.evidence import main as evidence_main
+from amp_cli.run_interface import RUN_INTERFACE
 from amp_cli.sandbox_scenarios import (
     SANDBOX_SCENARIOS,
     SCRIPTED_AGENT,
@@ -364,7 +366,7 @@ def _show_upstream_at(url: str, err: TextIO) -> None:
 
 def _show_upstream(http: httpx2.Client, err: TextIO) -> None:
     """Name the active model upstream; "unknown" when the service cannot tell."""
-    response = http.get("/upstream")
+    response = http.get(f"{RUN_INTERFACE}/upstream")
     answer: dict[str, object] = {}
     if response.status_code == 200:
         try:
@@ -398,7 +400,7 @@ def _run(http: httpx2.Client, args: argparse.Namespace, out: TextIO, err: TextIO
         # The sandbox service checks it against the catalog.
         body["scenario"] = args.run_scenario
     _show_upstream(http, err)
-    accepted = cast(dict[str, object], _json(http.post("/runs", json=body)))
+    accepted = cast(dict[str, object], _json(http.post(f"{RUN_INTERFACE}/runs", json=body)))
     if args.no_wait:
         print(json.dumps(accepted), file=out)
         return 0
@@ -409,7 +411,7 @@ def _run(http: httpx2.Client, args: argparse.Namespace, out: TextIO, err: TextIO
         if time.monotonic() > deadline:
             raise _RefusedError(f"run {run_id} still running after {args.timeout}s")
         time.sleep(_POLL_INTERVAL_S)
-        run = cast(dict[str, object], _json(http.get(f"/runs/{run_id}")))
+        run = cast(dict[str, object], _json(http.get(f"{RUN_INTERFACE}/runs/{run_id}")))
     print(json.dumps(run), file=out)
     if run["status"] == "killed":
         return _EXIT_KILLED
@@ -418,7 +420,7 @@ def _run(http: httpx2.Client, args: argparse.Namespace, out: TextIO, err: TextIO
 
 
 def _runs(http: httpx2.Client, out: TextIO) -> int:
-    runs = cast(list[dict[str, object]], _json(http.get("/runs")))
+    runs = cast(list[dict[str, object]], _json(http.get(f"{RUN_INTERFACE}/runs")))
     for run in runs:
         scenario = run.get("scenario") or "-"
         print(
@@ -435,10 +437,10 @@ def _kill(http: httpx2.Client, args: argparse.Namespace, out: TextIO, err: TextI
     if switched:
         print(f"kill switch: {state}", file=out)
     if args.release:
-        _json(http.post("/kill/release"))
+        _json(http.post(f"{RUN_INTERFACE}/kill/release"))
         print("runs may start again", file=out)
     else:
-        result = cast(dict[str, object], _json(http.post("/kill")))
+        result = cast(dict[str, object], _json(http.post(f"{RUN_INTERFACE}/kill")))
         killed = cast(list[str], result["killed_runs"])
         print(
             f"killed {len(killed)} run(s), destroyed {result['destroyed_sandboxes']} sandbox(es)",

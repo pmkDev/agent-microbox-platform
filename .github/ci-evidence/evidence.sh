@@ -131,7 +131,7 @@ prove_anthropic_is_reachable() {
 shown_until() {
   local shown=""
   for _ in $(seq 60); do
-    shown=$(curl --silent --max-time 5 "http://127.0.0.1:$SANDBOX_PORT/upstream" || true)
+    shown=$(curl --silent --max-time 5 "http://127.0.0.1:$SANDBOX_PORT/v1/upstream" || true)
     [ "$shown" = "$1" ] && { say "the sandbox service shows $shown"; return 0; }
     sleep 3
   done
@@ -259,7 +259,7 @@ run_scenario() {
     --address 127.0.0.1 >"$WORK/port-forward.log" 2>&1 &
   PIDS+=("$!")
   for _ in $(seq 30); do
-    curl --silent --max-time 2 "http://127.0.0.1:$SANDBOX_PORT/runs" >/dev/null && break
+    curl --silent --max-time 2 "http://127.0.0.1:$SANDBOX_PORT/v1/runs" >/dev/null && break
     sleep 1
   done
 

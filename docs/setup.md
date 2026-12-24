@@ -155,7 +155,7 @@ AMP's own images are referenced as `localhost/amp/<name>:<tag>` with `imagePullP
 | its Redis | the PII service | nothing |
 | key proxy | the PII service | its upstream: the mock model, or with `--upstream ollama` Ollama on the host's pod-network gateway (e.g. `10.42.0.1`), port 11434 only (values `upstream.egress`) |
 | mock model | the key proxy | nothing |
-| sandbox service, exporter | nobody (the CLI comes through a port-forward); with monitoring, Prometheus on the exporter's metrics port | nothing; in lite mode the sandbox service also the Worker's address and port on the node, in full mode the API server |
+| sandbox service, exporter | nobody ([callers](run-interface.md#reaching-it) come through a port-forward); with monitoring, Prometheus on the exporter's metrics port | nothing; in lite mode the sandbox service also the Worker's address and port on the node, in full mode the API server |
 | PII service and RAG agent metrics ports | with monitoring, Prometheus | |
 | RAG agent, with monitoring | | also Langfuse's web server |
 | Prometheus (`amp-monitoring`) | Grafana | AMP's metrics targets, each on its metrics port only (pods labelled `amp.pmkdev.github.io/metrics-port=<port>`: the PII service and RAG agent on 9090, the exporter on 9464), Alertmanager, the API server (service discovery) |
@@ -186,7 +186,7 @@ k3s kubectl get secret --namespace amp-monitoring amp-langfuse -o jsonpath='{.da
 - **Metrics.** Prometheus scrapes the PII service (detections per entity type, refusals), the exporter (runs, denials, durations, secret violations) and the RAG agent (model-path latency and errors by status, answers and refusals; `amp_rag_model_call_seconds`, `amp_rag_model_call_errors_total`, `amp_rag_answers_total`). The key proxy exposes no metrics yet ([limits](limits.md#monitoring-limits)).
 - **Dashboard.** "AMP platform" in Grafana's folder AMP: model-path latency and errors, PII detections per type, sandbox runs and denials, scrape targets. It is code: [`amp-platform.json`](../deploy/charts/amp-monitoring-base/dashboards/amp-platform.json), provisioned read-only.
 - **Alert rules** ([`prometheusrule.yaml`](../deploy/charts/amp-monitoring/templates/prometheusrule.yaml)): a service not scraped for 5 minutes, model-path errors, a secret violation, and behavioral drift.
-- **Behavioral drift** ([ADR-0007](adr/0007-drift-split-by-data-location.md), [`rules/drift.yaml`](../deploy/charts/amp-monitoring/rules/drift.yaml)). A run names its catalog scenario (`amp run --scenario`, `scenario` in `POST /runs`). The exporter computes, per scenario, the newest run's signals and the mean, standard deviation, minimum and maximum of the up to 50 runs before it (`amp_drift_*`, [exporter README](../packages/amp-exporter/README.md#drift-baselines)); Prometheus counts runs, not days, because its own ranges are time-based. Once a scenario's baseline holds 20 runs:
+- **Behavioral drift** ([ADR-0007](adr/0007-drift-split-by-data-location.md), [`rules/drift.yaml`](../deploy/charts/amp-monitoring/rules/drift.yaml)). A run names its catalog scenario (`amp run --scenario`, `scenario` in `POST /v1/runs`). The exporter computes, per scenario, the newest run's signals and the mean, standard deviation, minimum and maximum of the up to 50 runs before it (`amp_drift_*`, [exporter README](../packages/amp-exporter/README.md#drift-baselines)); Prometheus counts runs, not days, because its own ranges are time-based. Once a scenario's baseline holds 20 runs:
 
   | Alert | Fires when the newest run |
   |---|---|

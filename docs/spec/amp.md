@@ -219,7 +219,7 @@ Every building block ships its evidence as code: VHS tapes, Playwright shots, ev
 - **Limits and logging middleware** (Python modules): limits per key, per session and per visitor, and structured logs with redaction. Used by the PII service and the RAG agent.
 - **Local kill switch:** `amp kill` makes the key proxy refuse every call and deletes every run Job (and runs `microbox stop --all` through the backend).
 - **Sandbox service** (Python):
-  - API: `POST /runs` (agent definition name, workspace repository, base commit, task, and optionally `scenario`, the catalog scenario the run belongs to, whose drift baseline it joins) and `GET /runs/<id>`. It is cluster-internal only.
+  - API (*revised:* under a version, `/v1`, [ADR-0015](../adr/0015-versioned-run-interface.md)): `POST /runs` (agent definition name, workspace repository, base commit, task, and optionally `scenario`, the catalog scenario the run belongs to, whose drift baseline it joins) and `GET /runs/<id>`. It is cluster-internal only.
   - It creates one Kubernetes Job per run through `SandboxBackend` and collects the patch, event file and run summary into its run store, a volume the exporter mounts read-only. *Revised:* not MinIO, which exists only with monitoring, as Langfuse's store; the run store must work without it.
   - It reads agent definitions only from deployed configuration.
 - **`SandboxBackend`** (start, exec, collect, destroy):

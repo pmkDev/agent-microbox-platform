@@ -1,5 +1,5 @@
 # The active upstream's name, for the sandbox service, which shows it before a run starts
-# (`GET /upstream`, `amp run`). A name only: the key proxy's own configuration is in the
+# (`GET /v1/upstream`, `amp run`). A name only: the key proxy's own configuration is in the
 # ConfigMap {{ .Release.Name }}, which nothing but the key proxy mounts. While a switch back
 # from real Claude is not complete, deploy/upstream.sh adds the key `leaving` with kubectl;
 # an upgrade leaves a key the chart never rendered alone.

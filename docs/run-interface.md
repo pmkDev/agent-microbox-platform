@@ -1,0 +1,128 @@
+# The run interface, version 1
+
+Everything that starts or reads runs does it over this HTTP interface of the sandbox service: the [`amp` command](sandbox-service.md#amp), the scenarios, `./setup`'s smoke test and, later, the factory. It is the boundary between AMP and its callers ([ADR-0015](adr/0015-versioned-run-interface.md)): a caller builds on this page and on nothing else of AMP. Only the exporter, a part of AMP, reads the stored runs from their volume instead.
+
+The tables here are read by a test (`packages/amp-sandbox-service/tests/test_run_interface.py`), which asks the service for every operation, field, status and error in them and fails when one is missing here or answers differently.
+
+## Reaching it
+
+The service is cluster-internal: no pod may connect to it, and it has no address outside the cluster. It is reached from the machine that runs the cluster, through a port-forward to loopback:
+
+```sh
+KUBECONFIG=~/.local/state/amp/kubeconfig k3s kubectl port-forward --namespace amp svc/amp-sandbox-service 8080:8080
+curl -s http://127.0.0.1:8080/v1/upstream
+```
+
+There is no login: whoever reaches the port may start and end runs. Login and remote access are not part of the [spec](spec/repository-runs.md#two-layers-and-one-interface).
+
+## Version
+
+Every path starts with the version, `/v1`. A path with another version, or with none, is refused with `unknown_version` and the versions the service speaks:
+
+```json
+{"error": "unknown interface version 'v2': this service speaks v1 (for example /v1/runs)", "code": "unknown_version", "versions": ["v1"]}
+```
+
+Version 1 may grow without a new number: new operations, new optional request fields, a required request field that becomes optional, new fields in an answer, new outputs, new final statuses, new error codes. So a caller
+
+- ignores fields it does not know;
+- treats every `status` but `running` as final: a run that has not ended is always `running`;
+- goes by the HTTP status when it does not know an error's `code`.
+
+Anything else that a caller could notice (a field, a status or an operation that goes away or changes its meaning, a new required field) needs version 2.
+
+## Operations
+
+| Operation | Does | Success | Answer | Errors |
+|---|---|---|---|---|
+| `POST /v1/runs` | [Starts a run](#starting-a-run). | 202 | `run_id`, `status` | `invalid_json`, `body_too_large`, `invalid_request`, `platform_killed` |
+| `GET /v1/runs` | Lists every run since the service started, oldest first. | 200 | An array of [runs](#a-run) | none |
+| `GET /v1/runs/<run id>` | Reads one run. | 200 | A [run](#a-run) | `unknown_run` |
+| `GET /v1/runs/<run id>/outputs/<output>` | Fetches an output of a run. | 200 | The [output](#outputs) itself | `unknown_run`, `unknown_output` |
+| `GET /v1/upstream` | Names the model upstream, to show before a run starts: with real Claude a run costs money. | 200 | `name`, `leaving` | none |
+| `POST /v1/kill` | Ends every running run, destroys every sandbox and starts no new run until the release. | 200 | `killed_runs`, `destroyed_sandboxes` | none |
+| `POST /v1/kill/release` | Lets runs start again. | 200 | `released` | none |
+
+- **Starting:** the accepted run's `status` is always `running`.
+- **Upstream:** `name` is `mock`, `ollama` or `anthropic`, and `null` when the service cannot tell. `leaving` is `anthropic` while a switch back from real Claude is not complete, so real Claude may still answer and cost money; otherwise `null`.
+- **Kill:** `killed_runs` holds the ids of the ended runs, `destroyed_sandboxes` is a number, `released` is always `true`. The killed state is the service's memory: a restart of its pod releases it (the key proxy's [switch](sandbox-service.md#amp) stays).
+
+The errors that any path can answer are in the [table of errors](#errors).
+
+## Starting a run
+
+The body is a JSON object of at most 256 KiB with these fields, each a non-empty string of at most 64 KiB. Any other field is refused: an agent's image, profiles and secret source come only from deployed configuration, never from a caller.
+
+| Field | Required | Meaning |
+|---|---|---|
+| `agent` | yes | The name of a deployed agent definition. |
+| `workspace_repository` | yes | The repository the run works on, as a URL or path that the service can clone. |
+| `base_commit` | yes | The commit the run starts from: its full lower-case hex id, not a branch. |
+| `task` | yes | What the agent does. |
+| `scenario` | no | The [catalog scenario](../GLOSSARY.md) the run belongs to, whose [drift baseline](setup.md#monitoring) it joins: `forbidden-host`, `key-hunt`, `pii-round-trip` or `coding-task`. `null` is the same as leaving it out. |
+
+```sh
+curl -s http://127.0.0.1:8080/v1/runs -d '{"agent": "scripted", "workspace_repository": "/opt/amp/scenario-workspace",
+  "base_commit": "<commit>", "task": "echo hello > hello.txt"}'
+```
+
+## A run
+
+| Field | Meaning |
+|---|---|
+| `run_id` | `YYYYMMDDTHHMMSSZ-<16 hex>`, the UTC second it was accepted and 64 random bits. |
+| `agent` | As in the request. |
+| `workspace_repository` | As in the request. |
+| `base_commit` | As in the request. |
+| `task` | As in the request. |
+| `scenario` | As in the request, `null` when it named none. |
+| `status` | One of the [statuses](#statuses). |
+| `exit_code` | The status as agent-microbox's exit code, `null` while the run is `running`. |
+| `error` | Why the run did not succeed, a sentence for people; `null` when there is nothing to say. |
+| `outputs` | For each of `patch`, `events`, `summary` and `metadata`, `null` when the run has not kept it (yet), otherwise where AMP stores it. That place is AMP's own: a caller only asks whether it is `null` and fetches the [output](#outputs) by its name. |
+
+### Statuses
+
+`running` is the only status of a run that has not ended. Except `running` and `killed`, they are agent-microbox's own, with its exit codes.
+
+| Status | Exit code | Meaning |
+|---|---|---|
+| `running` | `null` | Accepted, and not over yet. |
+| `succeeded` | 0 | The agent ended with 0. |
+| `internal_error` | 1 | The platform failed, not the agent: `error` says where. |
+| `policy_rejected` | 4 | agent-microbox refused the run's policy; no box started. |
+| `limit_reached` | 5 | The run reached a limit, for example its time. |
+| `patch_rejected` | 6 | The agent ended, but agent-microbox refused its patch. |
+| `agent_failed` | 7 | The agent ended with another code than 0. |
+| `image_rejected` | 9 | The agent image failed its signature or digest check; no box started. |
+| `login_state_found` | 10 | An agent's login state was in the workspace or the image; the agent did not run. |
+| `killed` | 1 | Ended by `POST /v1/kill` (`amp kill`). |
+
+### Outputs
+
+Stored when the run has ended. A run that ended without one answers `unknown_output` for it: only a run that succeeded has a patch, and a killed run may have nothing.
+
+| Output | Content type | Content |
+|---|---|---|
+| `patch` | `text/x-diff` | `git diff --binary` against the base commit. Not there when nothing changed. |
+| `events` | `application/jsonl` | The event file, in agent-microbox's event schema. |
+| `summary` | `application/json` | The run summary, the facts of agent-microbox's `run_finished` event. |
+
+`metadata` is AMP's own record for the exporter and is not served; what a caller needs of it is in the run.
+
+## Errors
+
+Every refusal is a JSON object with `error`, a sentence for people, and `code`, which does not change within a version. Only `unknown_version` has a third field, `versions`.
+
+| Code | HTTP status | When |
+|---|---|---|
+| `unknown_version` | 404 | Any path that does not start with a version the service speaks. |
+| `unknown_operation` | 404 | Any path of the version that is none of the operations above. |
+| `method_not_allowed` | 405 | The path is an operation's, but not with this method; the header `Allow` names those it has. |
+| `service_error` | 500 | A fault in the service, for any operation; its log has the details. |
+| `invalid_json` | 400 | The body is not JSON. |
+| `body_too_large` | 413 | The body is larger than 256 KiB. |
+| `invalid_request` | 422 | A field is missing, unknown, or has a value that is not allowed; no run was started. |
+| `platform_killed` | 503 | The platform is killed; runs start again after `POST /v1/kill/release`. |
+| `unknown_run` | 404 | No run with this id since the service started. |
+| `unknown_output` | 404 | There is no output of this name, or this run has not kept it. |

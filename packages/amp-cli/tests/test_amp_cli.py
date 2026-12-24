@@ -347,7 +347,7 @@ def test_amp_run_shows_the_active_upstream_before_the_run_starts(
 
 
 class Platform:
-    """The sandbox service's ``/upstream`` and a PII service that answers 500, on one
+    """The sandbox service's ``/v1/upstream`` and a PII service that answers 500, on one
     loopback port, which records what it is asked in order."""
 
     def __init__(self, upstream: str) -> None:
@@ -406,7 +406,7 @@ def test_the_pii_round_trip_names_the_upstream_before_it_calls_the_model(tmp_pat
         platform.server.shutdown()
 
     assert "model upstream: anthropic (real Claude: this run costs money)" in shown
-    assert platform.asked[0] == "GET /upstream"
+    assert platform.asked[0] == "GET /v1/upstream"
     assert platform.asked[1].startswith("POST")
 
 

@@ -1,7 +1,7 @@
 [project]
 name = "amp-sandbox-service"
 version = "0.1.0"
-description = "The sandbox service: POST /runs and GET /runs/<id> over a SandboxBackend."
+description = "The sandbox service: the versioned run interface over a SandboxBackend."
 license = "Apache-2.0"
 requires-python = ">=3.13"
 dependencies = [

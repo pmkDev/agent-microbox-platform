@@ -208,6 +208,61 @@ def test_a_stranger_reaches_nothing(render: Render) -> None:
         )
 
 
+@pytest.mark.parametrize(
+    "mode",
+    [
+        pytest.param({"sandbox": {"backend": "fake"}}, id="fake"),
+        pytest.param(
+            {
+                "sandbox": {
+                    "backend": "container",
+                    "workerAddress": OLLAMA.ip,  # the same bridge address of the node
+                    "workerTokenDigest": "0123456789abcdef",
+                }
+            },
+            id="lite",
+        ),
+        pytest.param(
+            {"sandbox": {"backend": "microvm"}, "microvm": {"enabled": True, "kvmGroup": 993}},
+            id="full",
+        ),
+    ],
+)
+def test_the_run_interface_is_reachable_from_the_local_machine_only(
+    helm: Path, mode: dict[str, Any]
+) -> None:
+    """No login guards it (docs/run-interface.md): only a port-forward, which does not pass
+    through NetworkPolicies, may reach it. A run pod that could would start runs itself."""
+    values: dict[str, Any] = {
+        "images": {"tag": "src-test"},
+        "kubeApiServer": {"endpoints": [{"address": API.ip, "port": API_PORT}]},
+        **mode,
+    }
+    manifests = Renderer(helm, state_values(values)).platform()
+    policies, pods = Policies(manifests), workload_pods(manifests)
+    service = pods["amp-sandbox-service"]
+
+    run_pod = pod("run", "amp-runs", {"app.kubernetes.io/component": "run"})
+    for source in (*pods.values(), run_pod, STRANGER, RUNS_STRANGER, PROMETHEUS, OUTSIDE, OLLAMA):
+        assert not policies.ingress_allows(source, service, 8080), source
+
+    [exposed] = [
+        m["spec"]
+        for m in manifests
+        if m["kind"] == "Service" and m["metadata"]["name"] == "amp-sandbox-service"
+    ]
+    assert exposed.get("type", "ClusterIP") == "ClusterIP"
+    assert "externalIPs" not in exposed
+    assert not [m for m in manifests if m["kind"] in ("Ingress", "IngressRoute", "HTTPRoute")]
+    [deployment] = [
+        m["spec"]["template"]["spec"]
+        for m in manifests
+        if m["kind"] == "Deployment" and m["metadata"]["name"] == "amp-sandbox-service"
+    ]
+    assert not deployment.get("hostNetwork")
+    assert not [p for c in deployment["containers"] for p in c.get("ports", []) if "hostPort" in p]
+
+
 def test_prometheus_scrapes_the_metrics_ports_and_reaches_alertmanager(render: Render) -> None:
     policies, pods = render()
     check(

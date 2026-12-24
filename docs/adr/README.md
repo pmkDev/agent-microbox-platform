@@ -18,3 +18,4 @@ One file per decision, `NNNN-short-title.md`, with status, date, context, decisi
 | [0012](0012-microvm-run-pods-fetch-their-image.md) | microVM run pods reach public HTTPS for microbox's image fetch and signature check |
 | [0013](0013-ci-evidence-federates-in-its-own-environment.md) | The CI evidence run federates in its own environment, with its own rule |
 | [0014](0014-lite-mode-worker-calls-the-pii-service.md) | In local lite mode the Worker calls the PII service as a forwarder |
+| [0015](0015-versioned-run-interface.md) | One versioned run interface; the factory depends on AMP, never the other way round |
