@@ -6,7 +6,6 @@ service was given, looked at from outside.
 
 import asyncio
 import socket
-import threading
 import time
 from collections.abc import AsyncIterator, Callable, Iterator
 from pathlib import Path
@@ -474,15 +473,36 @@ def test_a_service_that_starts_after_a_crash_clears_what_the_last_one_left(
         assert not stored(handover)
 
 
+def test_a_backend_that_answers_a_little_later_is_asked_again(
+    agents_file: Path, handover: Path, workspace: tuple[str, str]
+) -> None:
+    """Else what a crashed service left would stay until the next kill."""
+
+    class Late(FakeBackend):
+        refused = 0
+
+        def live(self) -> frozenset[SandboxId]:
+            if self.refused < 2:
+                self.refused += 1
+                raise ConnectionError("not there yet")
+            return super().live()
+
+    backend = Late(model_credential="dummy-planted-credential-0000", wall_clock_limit_s=30)
+    agent = load_agent_definitions(agents_file)["claude-code"]
+    backend.start(RunRequest("left", agent, workspace[0], workspace[1], "true"))
+
+    with serve(agents_file, backend, handover):
+        assert backend.live() == frozenset()
+
+
 def test_a_backend_that_cannot_be_asked_does_not_stop_the_service(
     agents_file: Path, handover: Path
 ) -> None:
     class Away(FakeBackend):
-        asked = threading.Event()
+        away = True
 
         def live(self) -> frozenset[SandboxId]:
-            if not self.asked.is_set():
-                self.asked.set()
+            if self.away:
                 raise ConnectionError("not there yet")
             return super().live()
 
@@ -491,6 +511,7 @@ def test_a_backend_that_cannot_be_asked_does_not_stop_the_service(
     with serve(agents_file, backend, handover) as client:
         assert client.get("/v1/runs").status_code == 200
         assert not stored(handover)
+        backend.away = False  # the service stops through it
 
 
 def test_one_sandbox_that_cannot_be_destroyed_does_not_keep_the_others(

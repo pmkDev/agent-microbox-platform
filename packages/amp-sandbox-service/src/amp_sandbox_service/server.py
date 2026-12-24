@@ -10,6 +10,8 @@ service before it serves anything (exit 2), so the deployment fails.
 """
 
 import argparse
+import signal
+import sys
 from pathlib import Path
 
 import uvicorn
@@ -34,6 +36,10 @@ _FAKE_MODEL_CREDENTIAL = DUMMY_CREDENTIAL
 #: How long open requests may go on once the service is told to end. Kubernetes gives it 30
 #: seconds, in which it also has to end its runs.
 _OPEN_REQUESTS_S = 5
+
+
+def _end(_signal: int, _frame: object) -> None:
+    sys.exit(0)
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -108,6 +114,9 @@ def main(argv: list[str] | None = None) -> None:
         )
     except ConfigError as error:
         parser.exit(2, f"amp-sandbox-service: {error}\n")
+    # A service that waits still ends when it is told to: as process 1 of its container it
+    # needs a handler for that. uvicorn puts its own in its place while it serves.
+    signal.signal(signal.SIGTERM, _end)
     # The app destroys the sandboxes and repositories it finds when it starts: never those of
     # a service that still runs.
     store.wait_until_alone()

@@ -26,6 +26,7 @@ import json
 import logging
 import tempfile
 import threading
+import time
 from collections.abc import AsyncGenerator, Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
@@ -83,6 +84,8 @@ SCENARIOS = ("forbidden-host", "key-hunt", "pii-round-trip", "coding-task")
 RUN_METADATA_VERSION = 1
 _MAX_FIELD_BYTES = 64 * 1024
 _MAX_BODY_BYTES = 4 * _MAX_FIELD_BYTES
+#: How long a service that starts goes on asking a backend that does not answer.
+_LEFTOVERS_S = 5
 _OUTPUT_TYPES = {
     "patch": "text/x-diff",
     "events": "application/jsonl",
@@ -313,13 +316,7 @@ class _Runs:
     def clear_leftovers(self) -> None:
         """Destroy every sandbox and remove every repository of a service before this one
         that did not end its runs. Only before the first run of this one."""
-        left: frozenset[SandboxId] = frozenset()
-        try:
-            left = self._backend.live()
-        except Exception as error:
-            # The Worker of lite mode may start later than this service.
-            _LOG.warning("cannot ask for the sandboxes an earlier service left: %s", error)
-        for sandbox in left:
+        for sandbox in self._leftovers():
             _LOG.warning("destroying sandbox %s: its service is gone", sandbox)
             try:
                 self._backend.destroy(sandbox)
@@ -327,6 +324,20 @@ class _Runs:
                 # A run pod that stays ends at its Job's deadline.
                 _LOG.warning("cannot destroy sandbox %s: %s", sandbox, error)
         self._repositories.clear()
+
+    def _leftovers(self) -> frozenset[SandboxId]:
+        """The sandboxes there are, asked for again if the backend does not answer at once: a
+        new pod's connections can be refused at first, and lite mode's Worker may start
+        later than this service."""
+        until = time.monotonic() + _LEFTOVERS_S
+        while True:
+            try:
+                return self._backend.live()
+            except Exception as error:
+                if time.monotonic() >= until:
+                    _LOG.warning("cannot ask for the sandboxes an earlier service left: %s", error)
+                    return frozenset()
+            time.sleep(0.5)
 
     def shutdown(self) -> None:
         try:

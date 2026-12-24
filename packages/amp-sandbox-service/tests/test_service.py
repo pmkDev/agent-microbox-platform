@@ -546,6 +546,23 @@ def test_a_second_service_waits_until_the_first_has_ended(
     assert not (handover / "repo-of-the-first").exists()
 
 
+def test_a_service_that_waits_for_another_ends_when_it_is_told_to(
+    start_service: Callable[[], tuple[subprocess.Popen[bytes], int]], handover: Path
+) -> None:
+    """In its container it is process 1, which SIGTERM ends only through a handler: exit code
+    0 here, not the signal's."""
+    _, first_port = start_service()
+    assert serves(first_port, within=30)
+    (handover / "repo-of-the-first").mkdir()
+    second, second_port = start_service()
+    assert not serves(second_port, within=4)
+
+    second.terminate()
+
+    assert second.wait(timeout=5) == 0
+    assert (handover / "repo-of-the-first").exists()
+
+
 def test_a_caller_that_stalls_does_not_keep_the_service_from_ending(
     start_service: Callable[[], tuple[subprocess.Popen[bytes], int]], handover: Path
 ) -> None:

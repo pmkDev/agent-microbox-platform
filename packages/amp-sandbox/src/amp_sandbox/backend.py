@@ -185,8 +185,8 @@ class SandboxBackend(Protocol):
 
         A start that fails leaves no sandbox behind. What the backend itself does with the
         workspace is bounded in time, and ends with :class:`SandboxGoneError` once the
-        request is ``stopped``. The request's ``workspace_bundle`` is
-        the backend's from here on: it may move it.
+        request is ``stopped``. The request's ``workspace_bundle`` is the backend's from here
+        on: it may move it.
         """
         ...
 

@@ -338,7 +338,7 @@ def _reading(git_dir: Path, args: tuple[str, ...], limit: _Limit) -> Generator[I
 
 def _end(process: "subprocess.Popen[bytes]") -> None:
     """Stop a git that still runs, with the helpers it started."""
-    if process.poll() is None:
+    if process.returncode is None:  # not reaped yet, so its group's id is still its own
         with contextlib.suppress(ProcessLookupError):
             os.killpg(process.pid, signal.SIGKILL)
         process.wait()
