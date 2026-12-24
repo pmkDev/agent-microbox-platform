@@ -1,5 +1,11 @@
 """The RAG agent's ASGI application: ``POST /ask``.
 
+There is no login, and a browser on the same machine reaches a port-forward too. So
+:class:`amp_common.callers.ProgramsOnly` refuses a web page's request on every path, before
+anything else looks at it: ``403 permission_error`` (``code`` ``from_web_page`` or
+``unknown_host``) and, for a ``POST`` body that is not marked as JSON, ``415
+invalid_request_error`` (``wrong_content_type``).
+
 Request: ``{"question": "...", "session": "..."}``, optionally with ``X-Amp-Visitor``.
 The session names the chat; it scopes the PII service's pseudonyms. Answer:
 ``{"answer": "...", "citations": [{"posting_id", "title", "quote"}], "refused": bool}``.
@@ -15,6 +21,7 @@ import json
 import math
 from typing import Any, cast
 
+from amp_common.callers import ProgramsOnly, Refusal, own_names
 from amp_common.ids import SESSION_ID
 from amp_common.limits import Limiter
 from amp_common.logs import JsonLogger, RequestLogMiddleware
@@ -28,14 +35,28 @@ from amp_rag_agent.model import ModelPathError
 from amp_rag_agent.tracing import session_digest
 
 MAX_QUESTION_LENGTH = 2000
+#: The names a program reaches the agent by: loopback (a port-forward) and its Service's
+#: names in the cluster.
+HOSTS = own_names("amp-rag-agent")
 _SESSION_ID = SESSION_ID
 #: Statuses of the model path that are the caller's to see; anything else is a 502.
 _PASSED_ON = frozenset({400, 413, 429, 529})
 
 
-def _error(status: int, kind: str, message: str, headers: dict[str, str] | None = None) -> Response:
-    body = {"type": "error", "error": {"type": kind, "message": message}}
+def _error(
+    status: int,
+    kind: str,
+    message: str,
+    headers: dict[str, str] | None = None,
+    **more: str,
+) -> Response:
+    body = {"type": "error", "error": {"type": kind, "message": message, **more}}
     return JSONResponse(body, status_code=status, headers=headers)
+
+
+def _not_a_program(refusal: Refusal) -> Response:
+    kind = "permission_error" if refusal.http_status == 403 else "invalid_request_error"
+    return _error(refusal.http_status, kind, refusal.message, code=refusal.code)
 
 
 def create_app(
@@ -109,4 +130,7 @@ def create_app(
             Route("/{path:path}", not_found, methods=["GET", "POST", "PUT", "DELETE", "PATCH"]),
         ]
     )
-    return RequestLogMiddleware(app, logger if logger is not None else JsonLogger(service="rag"))
+    return RequestLogMiddleware(
+        ProgramsOnly(app, hosts=HOSTS, refuse=_not_a_program),
+        logger if logger is not None else JsonLogger(service="rag"),
+    )

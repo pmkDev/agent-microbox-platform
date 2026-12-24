@@ -23,7 +23,22 @@ X-Amp-Visitor: <optional: the agent's own visitor limit, and passed on to the PI
  "refused": false}
 ```
 
-The session names the chat. It is the PII service's session (`X-Amp-Session`), so pseudonyms stay stable across a chat's questions and differ between chats. A malformed request (no question, more than 2000 characters, a session that is not 1-128 characters of `[A-Za-z0-9._:-]`) gets `400 invalid_request_error` and nothing is called. Limits (`amp_common.limits`, the same middleware as the PII service's) apply per chat session and per visitor before anything is retrieved or asked: over a limit gets `429 rate_limit_error` with `retry-after`. Defaults: session 1/s burst 15, visitor 0.1/s burst 5 (`--limit-session PER_SECOND:BURST`, `--limit-visitor`), half the PII service's, because each question makes two calls to it. Buckets are per replica. A refusal of the model path is passed on with its status (`429` with `retry-after`, `400`, `413`, `529`); anything else on the model path is `502 api_error`. Every other path is `404`.
+### Who may call it
+
+There is no login: every program that reaches the port may ask, and with [real Claude](../../docs/real-claude.md) each question costs money. A web page may not. A browser on the same machine reaches a port-forward too, and a page open in it can send requests there. So the agent refuses what only a browser sends for a page, or what only a browser can be tricked into, on every path of its port and before it looks at anything else in the request. The rules are those of the [run interface](../../docs/run-interface.md#who-may-call-it), with the agent's own host names (`amp_common.callers`):
+
+| Header | Must be | Otherwise |
+|---|---|---|
+| `Origin` | absent | `403`, `from_web_page` |
+| `Sec-Fetch-Site` | absent, or `none`: the user typed the address into the browser | `403`, `from_web_page` |
+| `Host` | `127.0.0.1`, `localhost`, `[::1]` or, in the cluster, `amp-rag-agent`, `amp-rag-agent.amp`, `amp-rag-agent.amp.svc`, `amp-rag-agent.amp.svc.cluster.local`; each with any port or none | `403`, `unknown_host` |
+| `Content-Type` | `application/json` on a `POST` that has a body, parameters allowed | `415`, `wrong_content_type` |
+
+The refusal has the shape of the agent's other errors, with the code in `error.code` and type `permission_error` (`403`) or `invalid_request_error` (`415`); a WebSocket handshake is closed with `1008`. An HTTP client sends neither of the first two headers on its own, and the third comes from the address it is given. `curl -d` alone marks a body as a form: add `-H 'Content-Type: application/json'`. These rules keep web pages out, not programs.
+
+The metrics port (`--metrics-port`) is a server of its own and does not check the caller: it asks no model, takes no input and serves counts, durations and costs only.
+
+The session names the chat. It is the PII service's session (`X-Amp-Session`), so pseudonyms stay stable across a chat's questions and differ between chats. A malformed request (no question, more than 2000 characters, a session that is not 1-128 characters of `[A-Za-z0-9._:-]`) gets `400 invalid_request_error` and nothing is called. Limits (`amp_common.limits`, the same middleware as the PII service's) apply per chat session and per visitor before anything is retrieved or asked: over a limit gets `429 rate_limit_error` with `retry-after`. Defaults: session 1/s burst 15, visitor 0.1/s burst 5 (`--limit-session PER_SECOND:BURST`, `--limit-visitor`), half the PII service's, because each question makes two calls to it. Buckets are per replica. A refusal of the model path is passed on with its status (`429` with `retry-after`, `400`, `413`, `529`); anything else on the model path is `502 api_error`. Every other path is `404` (to a program).
 
 For each question:
 

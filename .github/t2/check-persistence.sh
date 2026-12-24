@@ -78,7 +78,7 @@ mark="amp-persistence-$(date +%s)"
 open_forwards
 
 earlier=$(observations)
-eventually "an answer of the RAG agent" get --output /dev/null localhost:18081/ask -d '{"session": "t2-persistence", "question": "Wie hoch ist das Gehalt für die Stelle Data Scientist (w/m/d) Prognosemodelle bei Blauwalden Analytics GmbH in Altkiefern?"}'
+eventually "an answer of the RAG agent" get --output /dev/null localhost:18081/ask --header 'content-type: application/json' -d '{"session": "t2-persistence", "question": "Wie hoch ist das Gehalt für die Stelle Data Scientist (w/m/d) Prognosemodelle bei Blauwalden Analytics GmbH in Altkiefern?"}'
 traced() { [ -n "$(comm -13 <(printf '%s\n' "$earlier") <(observations))" ]; }
 eventually "the question's trace in Langfuse" traced
 measured() {

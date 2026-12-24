@@ -117,11 +117,11 @@ uv run --locked amp run coding-task      # (d) a task through the model path, a 
 uv run --locked amp runs
 ```
 
-Ask the RAG agent about the invented job postings; it answers with citations, or refuses:
+Ask the RAG agent about the invented job postings; it answers with citations, or refuses. It answers programs, [not web pages](packages/amp-rag-agent/README.md#who-may-call-it):
 
 ```sh
 k3s kubectl port-forward --namespace amp svc/amp-rag-agent 8081:8080 &
-curl -s localhost:8081/ask -d '{"session": "readme", "question": "Wie hoch ist das Gehalt für die Stelle Projektleiter:in Tiefbau (m/w/d) bei Kranichsand Logistik AG in Ostwaldenau?"}'
+curl -s localhost:8081/ask -H 'Content-Type: application/json' -d '{"session": "readme", "question": "Wie hoch ist das Gehalt für die Stelle Projektleiter:in Tiefbau (m/w/d) bei Kranichsand Logistik AG in Ostwaldenau?"}'
 ```
 
 Stop every model call and every run at once, and release it again:
