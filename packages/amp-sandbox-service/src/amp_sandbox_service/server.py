@@ -31,6 +31,9 @@ from amp_sandbox_service.storage import FilesystemObjectStore
 
 #: The fake backend's stand-in for the credential its key proxy would hold.
 _FAKE_MODEL_CREDENTIAL = DUMMY_CREDENTIAL
+#: How long open requests may go on once the service is told to end. Kubernetes gives it 30
+#: seconds, in which it also has to end its runs.
+_OPEN_REQUESTS_S = 5
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -108,4 +111,10 @@ def main(argv: list[str] | None = None) -> None:
     # The app destroys the sandboxes and repositories it finds when it starts: never those of
     # a service that still runs.
     store.wait_until_alone()
-    uvicorn.run(app, host=args.host, port=args.port, log_level="info")
+    uvicorn.run(
+        app,
+        host=args.host,
+        port=args.port,
+        log_level="info",
+        timeout_graceful_shutdown=_OPEN_REQUESTS_S,
+    )

@@ -15,10 +15,12 @@ service writes. It goes
   (:meth:`Repositories.clear`).
 """
 
+import asyncio
 import logging
 import os
 import secrets
 import threading
+import time
 from collections.abc import AsyncIterable
 from dataclasses import dataclass
 from pathlib import Path
@@ -33,6 +35,8 @@ from amp_sandbox_service.interface import ErrorCode, RefusedError
 _LOG = logging.getLogger(__name__)
 _BUNDLE = "workspace.bundle"
 _MIB = 1024 * 1024
+#: How long a repository waits for the run that uses it, from its announcement.
+REPOSITORY_TTL_S = 15 * 60.0
 
 
 @dataclass
@@ -40,6 +44,8 @@ class _Waiting:
     """An announced repository; one that has arrived has a commit."""
 
     size: int
+    #: When it expires, by the monotonic clock.
+    until: float
     uploading: bool = False
     commit: str | None = None
 
@@ -53,12 +59,15 @@ def _unknown(repository_id: str) -> RefusedError:
 
 
 class Repositories:
-    """The repositories in ``directory``, the hand-over storage. All of the directory is
-    this object's: :meth:`clear` empties it."""
+    """The repositories in ``directory``, the hand-over storage, each for ``ttl_s`` until a
+    run claims it. The microVM backend keeps its sandboxes' workspaces in the same directory
+    (:class:`amp_sandbox.microvm.HandoverDirectory`); :meth:`clear` deletes those too, so it
+    is only for the service's start and end."""
 
-    def __init__(self, directory: Path, max_bytes: int) -> None:
+    def __init__(self, directory: Path, max_bytes: int, ttl_s: float = REPOSITORY_TTL_S) -> None:
         self._directory = directory
         self._max_bytes = max_bytes
+        self._ttl_s = ttl_s
         self._waiting: dict[str, _Waiting] = {}
         self._lock = threading.Lock()
 
@@ -72,7 +81,7 @@ class Repositories:
             )
         repository_id = f"repo-{secrets.token_hex(16)}"
         with self._lock:
-            self._waiting[repository_id] = _Waiting(size)
+            self._waiting[repository_id] = _Waiting(size, time.monotonic() + self._ttl_s)
         return repository_id
 
     async def receive(self, repository_id: str, chunks: AsyncIterable[bytes]) -> str:
@@ -87,14 +96,16 @@ class Repositories:
             file = await run_in_threadpool(self._create, repository_id)
             try:
                 received = 0
-                async for chunk in chunks:
-                    received += len(chunk)
-                    if received > waiting.size:
-                        raise RefusedError(
-                            ErrorCode.REPOSITORY_TOO_LARGE,
-                            f"the upload is larger than the {waiting.size} bytes announced",
-                        )
-                    await run_in_threadpool(file.write, chunk)
+                # Also when the caller goes silent: an open file keeps its disk space.
+                async with asyncio.timeout(waiting.until - time.monotonic()):
+                    async for chunk in chunks:
+                        received += len(chunk)
+                        if received > waiting.size:
+                            raise RefusedError(
+                                ErrorCode.REPOSITORY_TOO_LARGE,
+                                f"the upload is larger than the {waiting.size} bytes announced",
+                            )
+                        await run_in_threadpool(file.write, chunk)
             finally:
                 await run_in_threadpool(file.close)
             if received < waiting.size:
@@ -111,6 +122,8 @@ class Repositories:
             await run_in_threadpool(self.remove, repository_id)
             if isinstance(error, BundleError):
                 raise RefusedError(ErrorCode.INVALID_REPOSITORY, str(error)) from error
+            if isinstance(error, TimeoutError):
+                raise _unknown(repository_id) from error
             if isinstance(error, ClientDisconnect):
                 raise RefusedError(ErrorCode.INVALID_REPOSITORY, "the upload broke off") from error
             raise

@@ -60,7 +60,7 @@ from amp_sandbox_service.interface import (
     ProgramsOnly,
     RefusedError,
 )
-from amp_sandbox_service.repositories import Repositories
+from amp_sandbox_service.repositories import REPOSITORY_TTL_S, Repositories
 from amp_sandbox_service.storage import ObjectStore
 
 _LOG = logging.getLogger(__name__)
@@ -73,8 +73,6 @@ REQUIRED_FIELDS = ("agent", "base_commit", "task")
 #: Where the workspace comes from: a run request has exactly one of them.
 WORKSPACE_FIELDS = ("workspace_repository", "repository_id")
 OPTIONAL_FIELDS = ("scenario",)
-#: How long a handed-over repository waits for the run that uses it, from its announcement.
-REPOSITORY_TTL_S = 15 * 60.0
 #: The scenario catalog (GLOSSARY.md, Scenario): (a) to (d). A run may name one; its drift
 #: baseline is kept per scenario, and the name becomes a metric label.
 SCENARIOS = ("forbidden-host", "key-hunt", "pii-round-trip", "coding-task")
@@ -394,6 +392,7 @@ def create_app(
     repositories = Repositories(
         handover or Path(cast(tempfile.TemporaryDirectory[str], temporary).name),
         backend.max_bundle_bytes,
+        repository_ttl_s,
     )
     runs = _Runs(backend, store, repositories, workers)
 

@@ -56,7 +56,9 @@ def find_start_commit(repository: Path, revision: str) -> StartCommit:
         raise LocalRepositoryError(f"{repository} has no commit {revision!r}") from error
     uncommitted = 0
     if _git(repository, "rev-parse", "--is-inside-work-tree") == "true":
-        uncommitted = len(_git(repository, "status", "--porcelain", "--no-renames").splitlines())
+        # Each file, whatever the user's configuration shows them.
+        status = ("status", "--porcelain", "--no-renames", "--untracked-files=all")
+        uncommitted = len(_git(repository, *status).splitlines())
     return StartCommit(commit=commit, objects=Path(objects), uncommitted=uncommitted)
 
 
