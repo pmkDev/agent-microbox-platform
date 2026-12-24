@@ -3,6 +3,7 @@
 /.github/           @pmkDev
 /docs/adr/          @pmkDev
 /crates/key-proxy*/ @pmkDev
+/crates/token-refresher*/ @pmkDev
 /crates/forwarder*/ @pmkDev
 /crates/amp-secret/ @pmkDev
 /deny.toml          @pmkDev

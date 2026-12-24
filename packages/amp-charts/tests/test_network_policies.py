@@ -306,10 +306,11 @@ def test_grafana_reads_prometheus_and_alertmanager_only(render: Render) -> None:
     )
 
 
-# The CI evidence workflow's real-model run switches the key proxy to Anthropic after
-# ./setup (docs/ci-evidence.md): the release rendered with that values file on top.
+# deploy/upstream.sh claude (docs/real-claude.md) and the CI evidence workflow's real-model
+# run (docs/ci-evidence.md) switch the key proxy to Anthropic after ./setup: the release
+# rendered with that values file on top.
 ANTHROPIC_VALUES = (
-    Path(__file__).resolve().parents[3] / ".github" / "ci-evidence" / "key-proxy-anthropic.yaml"
+    Path(__file__).resolve().parents[3] / "deploy" / "values" / "key-proxy-anthropic.yaml"
 )
 PUBLIC_HTTPS = Address("160.79.104.10")
 _API_STATE = {"kubeApiServer": {"endpoints": [{"address": API.ip, "port": API_PORT}]}}

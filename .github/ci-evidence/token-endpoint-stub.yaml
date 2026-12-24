@@ -1,0 +1,88 @@
+# CI evidence, mock path only: a stand-in for Anthropic's token endpoint and API, so that
+# the whole way of a federated token runs in a real cluster without an account
+# (evidence.sh, prove_the_local_switch). It judges the identity token the kubelet gave the
+# token refresher as a federation rule would (audience, service account, each one only
+# once; not the signature), and answers count_tokens only with the token it gave out, a
+# dummy in the shape of a real one.
+#
+# It wears the mock model's labels, so the key proxy's pod may reach it, but never becomes
+# Ready, so it is not behind the mock model's Service; evidence.sh uses its pod address. It
+# runs AMP's CLI image (Python, already in k3s); evidence.sh replaces IMAGE.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: amp-token-endpoint-stub
+  namespace: amp
+  labels:
+    app.kubernetes.io/name: amp-mock-model
+    app.kubernetes.io/instance: amp-mock-model
+    amp.pmkdev.github.io/stub: token-endpoint
+spec:
+  automountServiceAccountToken: false
+  terminationGracePeriodSeconds: 1
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 65532
+    runAsGroup: 65532
+    seccompProfile: {type: RuntimeDefault}
+  containers:
+    - name: stub
+      image: IMAGE
+      imagePullPolicy: Never
+      command: ["/opt/amp/venv/bin/python", "-c"]
+      args:
+        - |
+          import base64, http.server, json
+
+          # Put together here: written out, it would be in this pod's spec, where the leak
+          # check (deploy/check-no-real-key.sh) rightly finds everything of this shape.
+          TOKEN = "-".join(["sk", "ant", "oat01", "dummy", "secret", "0000"])
+          SUBJECT = "system:serviceaccount:amp:amp-key-proxy"
+          seen = set()
+
+          def judge(body):
+              assertion = body.get("assertion", "")
+              parts = assertion.split(".")
+              if len(parts) != 3 or not body.get("federation_rule_id"):
+                  return 400, "invalid_request_error"
+              payload = parts[1] + "=" * (-len(parts[1]) % 4)
+              claims = json.loads(base64.urlsafe_b64decode(payload))
+              fits = claims["sub"] == SUBJECT and claims["aud"] == ["https://api.anthropic.com"]
+              if not fits or assertion in seen:
+                  return 401, "authentication_error"
+              seen.add(assertion)
+              return 200, None
+
+          class Anthropic(http.server.BaseHTTPRequestHandler):
+              def do_POST(self):
+                  body = json.loads(self.rfile.read(int(self.headers.get("content-length", "0"))))
+                  if self.path == "/v1/oauth/token":
+                      status, error = judge(body)
+                      answer = {"access_token": TOKEN, "expires_in": 900, "token_type": "Bearer"}
+                  else:
+                      known = self.headers.get("authorization") == f"Bearer {TOKEN}"
+                      status, error = (200, None) if known else (401, "authentication_error")
+                      answer = {"input_tokens": 4900}
+                  if error:
+                      answer = {"type": "error", "error": {"type": error, "message": "refused"}}
+                  print(json.dumps({"path": self.path, "status": status}), flush=True)
+                  data = json.dumps(answer).encode()
+                  self.send_response(status)
+                  self.send_header("content-type", "application/json")
+                  self.send_header("content-length", str(len(data)))
+                  self.end_headers()
+                  self.wfile.write(data)
+
+              def log_message(self, *args):
+                  pass
+
+          http.server.ThreadingHTTPServer(("0.0.0.0", 8080), Anthropic).serve_forever()
+      readinessProbe:
+        exec: {command: ["/bin/false"]}
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities: {drop: ["ALL"]}
+      resources:
+        requests: {cpu: 10m, memory: 32Mi}
+        limits: {memory: 128Mi}

@@ -16,7 +16,7 @@ You will get an answer within a week. A confirmed vulnerability is fixed in priv
 
 ## In scope
 
-- The model path: the forwarder, the PII service, the key proxy, and the container backend's Worker in its forwarder role.
+- The model path: the forwarder, the PII service, the key proxy with its token refresher, and the container backend's Worker in its forwarder role.
 - The sandbox service and both backends: microVM run pods, their NetworkPolicies and the gate; lite mode's containers and host firewall.
 - The live demo on Cloudflare: its limits, budget, kill switch and Turnstile check.
 - The CI workflows: who can mint an OIDC token, publish an image or reach a credential.

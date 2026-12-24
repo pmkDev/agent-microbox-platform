@@ -14,6 +14,9 @@
 #   2. No Secret, ConfigMap, Helm release record or pod spec anywhere in the cluster holds
 #      something shaped like an Anthropic API key (sk-ant-...).
 #
+# With real Claude (deploy/upstream.sh claude) both still hold: the short-lived token is
+# only in the memory of the key proxy's pod, which no API object shows (docs/real-claude.md).
+#
 # It prints names and counts, never a value. Exit 0 when both hold, 1 otherwise.
 # Usage: deploy/check-no-real-key.sh   (KUBECTL defaults to "kubectl"; ./setup passes
 # "k3s kubectl"; KUBECONFIG as usual)

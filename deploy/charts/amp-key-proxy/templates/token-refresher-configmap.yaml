@@ -1,0 +1,23 @@
+{{- if .Values.federation.enabled }}
+# The token refresher's configuration (crates/token-refresher): paths and IDs, no secret.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}-token-refresher
+  labels: {{- include "amp-key-proxy.labels" . | nindent 4 }}
+data:
+  config.toml: |
+    identity_token_file = "/var/run/secrets/anthropic.com/token"
+    credential_file = "/run/secrets/model-credential/{{ .Values.credential.secretKey }}"
+
+    [exchange]
+    url = {{ .Values.federation.url | quote }}
+    federation_rule_id = {{ required "federation.ruleId" .Values.federation.ruleId | quote }}
+    organization_id = {{ required "federation.organizationId" .Values.federation.organizationId | quote }}
+    {{- with .Values.federation.serviceAccountId }}
+    service_account_id = {{ . | quote }}
+    {{- end }}
+    {{- with .Values.federation.workspaceId }}
+    workspace_id = {{ . | quote }}
+    {{- end }}
+{{- end }}

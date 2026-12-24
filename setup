@@ -95,6 +95,22 @@ LITE_CORES=6 LITE_RAM_GB=24 LITE_DISK_GB=60
 
 is_wsl() { grep -qi microsoft /proc/sys/kernel/osrelease 2>/dev/null; }
 
+# --- 0. Not while real Claude is on ------------------------------------------------------
+# Real Claude is switched on and off by deploy/upstream.sh only. This setup would switch it
+# off without a word. When the cluster answers but does not say which upstream it has,
+# setup stops too: its smoke tests must never cost money.
+if amp_cluster_reachable; then
+  { deployed_upstream=$(amp_upstream_field name) && leaving_upstream=$(amp_upstream_field leaving); } ||
+    amp_die "cannot tell which model upstream the platform has" \
+      "Look: KUBECONFIG=$AMP_KUBECONFIG k3s kubectl get configmap --namespace amp amp-key-proxy-upstream"
+  [ "$deployed_upstream" != anthropic ] ||
+    amp_die "real Claude is the active upstream" \
+      "Switch back first (deploy/upstream.sh mock), then run ./setup, then switch on again."
+  [ -z "$leaving_upstream" ] ||
+    amp_die "a switch back to the mock model is not complete: real Claude may still answer" \
+      "Finish it first (deploy/upstream.sh mock), then run ./setup."
+fi
+
 # --- 1. KVM -----------------------------------------------------------------------------
 amp_step "KVM (full mode runs coding agents in microVMs)"
 kvm_ok=0
@@ -299,6 +315,7 @@ amp_upstream_configure
 amp_step "AMP images"
 images=(
   "key-proxy crates/key-proxy/Dockerfile"
+  "token-refresher crates/token-refresher/Dockerfile"
   "mock-model packages/amp-mock-model/Dockerfile"
   "pii-service packages/amp-pii-service/Dockerfile"
   "sandbox-service packages/amp-sandbox-service/Dockerfile"

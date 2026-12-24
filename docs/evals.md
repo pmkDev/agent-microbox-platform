@@ -103,7 +103,7 @@ If federation is blocked (ADR-0006): a long-lived eval key with a low spend limi
 
 ## Locally
 
-There is no real credential on the developer machine (ADR-0006). `amp eval rag --real --upstream <url>` runs against any Messages API, e.g. the mock model; the T1 tests (`packages/amp-eval/tests/test_real_rag_eval.py`) run it that way, with a fake clock and pricing table.
+No eval uses a real credential on the developer machine: the real-model eval runs in CI only (ADR-0006). `amp eval rag --real --upstream <url>` runs against any Messages API, e.g. the mock model; the T1 tests (`packages/amp-eval/tests/test_real_rag_eval.py`) run it that way, with a fake clock and pricing table.
 
 ## Open points
 

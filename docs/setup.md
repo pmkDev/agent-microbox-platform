@@ -118,7 +118,7 @@ One chart per AMP service under [`deploy/charts/`](../deploy/charts/) and one he
 |---|---|---|
 | `amp-base` | `amp-base` | Default deny (ingress and egress) and cluster DNS for both namespaces, the `forwarder` service account in `amp-runs`, and run pods' egress to the PII service. |
 | `amp-mock-model` | `amp-mock-model` | The mock model, the key proxy's upstream. As a service it echoes messages that start with `Echo: `. |
-| `amp-key-proxy` | `amp-key-proxy` | The key proxy, its configuration, and the credential mounted from `amp-model-credential`. |
+| `amp-key-proxy` | `amp-key-proxy` | The key proxy, its configuration, and the credential mounted from `amp-model-credential`; with [real Claude](real-claude.md) the token refresher beside it, and no Secret. |
 | `amp-pii-redis` | `cloudpirates/redis` 0.42.6 | Redis for the pseudonym mapping: one instance, no persistence, no password. |
 | `amp-pii-service` | `amp-pii-service` | The PII service, a cluster role that can only create TokenReviews, and the policy that closes its Redis to everyone else. |
 | `amp-rag-postgres` | `cloudpirates/postgres` 0.24.1 | Postgres with pgvector (the image CI pins), no persistence: the RAG agent ingests the corpus at every start. |
@@ -229,6 +229,10 @@ The images add about 1.6 GB to download (Grafana 0.5 GB, ClickHouse 0.3 GB, Lang
 
 Without `--corpus`, the invented corpus is used: the ConfigMap goes, the agent restarts on the corpus in its image, and `local/corpus/` stays until `./teardown`. A compressed import over 760,000 bytes does not fit a ConfigMap (1 MiB, base64-encoded); setup stops and asks for a smaller snapshot. The imported postings carry no PII labels and never take part in an eval; real-data results are not public evidence.
 
+## Real Claude
+
+`./setup` never switches to real Claude. On a deployed platform `deploy/upstream.sh claude` does, without a stored key, and `deploy/upstream.sh mock` switches back: [Real Claude on the local cluster](real-claude.md). While it is on, `./setup` stops before it does anything, because it would switch real Claude off without a word; it stops too when the cluster cannot say which upstream it has. `local/claude.env` holds the IDs of the setup at Anthropic (no secret); `./teardown` leaves it, so that a new cluster only needs its keys registered.
+
 ## The Ollama option
 
 `./setup --upstream ollama` makes Ollama on this machine the key proxy's upstream, so coding agents and the RAG agent run against a real open-weights model, with no key anywhere (spec, user story 11). It needs an NVIDIA GPU that `nvidia-smi` sees (on WSL2, through the Windows driver). Without `--upstream`, setup asks when it finds a GPU and defaults to the mock model; the choice is kept for later runs.
@@ -284,6 +288,7 @@ Pull requests (from forks too) build and scan only: no push, no signature, no OI
 | Image | Built from | Used by |
 |---|---|---|
 | `ghcr.io/pmkdev/amp-key-proxy` | `crates/key-proxy/Dockerfile` | the key proxy |
+| `ghcr.io/pmkdev/amp-token-refresher` | `crates/token-refresher/Dockerfile` | the key proxy's pod, with [real Claude](real-claude.md) |
 | `ghcr.io/pmkdev/amp-forwarder` | `crates/forwarder/Dockerfile` | full mode's run pods |
 | `ghcr.io/pmkdev/amp-mock-model` | `packages/amp-mock-model/Dockerfile` | the mock model |
 | `ghcr.io/pmkdev/amp-pii-service` | `packages/amp-pii-service/Dockerfile` | the PII service (and the live demo's) |

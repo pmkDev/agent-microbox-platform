@@ -14,7 +14,7 @@ Rejected alternatives:
 
 ## Decision
 
-- Components in the credential path that need no Python ecosystem, today the key proxy and the forwarder, are written in Rust.
+- Components in the credential path that need no Python ecosystem, today the key proxy, the forwarder and (since 2026-12-23) the token refresher of a local cluster, are written in Rust. CI's token refresher (`amp_eval/federation.py`) is Python: it runs on the runner, beside the Python eval it serves.
 - They follow agent-microbox's coding standards: `unsafe` forbidden, clippy with warnings as errors.
 - Secret values are wrapped in a type that never prints them and wipes them from memory on drop.
 - Their images are distroless or `scratch`, non-root, with a read-only root filesystem.

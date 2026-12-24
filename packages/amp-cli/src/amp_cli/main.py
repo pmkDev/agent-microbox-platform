@@ -20,7 +20,9 @@ The service is cluster-internal; ``--url`` (or ``AMP_SANDBOX_URL``) points at it
 port-forward, by default ``http://127.0.0.1:8080``. ``amp run`` waits for the run
 and exits with its agent-microbox exit code (a killed run exits 1, like
 ``internal_error``); with ``--no-wait`` it exits 0 once the run is accepted. A
-refused request exits 2, an unreachable service 1.
+refused request exits 2, an unreachable service 1. Before a run or a
+scenario starts, ``amp run`` names the active model upstream on stderr, because with real
+Claude (``deploy/upstream.sh claude``) it costs money.
 
 ``amp kill`` halts the platform: it pulls the key proxy's kill switch, so the key proxy
 refuses every model call, then has the sandbox service end every run and start none
@@ -91,6 +93,15 @@ KEY_PROXY_SELECTOR = "app.kubernetes.io/name=amp-key-proxy"
 _KILL_SWITCH_ANNOTATION = "amp/kill-switch"
 _EXIT_KILL_SWITCH_FAILED = 1
 _KUBECTL_TIMEOUT_S = 60.0
+_UPSTREAM_TIMEOUT_S = 3.0
+
+
+#: What a run costs with each upstream of the key proxy (the names in its configuration).
+_UPSTREAMS = {
+    "mock": "mock (scripted answers, no cost)",
+    "ollama": "ollama (a local model, no cost)",
+    "anthropic": "anthropic (real Claude: this run costs money)",
+}
 
 
 class _RefusedError(Exception):
@@ -217,7 +228,7 @@ def main(
     http = client if client is not None else httpx2.Client(base_url=args.url, timeout=30.0)
     try:
         if args.command == "run":
-            return _run(http, args, out)
+            return _run(http, args, out, err)
         if args.command == "runs":
             return _runs(http, out)
         return _kill(http, args, out, err)
@@ -244,6 +255,7 @@ def _scenario(
     except OSError as error:
         print(f"amp: cannot read the token file {args.token_file}: {error}", file=err)
         return _EXIT_UNREACHABLE
+    _show_upstream_at(args.url, err)
     run_id = args.run_id or f"scenario-{uuid.uuid4().hex[:12]}"
     own_client = client is None
     http = client if client is not None else httpx2.Client(base_url=args.pii_url, timeout=60.0)
@@ -268,6 +280,7 @@ def _sandbox_scenario(
     own_client = client is None
     http = client if client is not None else httpx2.Client(base_url=args.url, timeout=60.0)
     try:
+        _show_upstream(http, err)
         result = run_sandbox_scenario(
             http,
             args.scenario,
@@ -339,7 +352,42 @@ def _json(response: httpx2.Response) -> object:
     return response.json()
 
 
-def _run(http: httpx2.Client, args: argparse.Namespace, out: TextIO) -> int:
+def _show_upstream_at(url: str, err: TextIO) -> None:
+    """:func:`_show_upstream` for a scenario that does not need the sandbox service, and in
+    ``./setup``'s smoke test cannot reach it: then the upstream is "unknown"."""
+    with httpx2.Client(base_url=url, timeout=_UPSTREAM_TIMEOUT_S) as http:
+        try:
+            _show_upstream(http, err)
+        except httpx2.TransportError:
+            print("amp: model upstream: unknown", file=err)
+
+
+def _show_upstream(http: httpx2.Client, err: TextIO) -> None:
+    """Name the active model upstream; "unknown" when the service cannot tell."""
+    response = http.get("/upstream")
+    answer: dict[str, object] = {}
+    if response.status_code == 200:
+        try:
+            parsed: object = response.json()
+        except ValueError:
+            parsed = None
+        if isinstance(parsed, dict):
+            answer = cast(dict[str, object], parsed)
+    name, leaving = answer.get("name"), answer.get("leaving")
+    if name != "anthropic" and leaving == "anthropic":
+        # Until the pod with the token is gone, nobody can promise "no cost".
+        print(
+            f"amp: model upstream: the switch to {name} is not complete: real Claude may still "
+            "answer, and this run may cost money. Check with deploy/upstream.sh status, "
+            "finish with deploy/upstream.sh mock.",
+            file=err,
+        )
+        return
+    shown = _UPSTREAMS.get(name, name) if isinstance(name, str) else "unknown"
+    print(f"amp: model upstream: {shown}", file=err)
+
+
+def _run(http: httpx2.Client, args: argparse.Namespace, out: TextIO, err: TextIO) -> int:
     body = {
         "agent": args.agent,
         "workspace_repository": args.workspace,
@@ -349,6 +397,7 @@ def _run(http: httpx2.Client, args: argparse.Namespace, out: TextIO) -> int:
     if args.run_scenario is not None:
         # The sandbox service checks it against the catalog.
         body["scenario"] = args.run_scenario
+    _show_upstream(http, err)
     accepted = cast(dict[str, object], _json(http.post("/runs", json=body)))
     if args.no_wait:
         print(json.dumps(accepted), file=out)

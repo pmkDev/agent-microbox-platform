@@ -1,5 +1,6 @@
 """`amp run`, `amp runs` and `amp kill` against the sandbox service with the fake backend."""
 
+import http.server
 import io
 import json
 import subprocess
@@ -302,3 +303,121 @@ def test_amp_eval_runs_the_eval_without_the_sandbox_service(tmp_path: Path) -> N
 
     assert code == 2  # it reached `amp eval pii`, which needs the spaCy models
     assert "amp-pii-models install" in err.getvalue()
+
+
+@pytest.mark.parametrize(
+    ("name", "shown"),
+    [
+        ("mock", "model upstream: mock (scripted answers, no cost)"),
+        ("ollama", "model upstream: ollama (a local model, no cost)"),
+        ("anthropic", "model upstream: anthropic (real Claude: this run costs money)"),
+        (None, "model upstream: unknown"),
+    ],
+)
+def test_amp_run_shows_the_active_upstream_before_the_run_starts(
+    tmp_path: Path, backend: FakeBackend, workspace: list[str], name: str | None, shown: str
+) -> None:
+    agents, upstream = tmp_path / "agents.toml", tmp_path / "upstream"
+    agents.write_text(AGENTS_TOML)
+    upstream.mkdir()
+    if name is not None:
+        (upstream / "name").write_text(name)
+    app = create_app(
+        agents_file=agents, backend=backend, store=InMemoryObjectStore(), upstream_dir=upstream
+    )
+    order: list[str] = []
+
+    class Err(io.StringIO):
+        def write(self, text: str) -> int:
+            order.append(text.strip())
+            return super().write(text)
+
+    with TestClient(app) as client:
+
+        def record(request: object) -> None:
+            order.append(f"{getattr(request, 'method', '')} {getattr(request, 'url', '')}")
+
+        client.event_hooks["request"].append(record)
+        argv = ["run", "--agent", "claude-code", *workspace, "--task", "true"]
+        assert main(argv, client=client, out=io.StringIO(), err=Err()) == 0  # type: ignore[arg-type]
+
+    announced = order.index(f"amp: {shown}")
+    started = next(i for i, entry in enumerate(order) if entry.startswith("POST"))
+    assert announced < started
+
+
+class Platform:
+    """The sandbox service's ``/upstream`` and a PII service that answers 500, on one
+    loopback port, which records what it is asked in order."""
+
+    def __init__(self, upstream: str) -> None:
+        self.asked: list[str] = []
+        platform = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def answer(self, status: int, body: bytes) -> None:
+                platform.asked.append(f"{self.command} {self.path}")
+                self.rfile.read(int(self.headers.get("content-length", "0")))
+                self.send_response(status)
+                self.send_header("content-length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_GET(self) -> None:
+                self.answer(200, json.dumps({"name": upstream}).encode())
+
+            def do_POST(self) -> None:
+                self.answer(500, b"{}")
+
+            def log_message(self, format: str, *args: object) -> None:
+                pass
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.server.server_port}"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+
+def pii_round_trip(tmp_path: Path, sandbox_url: str, pii_url: str) -> str:
+    token = tmp_path / "token"
+    token.write_text("dummy-forwarder-token-0000")
+    err = io.StringIO()
+    main(
+        [
+            "--url",
+            sandbox_url,
+            "run",
+            "pii-round-trip",
+            "--pii-url",
+            pii_url,
+            "--token-file",
+            str(token),
+        ],
+        out=io.StringIO(),
+        err=err,
+    )
+    return err.getvalue()
+
+
+def test_the_pii_round_trip_names_the_upstream_before_it_calls_the_model(tmp_path: Path) -> None:
+    platform = Platform("anthropic")
+    try:
+        shown = pii_round_trip(tmp_path, platform.url, platform.url)
+    finally:
+        platform.server.shutdown()
+
+    assert "model upstream: anthropic (real Claude: this run costs money)" in shown
+    assert platform.asked[0] == "GET /upstream"
+    assert platform.asked[1].startswith("POST")
+
+
+def test_the_pii_round_trip_runs_where_the_sandbox_service_cannot_be_asked(tmp_path: Path) -> None:
+    # In ./setup's smoke test it runs in a pod that reaches the PII service only.
+    platform = Platform("mock")
+    try:
+        # Nothing listens on port 9 (discard) on loopback in a test environment.
+        shown = pii_round_trip(tmp_path, "http://127.0.0.1:9", platform.url)
+    finally:
+        platform.server.shutdown()
+
+    assert "model upstream: unknown" in shown
+    assert platform.asked[0].startswith("POST")

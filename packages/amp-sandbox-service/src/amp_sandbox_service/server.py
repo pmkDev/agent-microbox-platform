@@ -44,6 +44,11 @@ def main(argv: list[str] | None = None) -> None:
         type=Path,
         help="the microVM backend's configuration, TOML (--backend microvm)",
     )
+    parser.add_argument(
+        "--upstream-dir",
+        type=Path,
+        help="directory with the files name and leaving: the key proxy's upstream (GET /upstream)",
+    )
     parser.add_argument("--wall-clock-limit", type=float, default=1800.0, help="seconds")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8080)
@@ -75,7 +80,10 @@ def main(argv: list[str] | None = None) -> None:
         )
     try:
         app = create_app(
-            agents_file=args.agents, backend=backend, store=FilesystemObjectStore(args.store_dir)
+            agents_file=args.agents,
+            backend=backend,
+            store=FilesystemObjectStore(args.store_dir),
+            upstream_dir=args.upstream_dir,
         )
     except ConfigError as error:
         parser.exit(2, f"amp-sandbox-service: {error}\n")

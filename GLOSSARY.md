@@ -16,7 +16,9 @@ Terms from agent-microbox (box, runtime, agent, profile, project policy, placeho
 | **PII service** | Pseudonymizes model requests and re-identifies responses. Holds the pseudonym mapping, which never leaves it. | PII gateway |
 | **Pseudonym** | What the PII service puts in place of a detected value, `[[<ENTITY_TYPE>_<tag>]]`, e.g. `[[PERSON_k7m2qx]]`. Stable within a session, different across sessions. | placeholder (taken by agent-microbox) |
 | **Session** | The scope of a pseudonym mapping: a run id for a boxed agent, a chat session for the RAG agent. Expires after a TTL without use. | |
-| **Key proxy** | The only component that holds real model API keys. Injects them and reaches only the model API. | gateway |
+| **Key proxy** | The only component that uses a real model credential: it injects it into model calls and reaches only the model API. On a local cluster its pod is the only place that ever holds one. | gateway |
+| **Token refresher** | Container next to the key proxy, only with real Claude on a local cluster. It holds the pod's identity token, exchanges it for short-lived Anthropic tokens, and hands each one to the key proxy through a volume in memory. CI has a refresher of its own (`amp-wif-token`). | |
+| **Identity token** | The service-account token the kubelet gives the token refresher, valid for minutes and for Anthropic only. Anthropic accepts each one once. | |
 | **Agent definition** | Reviewed file in this repo naming an agent's image, profiles and secret source. Read from deployed config, never from request input. | |
 | **Upstream** | What the key proxy forwards model calls to: the mock model, Ollama, or Anthropic. | backend (taken by sandbox backend) |
 | **Mock model** | Deterministic Messages API server with scripted replies; the default upstream locally and in CI. | fake LLM |

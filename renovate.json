@@ -63,13 +63,13 @@
       "automerge": false
     },
     {
-      "description": "Credential path: never automerge Rust dependencies, nor anything in the key proxy or forwarder crates.",
+      "description": "Credential path: never automerge Rust dependencies, nor anything in the key proxy, token refresher or forwarder crates.",
       "matchManagers": ["cargo"],
       "automerge": false
     },
     {
-      "description": "Credential path: never automerge anything in the key proxy or forwarder crates.",
-      "matchFileNames": ["crates/key-proxy*/**", "crates/forwarder*/**"],
+      "description": "Credential path: never automerge anything in the key proxy, token refresher or forwarder crates.",
+      "matchFileNames": ["crates/key-proxy*/**", "crates/token-refresher*/**", "crates/forwarder*/**"],
       "automerge": false
     },
     {
