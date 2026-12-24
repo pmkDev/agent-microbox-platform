@@ -808,6 +808,20 @@ def test_the_mock_models_last_answer_does_not_make_a_wrong_key_right(
     assert cluster.upstream() == "mock"
 
 
+def test_an_old_pod_that_does_not_end_is_named_not_anthropic_with_ones_own_key_either(
+    cluster: Cluster, key: str
+) -> None:
+    cluster.set("old-pods", "1000")
+
+    status, output = cluster.type_key(key)
+
+    assert status == 1
+    assert "the key proxy's old pod did not end" in output
+    assert "Anthropic did not confirm" not in output
+    assert cluster.upstream() == "mock"
+    assert cluster.stored() == {"amp-model-credential": "dummy-secret-0000"}
+
+
 @pytest.mark.parametrize(
     ("answers", "accepted"), [("502 None 200", True), ("400", False), ("502", False)]
 )
@@ -1180,14 +1194,16 @@ def test_a_switch_that_is_killed_is_named_and_can_be_undone(
     cluster.set("probe", "502")
     terminal.run(f"{SCRIPT} claude-key")
     terminal.enter_key(key)
-    terminal.until(lambda: cluster.helm_calls() == 1, "it switches")
-    # Nothing can run after this, so it has said before what to do.
+    # Nothing can run after a kill -9, so it has to have said before what to do.
+    said = "switch back with deploy/upstream.sh mock"
+    terminal.until(lambda: said in terminal.shown, "it says what to do")
     before = terminal.shown
+    # Past the upgrade: the helm stand-in logs its call before it changes the upstream.
+    terminal.until(lambda: cluster.upstream() == "anthropic", "it switches")
     terminal.signal(signal.SIGKILL)
     terminal.until(terminal.ended, "it is killed")
 
     assert "deploy/upstream.sh status" in before
-    assert "deploy/upstream.sh mock" in before
     assert "your own API key, stored in this cluster" in cluster.run("status")[1]
     assert cluster.run("mock")[0] == 0
     assert cluster.stored() == DUMMY_ONLY
