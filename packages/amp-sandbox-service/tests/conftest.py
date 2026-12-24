@@ -1,14 +1,20 @@
 """The sandbox service with the fake backend, for every test of it."""
 
+import socket
 import subprocess
-from collections.abc import Iterator
+import threading
+import time
+from collections.abc import Callable, Iterator
+from contextlib import ExitStack
 from pathlib import Path
 
 import pytest
+import uvicorn
 from amp_sandbox.fake import FakeBackend
 from amp_sandbox_service.app import create_app
 from amp_sandbox_service.storage import InMemoryObjectStore
 from starlette.testclient import TestClient
+from starlette.types import ASGIApp
 
 AGENTS_TOML = """
 [agents.claude-code]
@@ -61,8 +67,38 @@ def store() -> InMemoryObjectStore:
 def client(
     agents_file: Path, backend: FakeBackend, store: InMemoryObjectStore
 ) -> Iterator[TestClient]:
-    with TestClient(create_app(agents_file=agents_file, backend=backend, store=store)) as client:
+    app = create_app(agents_file=agents_file, backend=backend, store=store)
+    with TestClient(app, base_url="http://127.0.0.1") as client:
         yield client
+
+
+Serve = Callable[[ASGIApp], int]
+
+
+@pytest.fixture
+def serve() -> Iterator[Serve]:
+    """Serves an application as the service's command does, on a free loopback port, until
+    the test has ended; answers the port."""
+    with ExitStack() as stop:
+
+        def start(app: ASGIApp) -> int:
+            listener = socket.create_server(("127.0.0.1", 0))
+            server = uvicorn.Server(uvicorn.Config(app, log_level="warning"))
+            thread = threading.Thread(target=server.run, args=([listener],))
+
+            def end() -> None:
+                server.should_exit = True
+                thread.join()
+
+            thread.start()
+            stop.callback(end)
+            deadline = time.monotonic() + 10
+            while not server.started:
+                assert time.monotonic() < deadline, "the server did not start"
+                time.sleep(0.01)
+            return int(listener.getsockname()[1])
+
+        yield start
 
 
 @pytest.fixture

@@ -35,6 +35,10 @@
 #       above: every IPv6 client of the control port, and on some Docker versions clients
 #       on other Docker networks. workerd reaches the control port over IPv4 loopback.
 #
+# What a sandbox reaches inside the namespace it shares with its sidecar, and which of the
+# gateway's egress ports, is not visible or not decidable here: deploy/lite-sidecar-guard.sh
+# (ADR-0016) decides it in that namespace.
+#
 # The bridge is derived from Docker, never assumed; IPv6 must be off on it (it is unless
 # the daemon was configured otherwise) and the sidecar runs with --disable-ipv6. Every
 # rule carries the comment `amp-lite`; `remove` deletes exactly these chains and jumps.

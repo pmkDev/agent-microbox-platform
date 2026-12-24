@@ -235,7 +235,11 @@ def test_a_request_missing_a_field_is_refused(
 
 
 def test_a_body_that_is_not_json_is_refused(client: TestClient) -> None:
-    response = client.post("/v1/runs", content=b"agent=claude-code")
+    response = client.post(
+        "/v1/runs",
+        content=b"agent=claude-code",
+        headers={"Content-Type": "application/json"},
+    )
 
     assert response.status_code == 400
 
@@ -365,7 +369,7 @@ def test_the_exporter_counts_stored_runs_under_agent_microbox_statuses(
     app = create_app(
         agents_file=agents_file, backend=backend, store=FilesystemObjectStore(store_dir)
     )
-    with TestClient(app) as client:
+    with TestClient(app, base_url="http://127.0.0.1") as client:
         for task in ("true", "exit 3"):
             wait_for(
                 client, client.post("/v1/runs", json=run_body(workspace, task)).json()["run_id"]
@@ -397,7 +401,7 @@ def test_a_runs_pii_counts_are_stored_in_its_metadata_and_become_its_detection_r
     app = create_app(
         agents_file=agents_file, backend=backend, store=store, run_id=lambda: next(ids)
     )
-    with TestClient(app) as client:
+    with TestClient(app, base_url="http://127.0.0.1") as client:
         first = wait_for(client, client.post("/v1/runs", json=body).json()["run_id"])
         backend.pii = None
         second = wait_for(client, client.post("/v1/runs", json=body).json()["run_id"])
@@ -478,7 +482,7 @@ def test_the_service_names_the_active_model_upstream(
     app = create_app(
         agents_file=agents_file, backend=backend, store=store, upstream_dir=upstream_dir
     )
-    with TestClient(app) as client:
+    with TestClient(app, base_url="http://127.0.0.1") as client:
         (upstream_dir / "name").write_text(f"{name}\n")
         assert client.get("/v1/upstream").json() == {"name": name, "leaving": None}
 
@@ -491,7 +495,7 @@ def test_the_service_says_which_upstream_a_switch_has_not_left_yet(
     app = create_app(
         agents_file=agents_file, backend=backend, store=store, upstream_dir=upstream_dir
     )
-    with TestClient(app) as client:
+    with TestClient(app, base_url="http://127.0.0.1") as client:
         assert client.get("/v1/upstream").json() == {"name": "mock", "leaving": "anthropic"}
 
 
@@ -502,5 +506,5 @@ def test_an_upstream_the_service_cannot_tell_is_null_not_a_guess(
         app = create_app(
             agents_file=agents_file, backend=backend, store=store, upstream_dir=directory
         )
-        with TestClient(app) as client:
+        with TestClient(app, base_url="http://127.0.0.1") as client:
             assert client.get("/v1/upstream").json() == {"name": None, "leaving": None}

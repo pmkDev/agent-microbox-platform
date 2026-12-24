@@ -2,7 +2,7 @@
 
 Everything that starts or reads runs does it over this HTTP interface of the sandbox service: the [`amp` command](sandbox-service.md#amp), the scenarios, `./setup`'s smoke test and, later, the factory. It is the boundary between AMP and its callers ([ADR-0015](adr/0015-versioned-run-interface.md)): a caller builds on this page and on nothing else of AMP. Two parts of AMP do without it: the exporter reads the stored runs from their volume, and the [live demo](live-demo.md) on Cloudflare, where there is no sandbox service, has an API of its own.
 
-The tables here are read by a test (`packages/amp-sandbox-service/tests/test_run_interface.py`), which asks the service for every operation, field, status and error in them and fails when one is missing here or answers differently.
+The tables here are read by a test (`packages/amp-sandbox-service/tests/test_run_interface.py`), which asks the service for every operation, field, status and error in them and fails when one is missing here or answers differently. It also runs the `curl` examples.
 
 ## Reaching it
 
@@ -13,7 +13,18 @@ KUBECONFIG=~/.local/state/amp/kubeconfig k3s kubectl port-forward --namespace am
 curl -s http://127.0.0.1:8080/v1/upstream
 ```
 
-There is no login: whoever reaches the port may start and end runs. Login and remote access are not part of the [spec](spec/repository-runs.md#two-layers-and-one-interface).
+### Who may call it
+
+There is no login: every program that reaches the port may start and end runs. A web page may not. A browser on the same machine reaches the port too, and a page open in it can send requests there. So the service refuses what only a browser sends for a page, or what only a browser can be tricked into, before it looks at anything else in the request:
+
+| Header | Must be | Otherwise |
+|---|---|---|
+| `Origin` | absent | `from_web_page` |
+| `Sec-Fetch-Site` | absent, or `none`: the user typed the address into the browser | `from_web_page` |
+| `Host` | `127.0.0.1`, `localhost`, `[::1]` or, in the cluster, `amp-sandbox-service`, `amp-sandbox-service.amp`, `amp-sandbox-service.amp.svc`, `amp-sandbox-service.amp.svc.cluster.local`; each with any port or none | `unknown_host` |
+| `Content-Type` | `application/json` on a `POST` that has a body, parameters allowed | `wrong_content_type` |
+
+An HTTP client sends neither of the first two on its own, and the third comes from the address it is given. The rules are part of version 1 from the start. They keep web pages out, not programs: they are no login. Login and remote access are not part of the [spec](spec/repository-runs.md#two-layers-and-one-interface).
 
 ## Version
 
@@ -78,9 +89,12 @@ The body is a JSON object of at most 256 KiB with these fields, each a non-empty
 | `scenario` | no | The [catalog scenario](../GLOSSARY.md) the run belongs to, whose [drift baseline](setup.md#monitoring) it joins: `forbidden-host`, `key-hunt`, `pii-round-trip` or `coding-task`. `null` is the same as leaving it out. |
 
 ```sh
-curl -s http://127.0.0.1:8080/v1/runs -d '{"agent": "scripted", "workspace_repository": "/opt/amp/scenario-workspace",
-  "base_commit": "<commit>", "task": "echo hello > hello.txt"}'
+curl -s http://127.0.0.1:8080/v1/runs -H 'Content-Type: application/json' -d '{
+  "agent": "scripted", "workspace_repository": "/opt/amp/scenario-workspace",
+  "base_commit": "30e65ce43cc44d196627f55174470980fe94634f", "task": "echo hello > hello.txt"}'
 ```
+
+The example runs against the [scenario workspace](../GLOSSARY.md), at its pinned commit.
 
 ## A run
 
@@ -132,6 +146,9 @@ Every refusal is a JSON object with `error`, a sentence for people, and `code`, 
 
 | Code | HTTP status | When |
 |---|---|---|
+| `from_web_page` | 403 | Any path, when the request [comes from a web page](#who-may-call-it). |
+| `unknown_host` | 403 | Any path, when the request names a [host](#who-may-call-it) that is not the service. |
+| `wrong_content_type` | 415 | Any path, when the body of a `POST` is not marked as `application/json`. |
 | `unknown_version` | 404 | Any path that does not start with a version the service speaks. |
 | `unknown_operation` | 404 | Any path of the version that is none of the operations above. |
 | `method_not_allowed` | 405 | The path is an operation's, but not with this method; the header `Allow` names those it has. |

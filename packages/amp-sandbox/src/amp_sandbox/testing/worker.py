@@ -21,6 +21,8 @@ from pathlib import Path
 
 WORKER_DIR = Path(__file__).resolve().parents[5] / "workers" / "sandbox"
 FIREWALL = Path(__file__).resolve().parents[5] / "deploy" / "lite-firewall.sh"
+#: Starts wrangler dev with the guard of its egress sidecars, as ``./setup`` does (ADR-0016).
+SIDECAR_GUARD = FIREWALL.with_name("lite-sidecar-guard.sh")
 #: The first start builds the sandbox image and pulls the egress sidecar.
 _READY_TIMEOUT_S = 900.0
 #: The name part of every sandbox container and egress sidecar wrangler dev starts.
@@ -95,6 +97,7 @@ def local_worker(
     env_file.chmod(0o600)
     env_file.write_text(f"API_TOKEN={api_token}\nPII_SERVICE_TOKEN={pii_service_token}\n")
     command = [
+        str(SIDECAR_GUARD),
         str(WORKER_DIR / "node_modules" / ".bin" / "wrangler"),
         "dev",
         "--ip",
@@ -133,6 +136,9 @@ def local_worker(
             with contextlib.suppress(ProcessLookupError):
                 os.killpg(process.pid, signal.SIGKILL)
             process.wait()
+        # The guard notices within seconds that wrangler is gone; do not wait for it.
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(process.pid, signal.SIGKILL)
         # wrangler dev stops a sandbox's container but can leave its egress sidecar
         # running, port published, after it exits. Remove what this run started, and
         # only that: containers that were there before belong to someone else.

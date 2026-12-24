@@ -12,6 +12,9 @@
 # Secrets: API_TOKEN (amp/amp-sandbox-worker-token), which the sandbox service sends it,
 # and PII_SERVICE_TOKEN (amp/amp-pii-worker-token), which it sends the PII service. They
 # reach wrangler in an env file only this user can read, never on a command line.
+#
+# wrangler dev starts through deploy/lite-sidecar-guard.sh, which keeps every sandbox off its
+# egress sidecar's control port and off other sandboxes' egress ports (ADR-0016).
 
 # shellcheck source=deploy/lite-firewall.sh
 . "$AMP_ROOT/deploy/lite-firewall.sh"
@@ -19,6 +22,8 @@
 AMP_LITE_DIR="$AMP_STATE_DIR/lite"
 AMP_LITE_WORKER_DIR="$AMP_ROOT/workers/sandbox"
 AMP_LITE_WORKER_PORT=8787
+# Starts wrangler dev with the guard of its egress sidecars next to it.
+AMP_LITE_GUARD="$AMP_ROOT/deploy/lite-sidecar-guard.sh"
 # The Worker's secrets for wrangler dev (--env-file), mode 0600.
 AMP_LITE_ENV_FILE="$AMP_LITE_DIR/worker.env"
 AMP_LITE_API_TOKEN_SECRET=amp-sandbox-worker-token
@@ -157,6 +162,7 @@ amp_lite_fingerprint() {
   {
     amp_lite_wrangler_args "$address" "$pii_url"
     sha256sum "$AMP_LITE_ENV_FILE" 2>/dev/null | cut -c1-64
+    sha256sum <"$AMP_LITE_GUARD"
     git -C "$AMP_ROOT" ls-files -z --cached --others --exclude-standard -- workers/sandbox |
       sort -z | xargs -0 sha256sum
   } | sha256sum | cut -c1-16
@@ -173,6 +179,9 @@ amp_lite_worker_pid() {
   [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null && printf '%s\n' "$pid"
 }
 
+# The sidecar guard runs, in wrangler's process group ($1).
+amp_lite_guard_runs() { pgrep --pgroup "$1" --full "$AMP_LITE_GUARD" >/dev/null 2>&1; }
+
 # wrangler dev in the background, in its own process group, logging to the state directory.
 # amp_lite_worker <cni0 address> <the PII service's URL>
 amp_lite_worker() {
@@ -181,8 +190,8 @@ amp_lite_worker() {
   amp_lite_fw_present || amp_die "lite mode's host firewall is not in place; the Worker does not start" \
     "Run ./setup again, or look: sudo iptables -S | grep $AMP_LITE_FW_TAG"
   fingerprint=$(amp_lite_fingerprint "$address" "$pii_url")
-  if amp_lite_worker_pid >/dev/null && [ "$(cat "$AMP_LITE_DIR/wrangler.fingerprint" 2>/dev/null)" = "$fingerprint" ] &&
-    amp_lite_worker_healthy "$address"; then
+  if pid=$(amp_lite_worker_pid) && [ "$(cat "$AMP_LITE_DIR/wrangler.fingerprint" 2>/dev/null)" = "$fingerprint" ] &&
+    amp_lite_guard_runs "$pid" && amp_lite_worker_healthy "$address"; then
     amp_already "the container backend's Worker under wrangler dev on $address:$AMP_LITE_WORKER_PORT"
     return
   fi
@@ -191,13 +200,14 @@ amp_lite_worker() {
   mapfile -t args < <(amp_lite_wrangler_args "$address" "$pii_url")
   # wrangler dev is the background job itself, not a `cd && ...` list: a list would run in
   # a forked shell that keeps ./setup's stdout open (a pipe like `./setup | tee` never
-  # ends) and $! would be that shell, outside wrangler's own process group. env and setsid
-  # exec in place, so $! is wrangler's pid. No proxy: the Worker's one upstream is the PII
-  # service in the cluster, and a model call must not leave this machine on another path.
+  # ends) and $! would be that shell, outside wrangler's own process group. env, setsid and
+  # the guard's script exec in place, so $! is wrangler's pid. No proxy: the Worker's one
+  # upstream is the PII service in the cluster, and a model call must not leave this machine
+  # on another path.
   (
     cd "$AMP_LITE_WORKER_DIR" || exit 1
     env -u HTTPS_PROXY -u https_proxy -u HTTP_PROXY -u http_proxy -u ALL_PROXY -u all_proxy \
-      WRANGLER_SEND_METRICS=false CI=true setsid ./node_modules/.bin/wrangler "${args[@]}" \
+      WRANGLER_SEND_METRICS=false CI=true setsid "$AMP_LITE_GUARD" ./node_modules/.bin/wrangler "${args[@]}" \
       </dev/null >"$AMP_LITE_DIR/wrangler.log" 2>&1 &
     printf '%s\n' "$!" >"$AMP_LITE_DIR/wrangler.pid"
   )
@@ -214,7 +224,7 @@ amp_lite_worker() {
   amp_did "the container backend's Worker under wrangler dev on $address:$AMP_LITE_WORKER_PORT, model calls to the PII service at $pii_url"
 }
 
-# Stop wrangler dev (it removes its own containers) and report whether it ran.
+# Stop wrangler dev (it removes its own containers) and its guard; report whether it ran.
 amp_lite_worker_stop() {
   local pid
   pid=$(amp_lite_worker_pid || true)

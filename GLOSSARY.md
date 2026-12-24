@@ -11,6 +11,7 @@ Terms from agent-microbox (box, runtime, agent, profile, project policy, placeho
 | **Full mode** | AMP with microVM boxes on a KVM host (k3s in WSL2). | |
 | **Lite mode** | AMP with containers through the Cloudflare Sandbox SDK: under `wrangler dev` with Docker locally, on Cloudflare for the live demo. Isolates less than full mode, and says so. | demo mode |
 | **Outbound handler** | The Worker code that receives a lite-mode sandbox's HTTP or HTTPS request for a host and decides it: the model host's handler injects the credential, every other host's records a denial and fails the request. | egress proxy |
+| **Sidecar guard** | In local lite mode, the script next to `wrangler dev` that puts firewall rules into the network namespace of each sandbox's egress sidecar, so the sandbox stays behind its own ([ADR-0016](docs/adr/0016-seal-each-sandbox-inside-its-sidecars-namespace.md)). | |
 | **Forwarder** | Container next to microbox in a run's pod. The box reaches it on loopback; it attaches the run id and the pod's identity and passes model calls to the PII service. | sidecar proxy (ambiguous) |
 | **Run pod** | The pod of a run's Kubernetes Job in full mode (namespace `amp-runs`): the policy gate, the forwarder and microbox with `/dev/kvm`. One per run, gone after it. | run container |
 | **Policy gate** | A run pod's first init container: it lets the run start only once the pod's NetworkPolicy is enforced (an address every run pod is denied no longer answers). | |
@@ -26,7 +27,7 @@ Terms from agent-microbox (box, runtime, agent, profile, project policy, placeho
 | **Scenario** | One entry of the fixed catalog: (a) forbidden host, (b) key hunt, (c) PII round trip, (d) coding task. Run by `amp run`, the smoke test, CI and the live demo. | demo case |
 | **Scripted agent** | A fixed shell script run as the task under the `scripted` agent definition, standing in for an agent in scenarios (a), (b) and (d). | fake agent |
 | **Scenario workspace** | The small repository with a pinned commit that the sandbox scenarios run against, built into the sandbox service image (`amp_sandbox.scenario_workspace`). | |
-| **T1, T2, T3** | AMP's test layers: T1 needs nothing, T2 needs KVM or Docker and a local k3s, T3 needs real Claude through federated credentials. | L1-L3 (agent-microbox's layers) |
+| **T1, T2, T3** | AMP's test layers: T1 needs no cluster, no KVM and no real model (some of its tests need Docker or a local browser), T2 needs KVM or Docker and a local k3s, T3 needs real Claude through federated credentials. | L1-L3 (agent-microbox's layers) |
 | **Evidence** | Proof artefacts in the repo (recordings, screenshots, event files, eval reports) under `docs/evidence/`. | |
 | **Corpus** | The invented job postings (about 200, German and English) the RAG agent answers from by default, with planted, labelled PII that doubles as the PII eval dataset. `packages/amp-corpus`. | dataset (when the postings are meant) |
 | **Baseline** | The committed metrics an eval must keep, within a tolerance, for one dataset. Measured with `amp eval <dataset> --write-baseline`; it moves only in a reviewed change. | threshold |

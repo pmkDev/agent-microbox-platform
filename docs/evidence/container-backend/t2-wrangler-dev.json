@@ -1,10 +1,11 @@
 {
-  "evidence": "T2: the SandboxBackend contract suite and the egress test against the container backend under local wrangler dev (Docker 29.9.3, wrangler 4.173.1, Linux x86_64), behind lite mode's host firewall",
+  "evidence": "T2: the SandboxBackend contract suite and the egress test against the container backend under local wrangler dev (Docker 29.10.2, wrangler 4.173.1, Linux x86_64 without IPv6), behind lite mode's host firewall and with the sidecar guard",
   "command": "deploy/lite-firewall.sh install && uv run --locked pytest -v packages/amp-sandbox/tests/t2_container_backend.py",
-  "recorded_at": "2026-12-20T08:08:37Z",
-  "passed": 19,
+  "recorded_at": "2026-12-24T17:09:38Z",
+  "passed": 23,
   "failed": 0,
   "firewall_rules": [
+    "-A INPUT -p tcp -m tcp --dport 32768:60999 -m conntrack --ctstate NEW -m comment --comment amp-lite -j AMP-LITE-PORTS",
     "-A INPUT -s 172.17.0.0/16 -i docker0 -m comment --comment amp-lite -j AMP-LITE-INPUT",
     "-A AMP-LITE-FORWARD -m conntrack --ctstate RELATED,ESTABLISHED -m comment --comment amp-lite -j RETURN",
     "-A AMP-LITE-FORWARD -d 10.0.0.0/8 -m comment --comment amp-lite -j DROP",
@@ -17,7 +18,18 @@
     "-A AMP-LITE-INPUT -m conntrack --ctstate RELATED,ESTABLISHED -m comment --comment amp-lite -j RETURN",
     "-A AMP-LITE-INPUT -d 172.17.0.1/32 -p tcp -m socket -m comment --comment amp-lite -j RETURN",
     "-A AMP-LITE-INPUT -m comment --comment amp-lite -j DROP",
+    "-A AMP-LITE-PORTS -i lo -m comment --comment amp-lite -j RETURN",
+    "-A AMP-LITE-PORTS -i docker0 -m comment --comment amp-lite -j RETURN",
+    "-A AMP-LITE-PORTS -m comment --comment amp-lite -j DROP",
+    "-A DOCKER-USER -o docker0 -p tcp -m tcp --dport 39001 -m conntrack --ctstate NEW -m comment --comment amp-lite -j DROP",
     "-A DOCKER-USER -s 172.17.0.0/16 -i docker0 -m comment --comment amp-lite -j AMP-LITE-FORWARD"
+  ],
+  "sidecar_rules": [
+    "-A OUTPUT -o lo -p tcp -m tcp --dport 39001 -j REJECT --reject-with tcp-reset",
+    "-A OUTPUT -o lo -j ACCEPT",
+    "-A OUTPUT -d 172.17.0.0/16 -m conntrack --ctdir REPLY -j ACCEPT",
+    "-A OUTPUT -d 172.17.0.1/32 -p tcp -m tcp --dport 40137 -j ACCEPT",
+    "-A OUTPUT -d 172.17.0.0/16 -j REJECT --reject-with icmp-port-unreachable"
   ],
   "tests": [
     {
@@ -69,7 +81,7 @@
       "result": "passed"
     },
     {
-      "test": "TestEgress::test_the_allowed_host_works_and_carries_only_the_worker_credential",
+      "test": "TestEgress::test_the_allowed_host_reaches_the_pii_service_with_the_workers_token_and_the_run_id",
       "result": "passed"
     },
     {
@@ -94,6 +106,22 @@
     },
     {
       "test": "TestEgress::test_udp_does_not_leave_the_sandbox",
+      "result": "passed"
+    },
+    {
+      "test": "test_the_sidecars_control_port_answers_this_machine_and_no_one_else",
+      "result": "passed"
+    },
+    {
+      "test": "test_a_sandbox_cannot_reconfigure_its_egress_through_its_sidecars_control_port",
+      "result": "passed"
+    },
+    {
+      "test": "test_a_sandbox_cannot_reach_another_sandboxs_egress_port",
+      "result": "passed"
+    },
+    {
+      "test": "test_no_agent_runs_in_a_sandbox_whose_sidecar_is_not_sealed",
       "result": "passed"
     }
   ]

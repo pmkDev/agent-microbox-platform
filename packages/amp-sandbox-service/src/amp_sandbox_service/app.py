@@ -2,7 +2,7 @@
 
 The run interface is the boundary to everything that starts or reads runs (ADR-0015). Its
 operations, fields, statuses and errors are documented in ``docs/run-interface.md``, which
-a test keeps equal to what this module answers; its version and refusals are in
+a test keeps equal to what this module answers; its version, callers and refusals are in
 :mod:`amp_sandbox_service.interface`. A run request holds exactly the documented fields: a
 caller can never supply or extend an agent definition.
 
@@ -38,6 +38,7 @@ from amp_sandbox.backend import (
 from amp_sandbox.run import open_sandbox
 from starlette.applications import Starlette
 from starlette.concurrency import run_in_threadpool
+from starlette.middleware import Middleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Mount, Route, Router
@@ -47,6 +48,7 @@ from amp_sandbox_service.interface import (
     EXCEPTION_HANDLERS,
     VERSION,
     ErrorCode,
+    ProgramsOnly,
     RefusedError,
 )
 from amp_sandbox_service.storage import ObjectStore
@@ -365,6 +367,7 @@ def create_app(
     )
     app = Starlette(
         routes=[Mount(f"/{VERSION}", app=operations)],
+        middleware=[Middleware(ProgramsOnly)],
         exception_handlers=EXCEPTION_HANDLERS,
         lifespan=lifespan,
     )

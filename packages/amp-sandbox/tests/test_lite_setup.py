@@ -152,6 +152,33 @@ def test_a_new_token_changes_the_digest_and_the_workers_fingerprint(tmp_path: Pa
     assert other_url.strip() != after[1]
 
 
+def test_setup_replaces_a_worker_whose_sidecar_guard_is_gone(tmp_path: Path) -> None:
+    """Without its guard no sandbox starts (ADR-0016), so a healthy Worker is not enough."""
+    stub = tmp_path / "bin" / "docker"
+    stub.parent.mkdir()
+    stub.write_text('#!/bin/sh\n[ "$1" = events ] && exec sleep 60\nexit 0\n')
+    stub.chmod(0o755)
+    script = f"""
+amp_lite_fw_present() {{ :; }}
+amp_lite_worker_healthy() {{ :; }}
+amp_already() {{ echo already; }}
+amp_lite_worker_stop() {{ echo stopped; kill -- "-$worker"; exit 0; }}
+amp_lite_tokens >/dev/null; amp_lite_env_file >/dev/null
+setsid "$AMP_LITE_GUARD" sleep 60 >/dev/null 2>&1 &
+worker=$!
+trap 'kill -- "-$worker" 2>/dev/null || true' EXIT
+echo "$worker" >"$AMP_LITE_DIR/wrangler.pid"
+amp_lite_fingerprint 10.42.0.1 {PII_URL} >"$AMP_LITE_DIR/wrangler.fingerprint"
+for _ in $(seq 50); do pgrep --pgroup "$worker" --exact sleep >/dev/null && break; sleep 0.1; done
+amp_lite_worker 10.42.0.1 {PII_URL}
+pgrep --pgroup "$worker" --full "$AMP_LITE_GUARD" | xargs kill -9
+for _ in $(seq 50); do amp_lite_guard_runs "$worker" || break; sleep 0.1; done
+amp_lite_worker 10.42.0.1 {PII_URL}
+"""
+    result = bash(tmp_path, script, PATH=f"{stub.parent}:{os.environ['PATH']}")
+    assert result.stdout.split() == ["already", "stopped"], result.stderr
+
+
 def test_the_firewall_closes_the_sidecars_control_port_to_forwarded_traffic(
     tmp_path: Path,
 ) -> None:
