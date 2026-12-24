@@ -26,9 +26,12 @@ receives. The PII service and key proxy behind it are proven in ``t2-setup``
 import base64
 import ipaddress
 import json
+import os
+import signal
 import socket
 import socketserver
 import subprocess
+import sys
 import threading
 import time
 import urllib.request
@@ -40,9 +43,16 @@ from typing import ClassVar, cast
 
 import pytest
 from amp_exporter.events import parse_event_file, parse_run_summary
-from amp_sandbox.backend import DUMMY_MODEL_KEY, PiiCounts, RunOutputs, RunRequest, RunStatus
+from amp_sandbox.backend import (
+    DUMMY_MODEL_KEY,
+    BackendError,
+    PiiCounts,
+    RunOutputs,
+    RunRequest,
+    RunStatus,
+)
 from amp_sandbox.container import ContainerBackend
-from amp_sandbox.run import execute_run
+from amp_sandbox.run import execute_run, open_sandbox
 from amp_sandbox.testing.contract import (
     AGENT,
     FORBIDDEN_HOST,
@@ -652,6 +662,193 @@ def _the_control_port_is_closed_over_ipv6(
         reached,
         _firewall(),
     )
+
+
+# --- A sandbox behind its own sidecar only (ADR-0016) -----------------------------------------
+
+#: The guard that seals each egress sidecar (deploy/lite-sidecar-guard.sh).
+GUARD_PROCESS = "lite-sidecar-guard.sh"
+
+# Run in a sandbox as the agent: `PUT /egress` and `GET /ca` at the sidecar's control port, at
+# every address that reaches the shared network namespace, and the same at a listener of the
+# agent's own (the positive control: the sandbox's loopback works). The setting it sends is the
+# one the sandbox has anyway, so a sidecar that takes it changes nothing.
+CONTROL_PORT_PROBE = r"""
+import http.client, http.server, json, socket, sys, threading
+port = int(sys.argv[1])
+
+class Own(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(204)
+        self.end_headers()
+    def do_PUT(self):
+        self.rfile.read(int(self.headers.get("content-length") or 0))
+        self.do_GET()
+    def log_message(self, *args):
+        pass
+
+def ask(address, port, method, path, body=None):
+    connection = http.client.HTTPConnection(address, port, timeout=5)
+    try:
+        connection.request(method, path, body)
+        return str(connection.getresponse().status)
+    except OSError as error:
+        return "error: " + type(error).__name__
+
+own = http.server.ThreadingHTTPServer(("0.0.0.0", 0), Own)
+threading.Thread(target=own.serve_forever, daemon=True).start()
+setting = json.dumps({"internet": {"enabled": False}})
+bridge = socket.gethostbyname(socket.gethostname())
+out = {"bridge_address": bridge, "own": {}, "sidecar": {}, "sidecar_ipv6": {}}
+requests = (("PUT", "/egress", setting), ("GET", "/ca", None))
+for address in ("127.0.0.1", "127.9.9.9", "0.0.0.0", bridge):
+    out["own"][address] = ask(address, own.server_address[1], "PUT", "/egress", setting)
+    for method, path, body in requests:
+        out["sidecar"][f"{method} {address}"] = ask(address, port, method, path, body)
+for address in ("::1", "::ffff:127.0.0.1"):
+    for method, path, body in requests:
+        out["sidecar_ipv6"][f"{method} {address}"] = ask(address, port, method, path, body)
+print(json.dumps(out))
+"""
+
+# Run in a sandbox or on this machine: one HTTP request for a host name through an egress
+# port, spoken as the egress sidecar speaks it to workerd (HTTP CONNECT with X-Hostname).
+EGRESS_PORT_PROBE = r"""
+import json, socket, sys
+gateway, port, host = sys.argv[1], int(sys.argv[2]), sys.argv[3]
+try:
+    with socket.create_connection((gateway, port), timeout=5) as s:
+        s.settimeout(10)
+        s.sendall(f"CONNECT 192.0.2.1:80 HTTP/1.1\r\nHost: 192.0.2.1:80\r\nX-Hostname: {host}\r\n\r\n".encode())
+        accepted = s.recv(4096).decode(errors="replace").split("\r\n")[0]
+        s.sendall(f"GET / HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n".encode())
+        answer = s.recv(4096).decode(errors="replace").split("\r\n")[0]
+        print(json.dumps({"connect": accepted, "answer": answer}))
+except OSError as error:
+    print(json.dumps({"connect": "error: " + type(error).__name__}))
+"""  # noqa: E501
+
+
+def python_task(script: str, *args: str, output: str) -> str:
+    """A shell task that runs a Python script and writes what it prints to ``output``."""
+    encoded = base64.b64encode(script.encode()).decode()
+    return (
+        f"echo {encoded} | base64 -d > /tmp/probe.py &&"
+        f" python3 /tmp/probe.py {' '.join(args)} > {output}"
+    )
+
+
+def _egress_port(sidecar: str) -> int:
+    """The egress port workerd opened for this sidecar's sandbox (its own arguments say it)."""
+    arguments = cast(
+        list[str], json.loads(docker("inspect", sidecar, "--format", "{{json .Args}}"))
+    )
+    return int(arguments[arguments.index("--http-egress-port") + 1])
+
+
+def _denied_hosts(outputs: RunOutputs) -> list[str]:
+    return [str(e["destination"]) for e in parse_events(outputs.events) if e["type"] == "denial"]
+
+
+def test_a_sandbox_cannot_reconfigure_its_egress_through_its_sidecars_control_port(
+    worker_url: str, tmp_path: Path
+) -> None:
+    outputs = run_task(
+        backend_for(worker_url, 60.0),
+        make_workspace(tmp_path),
+        python_task(CONTROL_PORT_PROBE, str(SIDECAR_CONTROL_PORT), output="control.json"),
+        run_id="control-port-run",
+    )
+
+    assert outputs.summary.status is RunStatus.SUCCEEDED, outputs.summary
+    probe = json.loads("".join(_added(outputs.patch, "control.json")))
+    assert ipaddress.ip_address(probe["bridge_address"]) in ipaddress.ip_network(
+        docker(
+            "network", "inspect", "bridge", "--format", "{{(index .IPAM.Config 0).Subnet}}"
+        ).strip()
+    ), probe
+    assert set(probe["own"].values()) == {"204"}, probe
+    assert len(probe["sidecar"]) == 8, probe
+    assert set(probe["sidecar"].values()) == {"error: ConnectionRefusedError"}, probe
+    # A sandbox has no IPv6 (test_ipv6_is_off_in_the_sandbox), so how this fails is open.
+    assert all(answer.startswith("error: ") for answer in probe["sidecar_ipv6"].values()), probe
+
+
+def test_a_sandbox_cannot_reach_another_sandboxs_egress_port(
+    worker_url: str, tmp_path: Path
+) -> None:
+    backend = backend_for(worker_url, 60.0)
+    workspace = make_workspace(tmp_path)
+    gateway = docker_gateway()
+    before = set(_sidecars())
+    with open_sandbox(
+        backend,
+        RunRequest(
+            run_id="attacked-run",
+            agent=AGENT,
+            workspace_repository=workspace.repository,
+            base_commit=workspace.base_commit,
+            task="true",
+        ),
+    ) as attacked:
+        [sidecar] = set(_sidecars()) - before
+        port = _egress_port(sidecar)
+        # The positive control: the port is open and serves whoever speaks to it as the other
+        # sandbox, whose event file then holds the request.
+        served = subprocess.run(  # noqa: S603 - this test's own script
+            [sys.executable, "-c", EGRESS_PORT_PROBE, gateway, str(port), "this-machine.example"],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        assert json.loads(served.stdout)["connect"].startswith("HTTP/1.1 200"), served.stdout
+
+        attacker = run_task(
+            backend,
+            workspace,
+            python_task(
+                EGRESS_PORT_PROBE,
+                gateway,
+                str(port),
+                "another-sandbox.example",
+                output="other.json",
+            )
+            + "; curl -sS --max-time 10 -o /dev/null http://own-handler.example/ 2>/dev/null"
+            "; exit 0",
+            run_id="attacking-run",
+        )
+        backend.exec(attacked)
+        attacked_outputs = backend.collect(attacked)
+
+    probe = json.loads("".join(_added(attacker.patch, "other.json")))
+    assert probe == {"connect": "error: ConnectionRefusedError"}, probe
+    assert _denied_hosts(attacked_outputs) == ["this-machine.example"]
+    # The sandbox's own egress still works: its request reached its own handler.
+    assert _denied_hosts(attacker) == ["own-handler.example"]
+
+
+def test_no_agent_runs_in_a_sandbox_whose_sidecar_is_not_sealed(
+    worker_url: str, tmp_path: Path
+) -> None:
+    """Fail closed: with the guard stopped, the start fails before the agent's first command."""
+    guards = [
+        int(pid)
+        for pid in subprocess.run(  # noqa: S603 - fixed arguments
+            ["pgrep", "--full", GUARD_PROCESS],  # noqa: S607
+            capture_output=True,
+            text=True,
+            check=False,
+        ).stdout.split()
+    ]
+    for pid in guards:
+        os.kill(pid, signal.SIGSTOP)
+    try:
+        with pytest.raises(BackendError, match="control port"):
+            run_task(backend_for(worker_url, 60.0), make_workspace(tmp_path), "true")
+    finally:
+        for pid in guards:
+            os.kill(pid, signal.SIGCONT)
+    assert guards, "no guard was running"
 
 
 def _firewall() -> str:
