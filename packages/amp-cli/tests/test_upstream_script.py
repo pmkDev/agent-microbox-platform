@@ -60,7 +60,11 @@ AMP_CLUSTER_KEY_ID=key-one
 #: switch to real Claude; ``refuses-token`` is Anthropic's status for the federated token once
 #: they are gone. With ``failed-pod`` a pod with a real credential and one without have ended as
 #: Failed and stay listed; with ``sandbox-late`` the sandbox service never shows a new name.
+#: Ctrl-C ends both stand-ins at once, as a program that does not handle the signal: Python's own
+#: way takes longer, and hides what the script does in that time.
 K3S = """#!{python}
+import signal
+signal.signal(signal.SIGINT, signal.SIG_DFL)
 import base64, io, json, os, pathlib, sys, time, urllib.error, urllib.request
 cluster = pathlib.Path(os.environ["CLUSTER"])
 arguments = sys.argv[2:]
@@ -159,6 +163,8 @@ if line.startswith(("create", "replace")):
     (cluster / "secrets" / manifest["name"]).write_text(value)
 """
 HELM = """#!{python}
+import signal
+signal.signal(signal.SIGINT, signal.SIG_DFL)
 import os, pathlib, sys, time
 cluster = pathlib.Path(os.environ["CLUSTER"])
 line = " ".join(sys.argv[1:])
@@ -1236,6 +1242,11 @@ SANDBOX_SERVICE = "anthropic: annotate pods"
 KEYS_SECRET = f"mock: get secret --namespace amp {OWN_KEY}$"
 
 
+#: A `tee` that the same Ctrl-C ends, but a moment later: the pipe still takes what the script
+#: writes, and nobody reads it. On a busy machine a real one does that now and then.
+DYING_READER = """ 2>&1 | bash -c 'trap "sleep 1; exit" INT TERM; while :; do sleep 0.1; done'"""
+
+
 def waits_in(cluster: Cluster, call: str) -> bool:
     last = f"{cluster.upstream()}: {''.join(cluster.calls()[-1:])}$"
     return call in last
@@ -1291,7 +1302,11 @@ def test_an_interrupt_while_a_call_without_output_runs_still_says_how_it_ended(
 
 
 @pytest.mark.parametrize("stop", ["\x03", signal.SIGTERM])
-@pytest.mark.parametrize("reader", ["", " 2>&1 | tee /dev/null"])
+@pytest.mark.parametrize(
+    "reader",
+    ["", " 2>&1 | tee /dev/null", DYING_READER],
+    ids=["terminal", "tee", "dying reader"],
+)
 @pytest.mark.parametrize(
     "during",
     ["mock: rollout status", "anthropic: get secret --namespace amp amp-model-credential$"],
@@ -1313,6 +1328,58 @@ def test_a_switch_back_interrupted_while_a_call_without_output_runs_says_so(
 
     assert "real Claude may still answer" in terminal.shown
     assert "deploy/upstream.sh mock" in terminal.shown.split("not complete")[1]
+
+
+def test_a_switch_back_that_fails_says_so_also_when_nobody_reads_its_output(
+    cluster: Cluster, terminal: Terminal
+) -> None:
+    cluster.set("upstream", "anthropic")
+    cluster.set("hangs", "anthropic: patch configmap")
+    cluster.set("locked", "")
+    terminal.run(f"{SCRIPT} mock 2>&1 | sleep 0")
+    terminal.until(lambda: waits_in(cluster, "anthropic: patch configmap"), "it switches back")
+    time.sleep(0.5)  # the reader has gone
+    (cluster.directory / "hangs").unlink()
+    terminal.until(terminal.ended, "it ends")
+
+    assert cluster.upstream() == "anthropic"
+    assert "real Claude may still answer" in terminal.shown
+    assert "deploy/upstream.sh mock" in terminal.shown.split("real Claude may still answer")[1]
+
+
+def test_what_the_way_back_says_is_seen_also_when_nobody_reads_the_output(
+    cluster: Cluster, key: str, terminal: Terminal
+) -> None:
+    cluster.set("hangs", ROLLOUT)
+    terminal.run(f"{SCRIPT} claude-key{DYING_READER}")
+    terminal.until(lambda: not terminal.echoes(), "it asks for the key")
+    terminal.type(key + "\n")
+    terminal.until(lambda: waits_in(cluster, ROLLOUT), "it waits")
+
+    terminal.type("\x03")
+    terminal.until(terminal.ended, "the switch ends")
+
+    assert "switching back to the mock model" in terminal.shown
+    assert "Your API key is out of the cluster, which does not end it" in terminal.shown
+    assert "The mock model is the upstream" in terminal.shown
+    assert key not in terminal.shown
+    assert base64.b64encode(key.encode()).decode() not in terminal.shown
+
+
+@pytest.mark.parametrize("closed", [">&-", "2>&-", ">&- 2>&-"])
+def test_mock_switches_back_also_with_its_output_closed(cluster: Cluster, closed: str) -> None:
+    cluster.set("upstream", "anthropic")
+
+    done = subprocess.run(  # noqa: S603
+        ["/bin/bash", "-c", f'"$0" mock {closed}', str(SCRIPT)],
+        env=cluster.environment(),
+        capture_output=True,
+        check=False,
+    )
+
+    assert done.returncode == 0, done.stderr
+    assert cluster.upstream() == "mock"
+    assert not (cluster.configmap / "leaving").exists()
 
 
 def test_a_switch_back_goes_on_when_its_terminal_is_closed(
