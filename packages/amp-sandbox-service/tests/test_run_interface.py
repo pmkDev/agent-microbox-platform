@@ -312,6 +312,28 @@ def test_a_fault_in_the_service_is_answered_without_its_details(
     assert "dummy-planted" not in response.text
 
 
+@pytest.mark.parametrize(
+    ("content", "error"),
+    [
+        pytest.param(b"[" * 100_000, "invalid_json", id="nested-too-deep"),
+        pytest.param(b'{"task": ' + b"9" * 5_000 + b"}", "invalid_json", id="number-too-long"),
+        pytest.param(b"\xff", "invalid_json", id="not-utf-8"),
+        pytest.param(
+            b'{"agent": "claude-code", "workspace_repository": "x", "base_commit": "x",'
+            b' "task": "\\ud800"}',
+            "invalid_request",
+            id="half-a-character",
+        ),
+    ],
+)
+def test_a_malformed_body_is_refused_and_is_no_fault_of_the_service(
+    client: TestClient, content: bytes, error: str
+) -> None:
+    response = client.post("/v1/runs", content=content)
+
+    assert (response.status_code, response.json()["code"]) == (ERRORS[error], error)
+
+
 def test_the_documented_sizes_are_the_limits(client: TestClient, body: dict[str, object]) -> None:
     text = DOCUMENT.read_text(encoding="utf-8")
     assert "at most 256 KiB" in text
