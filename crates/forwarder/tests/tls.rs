@@ -6,11 +6,46 @@
 
 mod support;
 
+use std::net::SocketAddr;
+
 use support::{
     ASK, Forwarder, HOST_SERVICE_NAME, MESSAGES, PiiService, agent_headers, make_certificates,
     request, tls_connect, tls_connect_offering,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::oneshot;
+
+/// A relay to `to` for one TLS 1.3 connection that passes the ClientHello and the server's
+/// answer on and keeps the rest of the client's handshake back until it is released. The
+/// client is connected by then; the server is not yet.
+async fn holding_relay(to: SocketAddr) -> (SocketAddr, oneshot::Sender<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (release, released) = oneshot::channel();
+    tokio::spawn(async move {
+        let (mut client, _) = listener.accept().await.unwrap();
+        let mut server = TcpStream::connect(to).await.unwrap();
+        // The ClientHello is one record, its length in the last two bytes of the header.
+        let mut header = [0; 5];
+        client.read_exact(&mut header).await.unwrap();
+        let mut hello = vec![0; usize::from(u16::from_be_bytes([header[3], header[4]]))];
+        client.read_exact(&mut hello).await.unwrap();
+        server.write_all(&header).await.unwrap();
+        server.write_all(&hello).await.unwrap();
+        let (mut from_client, mut to_client) = client.split();
+        let (mut from_server, mut to_server) = server.split();
+        let answer = tokio::io::copy(&mut from_server, &mut to_client);
+        let rest = async {
+            released.await.unwrap();
+            tokio::io::copy(&mut from_client, &mut to_server).await?;
+            to_server.shutdown().await
+        };
+        // Either side may reset the connection once the test has dropped its client.
+        let _ = tokio::join!(answer, rest);
+    });
+    (addr, release)
+}
 
 #[tokio::test]
 async fn the_certificate_is_verified_for_the_host_service_name_against_its_ca() {
@@ -99,14 +134,12 @@ async fn alpn_negotiates_http_1_1_and_every_handshake_logs_its_protocol() {
     let ca = forwarder.dir.join("ca.pem");
 
     // A client that prefers HTTP/2, as an interceptor may: the forwarder picks HTTP/1.1.
-    let both = tls_connect_offering(
-        forwarder.addr,
-        &ca,
-        HOST_SERVICE_NAME,
-        &[b"h2", b"http/1.1"],
-    )
-    .await
-    .expect("a client offering h2 and http/1.1 connects");
+    // Each connection is logged on its own task, so the lines can come in either order:
+    // the relay makes this one finish its handshake after the next one.
+    let (relay, release) = holding_relay(forwarder.addr).await;
+    let both = tls_connect_offering(relay, &ca, HOST_SERVICE_NAME, &[b"h2", b"http/1.1"])
+        .await
+        .expect("a client offering h2 and http/1.1 connects");
     assert_eq!(both.get_ref().1.alpn_protocol(), Some(&b"http/1.1"[..]));
     drop(both);
     // A client that offers no ALPN at all gets HTTP/1.1 without a protocol name.
@@ -114,6 +147,8 @@ async fn alpn_negotiates_http_1_1_and_every_handshake_logs_its_protocol() {
         .await
         .unwrap();
     drop(none);
+    forwarder.events("tls_established", 1).await;
+    release.send(()).unwrap();
     // HTTP/2 only has no protocol in common: the handshake fails.
     let h2_only = tls_connect_offering(forwarder.addr, &ca, HOST_SERVICE_NAME, &[b"h2"]).await;
     assert!(h2_only.is_err(), "an h2-only client must not connect");
