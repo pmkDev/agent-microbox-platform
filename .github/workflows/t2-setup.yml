@@ -128,6 +128,12 @@ jobs:
       - name: A provoked drift reaches the webhook
         run: KUBECONFIG="$AMP_STATE_DIR/kubeconfig" .github/t2/check-drift.sh
 
+      # On every run: later steps call uv, whether or not this run renders evidence.
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          # renovate: datasource=pypi depName=uv
+          version: "0.13.15"
+
       # Evidence (docs/evidence/README.md, ticket #24), while the provoked drift alert still
       # fires (the next ./setup's scenario runs resolve it): Alertmanager with the alert,
       # Grafana's dashboard, one question with invented personal data to the RAG agent and
@@ -135,12 +141,6 @@ jobs:
       # job's first ./setup (VHS in its pinned image). The logins are those ./setup
       # generated on this runner; the job holds no credential. Left out on a pull request
       # that touches no monitoring or evidence file; only a plain `false` leaves it out.
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        if: needs.setup-changes.outputs.evidence != 'false'
-        with:
-          # renovate: datasource=pypi depName=uv
-          version: "0.13.15"
-
       - name: "Evidence: the setup recording and the platform shots"
         if: needs.setup-changes.outputs.evidence != 'false'
         run: |
@@ -216,11 +216,6 @@ jobs:
 
       # The kill switch: amp kill (the CLI, with kubectl) makes the key proxy refuse every
       # model call with 503 and ends every run; amp kill --release resumes both.
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        with:
-          # renovate: datasource=pypi depName=uv
-          version: "0.13.15"
-
       - name: amp kill halts the platform, amp kill --release resumes it
         run: KUBECONFIG="$AMP_STATE_DIR/kubeconfig" .github/t2/check-kill-switch.sh
 
