@@ -214,7 +214,8 @@ jobs:
           name: image-${{ matrix.name }}
           path: ${{ runner.temp }}/image
 
-      - name: Install cosign
+      - &install_cosign
+        name: Install cosign
         run: |
           set -euo pipefail
           eval "$RETRY"
@@ -226,7 +227,8 @@ jobs:
           chmod +x "$binary"
           echo "$RUNNER_TEMP/cosign" >> "$GITHUB_PATH"
 
-      - name: Log in to GHCR
+      - &ghcr_login
+        name: Log in to GHCR
         env:
           GH_TOKEN: ${{ github.token }}
           ACTOR: ${{ github.actor }}
@@ -309,7 +311,8 @@ jobs:
     needs: publish
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'pmkDev/agent-microbox-platform'
     runs-on: ubuntu-24.04
-    # Longer than its three retrying steps can take (RETRY_WITHIN each).
+    # Room for the pauses of its three retrying steps (none ends later than RETRY_WITHIN
+    # into its step). A last try can run past that; this timeout bounds it.
     timeout-minutes: 20
     permissions:
       contents: read
@@ -322,27 +325,10 @@ jobs:
           merge-multiple: true
           path: ${{ runner.temp }}/digests
 
-      - name: Install cosign
-        run: |
-          set -euo pipefail
-          eval "$RETRY"
-          mkdir -p "$RUNNER_TEMP/cosign"
-          binary="$RUNNER_TEMP/cosign/cosign"
-          retry curl --fail --silent --show-error --location --max-time 120 --output "$binary" \
-            "https://github.com/sigstore/cosign/releases/download/$COSIGN_VERSION/cosign-linux-amd64"
-          echo "$COSIGN_SHA256  $binary" | sha256sum --check --strict
-          chmod +x "$binary"
-          echo "$RUNNER_TEMP/cosign" >> "$GITHUB_PATH"
+      # publish's steps of the same names (YAML anchors).
+      - *install_cosign
 
-      - name: Log in to GHCR
-        env:
-          GH_TOKEN: ${{ github.token }}
-          ACTOR: ${{ github.actor }}
-        run: |
-          set -euo pipefail
-          eval "$RETRY"
-          login() { printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$ACTOR" --password-stdin; }
-          retry login
+      - *ghcr_login
 
       - name: Verify every signature and attestation against this workflow on main
         id: verify

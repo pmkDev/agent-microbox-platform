@@ -522,7 +522,7 @@ def test_signing_is_tried_again_for_the_same_digest(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("job", ["build", "publish", "verify"])
-def test_the_retries_end_within_the_job_s_timeout(job: str) -> None:
+def test_the_last_retry_pauses_end_within_the_job_s_timeout(job: str) -> None:
     retrying = [step for step in _jobs()[job]["steps"] if "retry " in step.get("run", "")]
     within = int(_workflow()["env"]["RETRY_WITHIN"])
 
