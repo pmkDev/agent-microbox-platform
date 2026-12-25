@@ -188,6 +188,42 @@ def test_a_task_that_is_not_reported_as_it_was_given_has_its_tool_calls(
     assert (found[loop], found[agent], found[tool]) == (NONE, NONE, ("one", False))
 
 
+@pytest.mark.parametrize("moment", [4996, 5000, 5005, 5006])
+def test_a_tool_call_has_every_program_that_the_agent_started_for_it(
+    moment: int, placed: Callable[..., Placed]
+) -> None:
+    """Also when the first one started at once: what a tool call started did not ask for it."""
+    script = Script()
+    script.boot()
+    script.asks(5000, "one")
+    first = script.starts(moment, AGENT, "sh", "-c", "git status")
+    below = script.starts(moment, first, "git", "status")
+    for ended in (below, first):
+        script.ends(5040, ended)
+    second = script.starts(5050, AGENT, "git", "diff")
+
+    found = placed(script)
+    assert [found[n] for n in (first, below, second)] == [("one", False)] * 3
+
+
+def test_what_an_earlier_tool_call_of_the_same_name_left_running_can_have_asked(
+    placed: Callable[..., Placed],
+) -> None:
+    """A model can give two tool calls one ID, as the mock model does."""
+    script = Script()
+    script.boot()
+    script.asks(5000, "one")
+    server = script.starts(5010, AGENT, "sh", "serve.sh")
+    script.tells(5300, "one")
+    script.asks(9000, "one")
+    script.ends(8900, server)
+    helper = script.starts(8890, server, "node", "agent.js", after=200)
+    own = script.starts(9100, AGENT, "ls")
+
+    found = placed(script)
+    assert (found[helper], found[own]) == (("one", False), MARKED)
+
+
 def test_what_a_tool_call_left_running_stays_its_own(placed: Callable[..., Placed]) -> None:
     script = Script()
     script.boot()
@@ -304,6 +340,20 @@ def test_the_log_says_why_a_program_is_uncertain(
         last: "entries_missing",
     }
     assert all(e["uncertain"] is (e["uncertain_because"] is not None) for e in found.values())
+
+
+def test_a_program_that_is_reported_after_its_time_is_forgotten_is_marked(
+    starts: Callable[..., dict[int, Entry]],
+) -> None:
+    script = Script()
+    script.boot()
+    script.asks(5000, "one")
+    script.tells(6000, "one")
+    script.asks(70_000, "two")
+    forgotten = script.starts(5500, AGENT, "make", after=65_000)
+
+    found = starts(script)[forgotten]
+    assert (found["tool_call_id"], found["uncertain_because"]) == (None, "reported_late")
 
 
 def test_with_two_open_tool_calls_only_ancestry_decides(placed: Callable[..., Placed]) -> None:
