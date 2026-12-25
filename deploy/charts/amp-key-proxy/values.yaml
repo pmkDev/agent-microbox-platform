@@ -26,7 +26,7 @@ upstream:
 
 # The credential comes from a Secret that is NOT rendered by this chart, so its value never
 # passes through Helm values or release records. ./setup creates it with a dummy value.
-# With `federation` below the Secret is not mounted at all.
+# With `federation` below the Secret is not mounted at all, and with `ownKey` another one is.
 credential:
   # false for an upstream that needs no credential (Ollama): then the pod mounts no Secret
   # and the proxy injects nothing.
@@ -60,6 +60,14 @@ federation:
   resources:
     requests: {cpu: 10m, memory: 16Mi}
     limits: {memory: 64Mi}
+
+# Real Claude with the user's own API key (deploy/upstream.sh claude-key, docs/real-claude.md,
+# ADR-0006): the key proxy mounts this Secret instead of the one above, which keeps its dummy,
+# so that no pod with another upstream ever reads the key. Not rendered by this chart either:
+# upstream.sh creates it and deletes it when it switches back.
+ownKey:
+  enabled: false
+  secretName: amp-own-api-key
 
 # The kill switch (amp kill): a ConfigMap, <release>-kill-switch, that the proxy watches.
 # While its key `state` is `active`, the proxy refuses every call with 503 and forwards

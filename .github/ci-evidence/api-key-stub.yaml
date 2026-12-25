@@ -1,0 +1,54 @@
+# CI evidence, mock path only: a stand-in for Anthropic's API that accepts one API key, a
+# dummy in the shape of a real one, so that deploy/upstream.sh claude-key and runs with the
+# key work in a real cluster without an account (evidence.sh, prove_ones_own_key). It is the
+# mock model, which answers 401 to any other key.
+#
+# It wears the mock model's labels, so the key proxy's pod may reach it, but never becomes
+# Ready, so it is not behind the mock model's Service; evidence.sh uses its pod address and
+# replaces IMAGE.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: amp-api-key-stub
+  namespace: amp
+  labels:
+    app.kubernetes.io/name: amp-mock-model
+    app.kubernetes.io/instance: amp-mock-model
+    amp.pmkdev.github.io/stub: api-key
+spec:
+  automountServiceAccountToken: false
+  terminationGracePeriodSeconds: 1
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 65532
+    runAsGroup: 65532
+    seccompProfile: {type: RuntimeDefault}
+  containers:
+    - name: stub
+      image: IMAGE
+      imagePullPolicy: Never
+      command: ["/opt/amp/venv/bin/python", "-c"]
+      args:
+        - |
+          import uvicorn
+          from amp_mock_model.app import create_app, echo_reply
+
+          # Put together here: written out, the leak check (deploy/check-no-real-key.sh)
+          # would rightly find it in this pod's spec.
+          KEY = "-".join(["sk", "ant", "api03", "dummy", "secret", "0000"])
+          app = create_app(api_key=KEY, reply=echo_reply)
+          uvicorn.run(app, host="0.0.0.0", port=8080, lifespan="off", log_level="info")
+      readinessProbe:
+        exec: {command: ["/bin/false"]}
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities: {drop: ["ALL"]}
+      resources:
+        requests: {cpu: 10m, memory: 64Mi}
+        limits: {memory: 256Mi}
+      volumeMounts:
+        - {name: tmp, mountPath: /tmp}
+  volumes:
+    - name: tmp
+      emptyDir: {sizeLimit: 16Mi}

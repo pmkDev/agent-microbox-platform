@@ -126,7 +126,7 @@ One chart per AMP service under [`deploy/charts/`](../deploy/charts/) and one he
 |---|---|---|
 | `amp-base` | `amp-base` | Default deny (ingress and egress) and cluster DNS for both namespaces, the `forwarder` service account in `amp-runs`, and run pods' egress to the PII service. |
 | `amp-mock-model` | `amp-mock-model` | The mock model, the key proxy's upstream. As a service it echoes messages that start with `Echo: `. |
-| `amp-key-proxy` | `amp-key-proxy` | The key proxy, its configuration, and the credential mounted from `amp-model-credential`; with [real Claude](real-claude.md) the token refresher beside it, and no Secret. |
+| `amp-key-proxy` | `amp-key-proxy` | The key proxy, its configuration, and the credential mounted from `amp-model-credential`; with [real Claude](real-claude.md) the token refresher beside it and no Secret, or the Secret with your own API key instead. |
 | `amp-pii-redis` | `cloudpirates/redis` 0.42.6 | Redis for the pseudonym mapping: one instance, no persistence, no password. |
 | `amp-pii-service` | `amp-pii-service` | The PII service, a cluster role that can only create TokenReviews, and the policy that closes its Redis to everyone else. |
 | `amp-rag-postgres` | `cloudpirates/postgres` 0.24.1 | Postgres with pgvector (the image CI pins), no persistence: the RAG agent ingests the corpus at every start. |
@@ -257,7 +257,7 @@ Without `--corpus`, the invented corpus is used: the ConfigMap goes, the agent r
 
 ## Real Claude
 
-`./setup` never switches to real Claude. On a deployed platform `deploy/upstream.sh claude` does, without a stored key, and `deploy/upstream.sh mock` switches back: [Real Claude on the local cluster](real-claude.md). While it is on, `./setup` stops before it does anything, because it would switch real Claude off without a word; it stops too when the cluster cannot say which upstream it has. `local/claude.env` holds the IDs of the setup at Anthropic (no secret); `./teardown` leaves it, so that a new cluster only needs its keys registered.
+`./setup` never switches to real Claude. On a deployed platform `deploy/upstream.sh claude` does, without a stored key, or `deploy/upstream.sh claude-key`, with your own API key, and `deploy/upstream.sh mock` switches back: [Real Claude on the local cluster](real-claude.md). While it is on, `./setup` stops before it does anything, because it would switch real Claude off without a word; it stops too when the cluster cannot say which upstream it has. `local/claude.env` holds the IDs of the setup at Anthropic (no secret); `./teardown` leaves it, so that a new cluster only needs its keys registered.
 
 ## The Ollama option
 

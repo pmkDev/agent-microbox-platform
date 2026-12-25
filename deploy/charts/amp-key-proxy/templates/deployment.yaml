@@ -14,6 +14,8 @@ spec:
         {{- if .Values.federation.enabled }}
         # What deploy/upstream.sh finds the pods with a real token by.
         amp.pmkdev.github.io/credential: federated
+        {{- else if .Values.ownKey.enabled }}
+        amp.pmkdev.github.io/credential: own-key
         {{- end }}
       annotations:
         checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
@@ -92,7 +94,7 @@ spec:
         {{- else if .Values.credential.enabled }}
         - name: credential
           secret:
-            secretName: {{ .Values.credential.secretName }}
+            secretName: {{ ternary .Values.ownKey.secretName .Values.credential.secretName .Values.ownKey.enabled }}
             defaultMode: 0440
             items:
               - {key: {{ .Values.credential.secretKey }}, path: {{ .Values.credential.secretKey }}}

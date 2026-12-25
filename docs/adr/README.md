@@ -9,7 +9,7 @@ One file per decision, `NNNN-short-title.md`, with status, date, context, decisi
 | [0003](0003-two-sandbox-backends.md) | Two sandbox backends; lite mode isolates less |
 | [0004](0004-kvm-pod-non-agent-uid.md) | A pod with /dev/kvm, microbox under a non-agent UID |
 | [0005](0005-rust-for-credential-path-components.md) | Rust for credential-path components |
-| [0006](0006-no-real-credential-on-developer-machine.md) | No real credential on the developer machine; amended: real Claude on request, with short-lived tokens in memory only |
+| [0006](0006-no-real-credential-on-developer-machine.md) | No real credential on the developer machine; amended: real Claude on request, with short-lived tokens in memory only, or with one's own API key in one Secret |
 | [0007](0007-drift-split-by-data-location.md) | Drift split by data location, with a run-count baseline |
 | [0008](0008-invented-corpus-as-public-default.md) | The invented corpus as the public default |
 | [0009](0009-typescript-for-the-container-backend-worker.md) | TypeScript for the container backend's Worker |

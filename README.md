@@ -14,7 +14,7 @@ AMP is built on [agent-microbox](https://github.com/pmkDev/agent-microbox), whic
 
 ## Highlights
 
-- **No agent ever holds a real key.** Every model call goes through a PII service, which pseudonymizes personal data, and a key proxy, the only holder of a credential. Agents see only `dummy-secret-0000`, and so does a developer machine unless you switch on [real Claude](docs/real-claude.md), whose short-lived token stays in the memory of the key proxy's pod.
+- **No agent ever holds a real key.** Every model call goes through a PII service, which pseudonymizes personal data, and a key proxy, the only component that uses a model credential. Agents see only `dummy-secret-0000`, and so does a developer machine unless you switch on [real Claude](#which-model-answers), whose credential only the key proxy uses.
 - **Agents run in microVMs with deny-by-default egress.** A malicious agent that tries to send the workspace out or hunts for the key is stopped, and the platform records the attempt.
 - **One command from a fresh machine.** `./setup` installs k3s, builds the images, deploys the platform and verifies it end to end; a second run changes nothing.
 - **Quality is measured, not assumed.** A PII eval and a RAG eval gate every pull request; a weekly real-model eval on Claude and behavioral drift alerts watch what the gate cannot.
@@ -34,7 +34,7 @@ flowchart LR
       sandbox["sandbox service<br>POST /v1/runs"]
       rag["RAG agent<br>invented corpus, pgvector"]
       pii["PII service<br>pseudonymize, re-identify"]
-      keyproxy["key proxy<br>the only holder of a credential"]
+      keyproxy["key proxy<br>the only user of a model credential"]
       mock["mock model<br>default upstream"]
       exporter["exporter<br>run events to metrics"]
       monitoring["Langfuse, Prometheus,<br>Grafana, Alertmanager"]
@@ -53,13 +53,13 @@ flowchart LR
     lite -- "model calls, as a forwarder" --> pii
     keyproxy -. "optional" .-> ollama
   end
-  claude["Claude API<br>only from CI and the live demo"]
+  claude["Claude API<br>from CI and the live demo,<br>locally only when switched on"]
   slack["Slack"]
-  keyproxy -. "short-lived federated token, CI only" .-> claude
+  keyproxy -. "optional: short-lived token<br>or your own API key" .-> claude
   monitoring --> slack
 ```
 
-- **Full mode** (KVM present): each run is a Kubernetes Job whose pod runs agent-microbox with the forwarder ([microVM backend](docs/microvm-backend.md)). Model calls pass the PII service and the key proxy; on your machine the credential is a dummy and the upstream is a deterministic mock model, or Ollama on your GPU ([ADR-0002](docs/adr/0002-model-path-forwarder-pii-service-key-proxy.md), [ADR-0006](docs/adr/0006-no-real-credential-on-developer-machine.md)).
+- **Full mode** (KVM present): each run is a Kubernetes Job whose pod runs agent-microbox with the forwarder ([microVM backend](docs/microvm-backend.md)). Model calls pass the PII service and the key proxy; on your machine the credential is a dummy and the upstream is a deterministic mock model, or Ollama on your GPU, unless you switch on real Claude ([ADR-0002](docs/adr/0002-model-path-forwarder-pii-service-key-proxy.md), [ADR-0006](docs/adr/0006-no-real-credential-on-developer-machine.md)).
 - **Lite mode** (no KVM): the same platform, but runs are containers through the Cloudflare Sandbox SDK under `wrangler dev`, and their model calls take the same path ([container backend](docs/container-backend.md), [ADR-0014](docs/adr/0014-lite-mode-worker-calls-the-pii-service.md)). **Containers share the host kernel and isolate less than microVMs.**
 
 ## What it shows, and the proof
@@ -95,13 +95,26 @@ cd agent-microbox-platform
 ./setup --help
 ```
 
-The mock model answers by default, at no cost and without an account. To switch to real Claude without storing a key, and back: [docs/real-claude.md](docs/real-claude.md).
-
 Machine sizes, timings, the prerequisites on Linux and every step: [docs/setup.md](docs/setup.md#before-you-start).
 
 ### Windows 11 with WSL2
 
 Install Ubuntu 24.04 in WSL2, enable systemd and nested virtualization (for `/dev/kvm`), then continue as on Linux. The three settings, step by step: [docs/setup.md](docs/setup.md#windows-11-with-wsl2).
+
+### Which model answers
+
+The mock model, until you switch. There are three ways, and `deploy/upstream.sh` names the active one:
+
+| | Mock model (default) | Real Claude without a stored key | Real Claude with your own API key |
+|---|---|---|---|
+| **For** | trying AMP: everything runs, the answers are scripted | using real Claude regularly | seeing a real agent quickly |
+| **You need** | nothing | the admin role in an Anthropic organization, about ten minutes once | an [API key](https://platform.claude.com/settings/keys) |
+| **Cost** | none | every run costs money | every run costs money |
+| **Switch on** | `deploy/upstream.sh mock` | `deploy/upstream.sh claude` | `deploy/upstream.sh claude-key`, which asks for the key |
+| **Real credential on your machine** | none | a token valid for 15 minutes, in memory only | **the key itself, on disk in the cluster, valid until you delete it: the less secure way** |
+| **Switching back** (`deploy/upstream.sh mock`) | | removes the token | removes the key from the cluster; delete it at Anthropic too if you do not need it any more |
+
+In all three only the key proxy uses the credential; agents see a dummy. The steps, what to do when a switch fails, and what has been tried with a real account so far: [docs/real-claude.md](docs/real-claude.md).
 
 ## Try it
 

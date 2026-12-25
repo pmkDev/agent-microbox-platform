@@ -250,15 +250,17 @@ def test_the_token_refresher_gets_the_rule_the_check_chose() -> None:
 
 def test_the_pipeline_gives_only_the_refresher_the_oidc_request_variables() -> None:
     script = (ROOT / ".github" / "ci-evidence" / "evidence.sh").read_text()
-    refresher = script.index('"$VENV/amp-wif-token"')
-    unset = script.index("unset ACTIONS_ID_TOKEN_REQUEST_URL ACTIONS_ID_TOKEN_REQUEST_TOKEN")
-    first_other = script.index("amp_kubectl port-forward")
-    scenario = script.index('"$VENV/amp" --url')
+    # In the order it runs: the functions above it are called from here.
     run = script[script.index("run_scenario() {") :]
+    refresher = run.index('"$VENV/amp-wif-token"')
+    unset = run.index("unset ACTIONS_ID_TOKEN_REQUEST_URL ACTIONS_ID_TOKEN_REQUEST_TOKEN")
+    first_other = run.index("amp_kubectl port-forward")
+    scenario = run.index('"$VENV/amp" --url')
 
     # Started first: no process of the run but the refresher is started before the unset.
     assert refresher < unset < first_other < scenario
+    assert unset < min(match.start() for match in re.finditer(r"^ +prove_\w+$", run, re.M))
     assert run.index("&\n") > run.index('"$VENV/amp-wif-token"')
-    assert "--actions-mask" in script[refresher:unset]
+    assert "--actions-mask" in run[refresher:unset]
     # The refresher's log is printed only when no token came, never uploaded.
     assert "refresher.log" not in script[script.index("collect() {") :]

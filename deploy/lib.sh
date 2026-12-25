@@ -20,7 +20,8 @@ AMP_BUILT_IMAGES="$AMP_STATE_DIR/built-images"
 AMP_K3S_KUBECONFIG="${AMP_K3S_KUBECONFIG:-/etc/rancher/k3s/k3s.yaml}"
 AMP_HELMFILE="$AMP_ROOT/deploy/helmfile.yaml"
 AMP_NAMESPACES=(amp amp-runs amp-monitoring)
-# The only value a credential in the cluster may have locally (AGENTS.md).
+# The dummy credential: all a local cluster holds, unless its user switches on real Claude
+# (AGENTS.md).
 AMP_DUMMY_CREDENTIAL="dummy-secret-0000"
 
 export KUBECONFIG="$AMP_KUBECONFIG"

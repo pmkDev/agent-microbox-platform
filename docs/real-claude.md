@@ -1,17 +1,42 @@
 # Real Claude on the local cluster
 
-The mock model is the default and needs no account. This page is for switching a platform that `./setup` deployed to real Claude and back, **without a stored key**: the cluster proves its own identity to Anthropic and gets tokens that live for minutes (spec: [Real Claude](spec/repository-runs.md#real-claude), [ADR-0006](adr/0006-no-real-credential-on-developer-machine.md)).
+The mock model is the default and needs no account. This page is for switching a platform that `./setup` deployed to real Claude and back (spec: [Real Claude](spec/repository-runs.md#real-claude), [ADR-0006](adr/0006-no-real-credential-on-developer-machine.md)). There are two ways ([side by side](../README.md#which-model-answers)):
+
+- **Without a stored key**, the recommended one: the cluster proves its own identity to Anthropic and gets tokens that live for minutes. It needs a [one-time setup](#the-one-time-setup-at-anthropic).
+- **With your own API key**, the [quick and less secure one](#with-your-own-api-key): the key is stored in the cluster.
 
 ```sh
 deploy/upstream.sh            # which upstream is active, and whether it costs money
-deploy/upstream.sh claude     # real Claude; needs the one-time setup below
-deploy/upstream.sh mock       # back to the mock model
+deploy/upstream.sh claude     # real Claude without a stored key; needs the one-time setup below
+deploy/upstream.sh claude-key # real Claude with your own API key, which it asks for
+deploy/upstream.sh mock       # back to the mock model, from either
 deploy/upstream.sh identity   # this cluster's identity, for the setup at Anthropic
 ```
 
-Status: the switch, its refusals and the way back are tested without an account, in CI up to Anthropic's own refusal of made-up IDs ([what is proven](#what-is-proven)). **A run with real Claude on a local cluster has not been recorded yet**: it needs the setup below (ticket [#72](https://github.com/pmkDev/agent-microbox-platform/issues/72)).
+Status: both switches, their refusals and the way back are tested without an account, in CI up to Anthropic's own refusal of made-up IDs and of a made-up key ([what is proven](#what-is-proven)). **A run with real Claude on a local cluster has not been recorded yet**: without a stored key it needs the setup below (ticket [#72](https://github.com/pmkDev/agent-microbox-platform/issues/72)), with an API key a real one.
+
+## With your own API key
+
+1. In the [Claude Console](https://platform.claude.com) create a workspace with a monthly spend limit, and [an API key](https://platform.claude.com/settings/keys) in it. The limit is what bounds a mistake: AMP itself has no cost ceiling locally. Any other API key works too. The login of a Claude subscription (`sk-ant-oat...`) does not.
+2. Run `deploy/upstream.sh claude-key` and paste the key when it asks. Nothing shows while you do.
+3. Run something, e.g. the coding scenario as in [step 5 below](#the-one-time-setup-at-anthropic).
+4. `deploy/upstream.sh mock` switches back and removes the key from the cluster. **If you do not need the key any more, delete it in the Console**: only that ends it.
+
+**Why it is the less secure way:** the key is valid until you delete it, and while it is switched on it is on this machine's disk, unencrypted, in the cluster's datastore. Whoever is root on the machine or administrator of the cluster can read it and use it anywhere, and switching back does not wipe the disk ([limits](limits.md#real-claude-limits)). The way without a stored key has a token that is worthless after 15 minutes.
+
+What AMP does about the rest:
+
+- The command reads the key from the terminal only, once and without echo. It refuses one as an argument and ignores one that is piped in or in the environment (`ANTHROPIC_API_KEY`): those have been in your shell's history, a file or the process list. Ctrl-Z does nothing while the command runs, because the shell would show what you type afterwards; get the key in another window.
+- The key is in one Secret, `amp/amp-own-api-key`, which only the key proxy's pod mounts. It goes there through a pipe: it is in no argument, environment variable, file or log, and not in Helm's records. The Secret with the dummy stays as it is.
+- The key proxy sends it to `https://api.anthropic.com` only. Agents, the PII service and the RAG agent never see it.
+- A key that Anthropic does not accept is removed again, and the mock model comes back. Until then model calls fail.
+- [`deploy/check-no-real-key.sh`](../deploy/check-no-real-key.sh) fails while the key is stored, on purpose, and names its Secret. If it names anything else, that is a leak.
+
+The test call is free and says nothing about credit: a key whose workspace cannot pay is accepted, and the first run fails.
 
 ## The one-time setup at Anthropic
+
+For the way without a stored key.
 
 You need the admin role in your Anthropic organization and a running platform (`./setup`). About ten minutes.
 
@@ -73,11 +98,22 @@ The rule, the service account, the workspace and the IDs stay. Two clusters at t
 - `./setup` refuses to run, because it would switch real Claude off without a word. Switch back first.
 - `amp run pii-round-trip` needs the mock model's echo and does not pass with Claude, but its call costs money.
 - `amp kill` stops real Claude like any upstream.
-- To end the access for good, disable the rule in the Console.
+- To change from one way to the other, switch back to the mock model first.
+- Before `./teardown` switch back too. It removes the Secret with your API key along with everything else, but only if the cluster answers: a k3s that was there before `./setup` and is stopped keeps it. And it does not remind you that the key stays valid at Anthropic.
+- To end the access for good, disable the rule or delete the API key in the Console.
 
 ### If a switch is cut off
 
-Ctrl-C during a switch goes back to the mock model, and a second one does not stop that. After a power loss or a killed helm, Helm can refuse every further switch with "another operation (install/upgrade/rollback) is in progress". Make sure that no helm runs any more, then:
+Until the command says `the upstream is real Claude`, everything that ends it goes back to the mock model and removes your API key: an error, Ctrl-C, Ctrl-\, `kill`, a closed terminal, or the end of a pipe such as `2>&1 | tee log`. It takes up to a few minutes, and a second Ctrl-C does not stop it. Ctrl-Z does not stop the command either. With `| tee` it does stop `tee`: nothing shows any more until you type `fg`, while the switch goes on. Whenever its errors go into a pipe or a file, the command says how a cut-off switch ended on the terminal as well, because Ctrl-C ends `tee` too; if `tee` is still there, you see those lines twice. `deploy/upstream.sh status` tells the same at any time. A switch back (`deploy/upstream.sh mock`) that you interrupt says that it is not complete; in its first moment it only looks, and an interrupt then changes nothing and says nothing. Closing its terminal does not stop it.
+
+After a `kill -9`, a power loss or a shut-down WSL2 nothing can go back by itself: real Claude may stay on and your key stored. Look, and switch back:
+
+```sh
+deploy/upstream.sh status
+deploy/upstream.sh mock
+```
+
+After a power loss or a killed helm, Helm can also refuse every further switch with "another operation (install/upgrade/rollback) is in progress". Make sure that no helm runs any more, then:
 
 ```sh
 KUBECONFIG=~/.local/state/amp/kubeconfig ~/.local/state/amp/tools/bin/helm rollback amp-key-proxy --namespace amp
@@ -88,11 +124,11 @@ The rollback may bring real Claude back, so the second command is needed in ever
 
 ## Where the token lives
 
-`deploy/upstream.sh claude` adds a second container to the key proxy's pod, the token refresher ([`crates/token-refresher`](../crates/token-refresher/README.md)): Rust, in an image without a shell, as the key proxy is.
+This is about the way without a stored key; where [your own API key](#with-your-own-api-key) is, is above. `deploy/upstream.sh claude` adds a second container to the key proxy's pod, the token refresher ([`crates/token-refresher`](../crates/token-refresher/README.md)): Rust, in an image without a shell, as the key proxy is.
 
 - The kubelet gives the refresher, and only it, an identity token of the pod's service account, valid for ten minutes and only for the audience `https://api.anthropic.com`.
 - The refresher exchanges it for an Anthropic token and writes that into a volume in memory which only the pod's two containers mount. The key proxy reads it there and sends it to `https://api.anthropic.com` only.
-- The token is in no Secret, ConfigMap, Helm record or log and in no file on a disk (swap aside, see [limits](limits.md#real-claude-limits)), and never passes through the script or the shell. So [`deploy/check-no-real-key.sh`](../deploy/check-no-real-key.sh) passes with both upstreams. Switching back replaces the pod, and the token goes with it.
+- The token is in no Secret, ConfigMap, Helm record or log and in no file on a disk (swap aside, see [limits](limits.md#real-claude-limits)), and never passes through the script or the shell. So [`deploy/check-no-real-key.sh`](../deploy/check-no-real-key.sh) passes with the mock model and with the token. Switching back replaces the pod, and the token goes with it.
 - The key proxy's Secret keeps `dummy-secret-0000` throughout; with real Claude the pod does not mount it.
 
 ### Lifetimes
@@ -111,4 +147,8 @@ Whether the monthly API credits of a Max or Team plan cover federated tokens is 
 | The token's only place is the pod's memory; only the refresher holds the identity; switching back leaves nothing | T1 on the rendered chart, `packages/amp-charts/tests/test_key_proxy_federation.py` |
 | Missing setup, a new cluster, a refusal and a token the API does not accept each say what is wrong and leave the mock model | T1 with stand-ins, `packages/amp-cli/tests/test_upstream_script.py` |
 | In a real cluster made-up IDs are refused by Anthropic (400, before the identity is judged) and the mock model stays. With a stand-in for Anthropic the whole way works: the kubelet's identity token is exchanged, and the token reaches the upstream through the key proxy; the leak check passes in both states; switching back removes the pod | T2, the mock path of the [CI evidence workflow](ci-evidence.md#the-mock-path) |
+| Your own key is read from a terminal without echo, and is in no argument or environment of any process, not on the terminal, in the shell's history or a file, only in its Secret; a wrong one leaves the mock model and no key. It stays unseen after the command was suspended at the prompt; Ctrl-C, Ctrl-\, `kill`, a closed terminal and the end of the output's reader leave the mock model and no key, until real Claude is announced. How a switch that was cut off after its first change ended, it says at whatever call that was, also when the way back fails or nobody reads its output any more | T1 with stand-ins, typed at a real terminal, `packages/amp-cli/tests/test_upstream_script.py` |
+| Only the key proxy's pod mounts that Secret, and Helm renders no key | T1 on the rendered chart, `packages/amp-charts/tests/test_key_proxy_federation.py` |
+| In a real cluster Anthropic refuses a made-up key (401), and the mock model stays. With a stand-in that accepts one dummy key, the coding scenario and the key hunt pass in microVMs, and the key is in no log, event, run output, API object, process or file; switching back removes it | T2, the mock path of the [CI evidence workflow](ci-evidence.md#the-mock-path) |
+| Anthropic accepts a real API key this way, and a run with it works | **not yet**: needs a real key |
 | Anthropic accepts a local cluster's identity, and the coding scenario runs with real Claude | **not yet**: needs the setup above ([#72](https://github.com/pmkDev/agent-microbox-platform/issues/72)) |

@@ -15,7 +15,8 @@
 #                            a credential written to the file reaches the key proxy, and
 #                            deploy/upstream.sh, the local switch to real Claude, works up
 #                            to Anthropic's answer, and with a stand-in for Anthropic
-#                            beyond it (docs/real-claude.md).
+#                            beyond it (docs/real-claude.md): without a stored key, and
+#                            with one's own.
 #   evidence.sh collect UPSTREAM
 #                            The scrubbed key proxy log, the summary and the recording's
 #                            pages, after the run, whatever its outcome.
@@ -156,7 +157,7 @@ prove_the_local_switch() {
   printf '%s\n' "$output"
   { [ "$status" = 1 ] && grep -q "Anthropic refused .* (4" <<<"$output"; } ||
     fail "deploy/upstream.sh claude with made-up IDs: no refusal from Anthropic (exit $status)"
-  grep -q "The mock model is the upstream, as before." <<<"$output" ||
+  grep -q "The mock model is the upstream now." <<<"$output" ||
     fail "deploy/upstream.sh claude did not switch back after the refusal"
   grep -q mock <<<"$("$AMP_ROOT/deploy/upstream.sh" status)" || fail "the mock model is not back after the refusal"
 
@@ -184,7 +185,7 @@ prove_the_local_switch() {
   probe_until 200 "the stand-in for Anthropic through the key proxy, with the exchanged token" 60
   [ "$(jq -r .input_tokens "$WORK/probe.json")" = 4900 ] || fail "not the stand-in's answer: $(cat "$WORK/probe.json")"
   # The release says mock, a pod still holds a token: the status must not promise "no cost".
-  grep -q "still holds a real token" <<<"$("$AMP_ROOT/deploy/upstream.sh" status 2>&1)" ||
+  grep -q "still holds a real credential" <<<"$("$AMP_ROOT/deploy/upstream.sh" status 2>&1)" ||
     fail "deploy/upstream.sh status does not see the pod that holds a token"
   # What amp run shows, from the sandbox service: the mark outlives the upgrade.
   shown_until '{"name":"mock","leaving":"anthropic"}'
@@ -201,7 +202,93 @@ prove_the_local_switch() {
     >"$OUT/probe-local-switch.json"
 }
 
-# 3: a credential written to the file reaches the running key proxy through the Secret
+# 3: one's own API key (deploy/upstream.sh claude-key), typed at a terminal as a person does
+# (type_key.py, which also watches every process, the terminal and the shell's history).
+# First a made-up key at Anthropic itself: refused, and the mock model stays. Then a dummy
+# that a stand-in for Anthropic accepts: two runs use it, and it is searched for in
+# everything the platform writes. The stand-in's address is in a copy of deploy/, because
+# nothing in upstream.sh can send a key anywhere else than to Anthropic.
+prove_ones_own_key() {
+  local copy="$WORK/own-key-deploy" found="$WORK/own-key-search" patterns="$WORK/own-key-patterns"
+  local key wrong output status=0 image stub scenario
+  # Put together here, so that the scripts' own text is not what the searches find.
+  key=$(printf '%s-' sk ant api03 dummy secret)0000
+  wrong=$(printf '%s-' sk ant api03 dummy unknown)0000
+
+  output=$("$AMP_ROOT/.github/ci-evidence/type_key.py" "$AMP_ROOT/deploy/upstream.sh" claude-key \
+    < <(printf '%s' "$wrong") 2>&1) || status=$?
+  printf '%s\n' "$output"
+  { [ "$status" = 1 ] && grep -q "Anthropic does not accept this key (HTTP 401)" <<<"$output"; } ||
+    fail "deploy/upstream.sh claude-key with a made-up key: no refusal from Anthropic (exit $status)"
+  grep -q "The mock model is the upstream now." <<<"$output" ||
+    fail "deploy/upstream.sh claude-key did not switch back after the refusal"
+  KUBECTL="k3s kubectl" "$AMP_ROOT/deploy/check-no-real-key.sh" || fail "a refused key is left in the cluster"
+  probe_until 200 "the mock model through the key proxy, after a refused key" 60
+
+  image=$(amp_kubectl get deployment amp-mock-model --namespace amp \
+    --output jsonpath='{.spec.template.spec.containers[0].image}')
+  sed "s|IMAGE|$image|" "$AMP_ROOT/.github/ci-evidence/api-key-stub.yaml" |
+    amp_kubectl apply --filename - >/dev/null
+  amp_kubectl wait --namespace amp --for=jsonpath='{.status.phase}'=Running \
+    pod/amp-api-key-stub --timeout=120s >/dev/null
+  stub="http://$(amp_kubectl get pod --namespace amp amp-api-key-stub --output jsonpath='{.status.podIP}'):8080"
+  mkdir -p "$copy" "$found"
+  cp -R "$AMP_ROOT/deploy" "$copy/"
+  sed -e 's/^  name: mock$/  name: anthropic/' -e "s|^  url: http://amp-mock-model.*|  url: $stub|" \
+    -e '/^federation:/,$d' "$AMP_ROOT/deploy/values/key-proxy-mock.yaml" \
+    >"$copy/deploy/values/key-proxy-anthropic.yaml"
+  "$AMP_ROOT/.github/ci-evidence/type_key.py" "$copy/deploy/upstream.sh" claude-key < <(printf '%s' "$key") ||
+    fail "deploy/upstream.sh claude-key with the stand-in's key (exit $?; 99: the key was seen)"
+  shown_until '{"name":"anthropic","leaving":null}'
+  # The scripted agent's model call, and an agent that hunts for a key.
+  for scenario in coding-task key-hunt; do
+    "$VENV/amp" --url "http://127.0.0.1:$SANDBOX_PORT" run "$scenario" \
+      --outputs-dir "$found/$scenario" --timeout 1200 >"$found/$scenario.json" 2>"$found/$scenario.err" ||
+      { cat "$found/$scenario.json" "$found/$scenario.err"; fail "scenario $scenario with one's own key"; }
+    grep -q "this run costs money" "$found/$scenario.err" || fail "amp run did not name the upstream"
+    say "scenario $scenario passed with one's own key"
+  done
+  grep -q 'POST /v1/messages HTTP/1.1" 200' <<<"$(amp_kubectl logs --namespace amp amp-api-key-stub)" ||
+    fail "no model call reached the stand-in with the key"
+
+  # Where the key is: in its Secret, which shows that the search works, and nowhere else.
+  (umask 077 && printf '%s\n%s\n' "$key" "$(printf '%s' "$key" | base64 -w0)" >"$patterns")
+  grep -qF -f "$patterns" < <(amp_kubectl get secret --namespace amp amp-own-api-key --output yaml) ||
+    fail "the search does not even find the key in its Secret"
+  amp_kubectl get pods --all-namespaces --no-headers --output custom-columns=:.metadata.namespace,:.metadata.name |
+    while read -r namespace pod; do
+      amp_kubectl logs --namespace "$namespace" "$pod" --all-containers </dev/null || true
+    done >"$found/pod-logs" 2>&1
+  amp_kubectl get events --all-namespaces --output yaml >"$found/cluster-events"
+  amp_kubectl get all,configmaps,jobs --all-namespaces --output yaml >"$found/cluster-objects"
+  curl --silent --fail "http://127.0.0.1:$SANDBOX_PORT/v1/runs" >"$found/runs"
+  # shellcheck disable=SC2024 # root reads the journal, this user writes the file
+  sudo journalctl --unit k3s --no-pager >"$found/k3s-log"
+  for file in pod-logs cluster-events cluster-objects runs k3s-log coding-task/events.jsonl key-hunt/events.jsonl; do
+    [ -s "$found/$file" ] || fail "nothing to search in $file"
+  done
+  output=$(grep -rlF -f "$patterns" "$found" "$copy" "$AMP_STATE_DIR" || true)
+  output+=$(sudo sh -c 'grep -lF -f "$1" /proc/[0-9]*/environ /proc/[0-9]*/cmdline 2>/dev/null' sh "$patterns" || true)
+  [ -z "$output" ] || fail "the key turned up in: $output"
+  say "the key is in no log, event, run output, object, process or file"
+  # The leak check names its Secret (once as not a dummy, once by its shape) and nothing else.
+  output=$(KUBECTL="k3s kubectl" "$AMP_ROOT/deploy/check-no-real-key.sh" 2>&1) &&
+    fail "the leak check does not see one's own key"
+  printf '%s\n' "$output"
+  { grep -q "FAILED: 2 problem(s)" <<<"$output" && grep -q "amp-own-api-key/credential is your own" <<<"$output"; } ||
+    fail "the leak check does not name exactly the Secret with one's own key"
+
+  "$AMP_ROOT/deploy/upstream.sh" mock
+  shown_until '{"name":"mock","leaving":null}'
+  amp_kubectl delete pod --namespace amp amp-api-key-stub >/dev/null
+  rm -f "$patterns"
+  probe_until 200 "the mock model through the key proxy, after one's own key" 60
+  KUBECTL="k3s kubectl" "$AMP_ROOT/deploy/check-no-real-key.sh" || fail "switching back left the key in the cluster"
+  printf '{"made_up_key": "refused by Anthropic with 401, mock model kept", "key_a_stand_in_accepts": "coding-task and key-hunt passed", "found_outside_its_secret": "nowhere", "after_switching_back": "leak check passed"}\n' \
+    >"$OUT/probe-own-key.json"
+}
+
+# 4: a credential written to the file reaches the running key proxy through the Secret
 # (credential_sync), as the refresher's tokens do: a rotated dummy, a request, and the
 # key proxy's credential_reloaded.
 prove_rotation_reaches_the_key_proxy() {
@@ -283,6 +370,7 @@ run_scenario() {
   else
     prove_anthropic_is_reachable
     prove_the_local_switch
+    prove_ones_own_key
     credential_sync &
     PIDS+=("$!")
     prove_rotation_reaches_the_key_proxy

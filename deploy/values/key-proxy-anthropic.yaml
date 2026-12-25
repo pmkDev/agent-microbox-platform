@@ -1,8 +1,10 @@
-# The key proxy's upstream when it is Anthropic's API, with a short-lived federated token
-# as `Authorization: Bearer`. ./setup never applies it. Two things do, after ./setup, with
-# `helm upgrade amp-key-proxy`:
+# The key proxy's upstream when it is Anthropic's API. The credential is a short-lived
+# federated token as `Authorization: Bearer`, unless whoever applies this sets another header.
+# ./setup never applies it. Three things do, after ./setup, with `helm upgrade amp-key-proxy`:
 #   - deploy/upstream.sh claude, on a local cluster (docs/real-claude.md): the token comes
 #     from the pod's own refresher (`federation` in the chart's values);
+#   - deploy/upstream.sh claude-key, on a local cluster too: the user's own API key, as
+#     `x-api-key`, from a Secret of its own (`ownKey` in the chart's values);
 #   - .github/ci-evidence/evidence.sh, in CI (docs/ci-evidence.md): the workflow writes the
 #     token into the credential Secret while the run lasts.
 upstream:
