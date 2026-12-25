@@ -17,7 +17,7 @@ import pytest
 from amp_common.logs import JsonLogger
 from amp_conformance import parse_sse, serve_asgi
 from amp_mock_model import create_app as create_mock_app
-from amp_pii_service import app, run_log, run_log_store
+from amp_pii_service import app, mapping, run_log, run_log_store
 from amp_pii_service.app import RUN_LOG, create_app
 from amp_pii_service.detection import Detector
 from amp_pii_service.mapping import InMemoryMappingStore
@@ -652,6 +652,29 @@ def test_the_open_requests_of_a_run_have_a_size_together(
             gate.set()
         assert (first.result(), other.result()) == (200, 200)
         assert call(pii) == 200
+
+
+def test_a_run_that_makes_up_personal_data_gets_no_room_for_more(
+    serve_pii: ServePii, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The pseudonyms share their store with the run logs, and stay for a day."""
+    monkeypatch.setattr(mapping, "MAX_SESSION_BYTES", 5000, raising=False)
+    addresses = " ".join(f"person{n}@example.com" for n in range(50))
+    with model([text("Ok.")]) as (upstream, received), serve_pii(upstream) as pii:
+        agent = Agent(pii)
+        agent.messages = [{"role": "user", "content": addresses}]
+        refused = agent.send()
+        [logged] = entries(pii)
+        Agent(pii, run="20261225T093005Z-ffffffffffffffff").call(text("I am Erika Mustermann."))
+        texts = {"texts": [addresses]}
+        traced = httpx.post(
+            f"{pii}/amp/v1/pseudonymize", json=texts, headers=rag_agent_headers("s"), timeout=30
+        )
+
+    assert (refused.status_code, refused.json()["error"]["type"]) == (403, "permission_error")
+    assert (logged["type"], logged["status"]) == ("model_error", 403)
+    assert traced.status_code == 403
+    assert len(received.bodies) == 1
 
 
 def test_a_run_that_is_done_is_forgotten(serve_pii: ServePii) -> None:

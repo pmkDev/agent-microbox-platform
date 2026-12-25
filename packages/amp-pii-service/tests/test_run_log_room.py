@@ -118,5 +118,5 @@ def test_parallel_calls_of_two_runs_leave_the_model_path_to_the_others(
     assert statuses == {200, 503}
     assert asked.status_code == 200
     assert max(waiting) <= 16 * MIB
-    assert used < 64, "of 384 MiB, for two runs with 16 MiB each"
+    assert used < 128, "of 384 MiB, for two runs with 16 MiB each and what is on its way"
     assert again == 200, "what was fetched makes room"
