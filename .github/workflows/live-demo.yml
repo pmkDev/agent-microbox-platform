@@ -18,6 +18,7 @@ on:
       - packages/amp-common/**
       - packages/amp-sandbox/**
       - deploy/live-demo.sh
+      - .github/live-demo/**
       - .github/workflows/live-demo.yml
       - pyproject.toml
       - uv.lock
@@ -33,8 +34,8 @@ permissions:
   contents: read
 
 # No concurrency group here, nor on the job kill-switch: a run waiting for its approval holds
-# its group, and a group keeps one pending run only. A kill switch run must neither wait for
-# a deploy nor be replaced by one (docs/live-demo.md, Deployment; ticket #90).
+# the workflow's group, and by default a group keeps one pending run only. A kill switch run
+# must neither wait for a deploy nor be replaced by one (docs/live-demo.md, Deployment; ticket #90).
 
 env:
   # renovate: datasource=pypi depName=uv
@@ -64,10 +65,12 @@ jobs:
   deploy:
     needs: supersede
     if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || inputs.action == 'deploy')
-    # One deploy at a time; one that is under way is never cancelled half-way.
+    # One deploy at a time; one that is under way is never cancelled half-way. `queue: max`:
+    # the group itself drops no pending deploy, `supersede` alone decides which one goes.
     concurrency:
       group: live-demo
       cancel-in-progress: false
+      queue: max
     permissions:
       contents: read
       actions: read

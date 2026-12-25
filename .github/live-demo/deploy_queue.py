@@ -13,7 +13,8 @@ newest deploy replaces the older ones that have not started:
   this deploy stops here anyway, before it changes anything.
 
 Both fail when a newer deploy is unfinished, so an older one, run again by hand, does not
-get in its way either. Kill switch runs are never looked at further than their name.
+replace it. A re-run of only the failed jobs skips ``supersede``; it queues behind the newer
+one (``queue: max``) and still runs ``check``. Of kill switch runs only the name is read.
 
 Needs ``gh`` with a token for the repository's Actions: read for ``check``, write for
 ``supersede``.
@@ -48,13 +49,15 @@ def _is_deploy(run: dict[str, Any]) -> bool:
 
 
 def _unfinished_deploys(actions: str) -> list[dict[str, Any]]:
-    listed = json.loads(_gh(f"{actions}/workflows/live-demo.yml/runs?branch=main&per_page=100"))
-    return [
-        run for run in listed["workflow_runs"] if run["status"] != "completed" and _is_deploy(run)
-    ]
+    # Every page, one workflow run a line: one that waits can be older than the newest 100.
+    url = f"{actions}/workflows/live-demo.yml/runs?branch=main&per_page=100"
+    listed = _gh("--paginate", url, "--jq", ".workflow_runs[]").splitlines()
+    runs = [json.loads(line) for line in listed]
+    return [run for run in runs if run["status"] != "completed" and _is_deploy(run)]
 
 
 def _started(actions: str, run: dict[str, Any]) -> bool:
+    # The job's key in the workflow, which GitHub shows as its name while it has no `name`.
     jobs = json.loads(_gh(f"{actions}/runs/{run['id']}/jobs"))["jobs"]
     return any(
         job["name"] == "deploy" and job["status"] in ("in_progress", "completed") for job in jobs
