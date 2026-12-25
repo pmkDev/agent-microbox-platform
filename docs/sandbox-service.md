@@ -24,6 +24,8 @@ Status: the fake backend (T1), the [container backend](container-backend.md) (li
 
 A backend's tests subclass `BackendContract` and provide `make_backend(BackendConfig)`. The suite proves: a forbidden host is blocked and reported as a `denial` event; the agent's model key is `dummy-secret-0000` and the credential the backend holds never appears in the patch, events or summary (also when it is in the driving process's environment); the patch applies to the base commit; the event file comes back; a secret from an older commit is nowhere in the box; a repository of 20 MiB arrives whole; one that would unpack beyond the limit never runs; the sandbox is gone after success, agent failure, a wall-clock limit, an exception in the caller, a failed start and a destroy during `exec`.
 
+A backend that honours the [repository config](repository-config.md) subclasses `RepositoryConfigContract` instead, today the fake and the microVM backend. It adds: the agent works with exactly the version the config names; a version that is not offered, an unknown or reserved key and a raised limit without a reason end the run before the agent; a limit and its reason are in the events; an agent that changes the file changes nothing about its own run.
+
 ### Fake backend
 
 Real git and a real child process per sandbox, in a temporary directory, with git's data kept outside the agent's directory. The task gets a scrubbed environment: the dummy model key, and every HTTP(S) proxy variable pointing at a per-sandbox deny-all proxy that answers 403 and records a `denial` (`kind` `dns`). It is not a security boundary: a task that ignores the proxy variables is not stopped.
@@ -39,14 +41,17 @@ amp-sandbox-service --agents agents.toml --store-dir runs/ [--backend fake|conta
                     [--handover-dir DIR]                          # the hand-over storage; --backend microvm needs it
 ```
 
-Agent definitions come only from the `--agents` file (the ConfigMap in the cluster). Every key is required and no other is allowed; a bad file stops startup.
+Agent definitions come only from the `--agents` file (the ConfigMap in the cluster). Every key but `model` is required and no other is allowed; a bad file stops startup.
 
 ```toml
 [agents.claude-code]
 image = "microbox-claude"
 profiles = ["amp-forwarder"]
 secret_source = "key-proxy"
+model = "claude-haiku-5-5"      # optional
 ```
+
+`model` is the one Claude model the agent works with. In full mode the box gets it in each variable that Claude Code takes a model from: its main model, its small one, and what `opus`, `sonnet`, `haiku` and `fable` stand for, so that helpers and subagents use it too. It is a default, not a barrier ([limits](limits.md#microvm-backend-limits)).
 
 It serves the [run interface](run-interface.md): its operations, statuses and errors are described there. The interface has a version (`/v1`), and it is the boundary to every caller ([ADR-0015](adr/0015-versioned-run-interface.md)).
 
@@ -69,7 +74,7 @@ amp [--url URL] follow RUN_ID [--json]
 amp [--url URL] kill [--release] [--kubectl CMD]
 ```
 
-`amp run --repository PATH` gives the task to a repository on this machine. It starts from the last commit, or from the one `--base` names (a branch, a tag, an id), and hands that commit over without its history: a secret that was removed in a later commit does not reach the box. It says on stderr which commit that is, and how many uncommitted files it leaves out, untracked ones included. The repository is only read, and nothing is fetched, so GitHub is not needed. A repository above the platform's limit is refused with its size and the limit (exit 2). `--workspace REPO` names a repository the service itself can clone instead, such as the [scenario workspace](../GLOSSARY.md) in its image.
+`amp run --repository PATH` gives the task to a repository on this machine. It starts from the last commit, or from the one `--base` names (a branch, a tag, an id), and hands that commit over without its history: a secret that was removed in a later commit does not reach the box. It says on stderr which commit that is, and how many uncommitted files it leaves out, untracked ones included. When that commit has no [repository config](repository-config.md), it shows an example of one and goes on; a config with a mistake is refused before the hand-over (exit 2). The repository is only read, and nothing is fetched, so GitHub is not needed. A repository above the platform's limit is refused with its size and the limit (exit 2). `--workspace REPO` names a repository the service itself can clone instead, such as the [scenario workspace](../GLOSSARY.md) in its image.
 
 `amp follow RUN_ID` shows what a run does while it does it: its [run log](run-interface.md#the-run-log), everything from the start, whenever you join, and then each new entry within about two seconds, until the run ends. Then it exits as `amp run` does for the run's result. It shows at most 20 lines of each text; `--json` prints every entry whole, one JSON object per line. What the agent, the model and the files say cannot act on the terminal: control characters are shown as escapes. Interrupting it (exit 130) does not end the run.
 
