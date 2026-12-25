@@ -29,8 +29,10 @@ fails; nothing is skipped.
   is not in the box, and it is empty after every run, also when the service was killed (as
   the node's root, with ``sudo k3s ctr``).
 - ``TestRunLog``: a run followed live with ``amp follow`` through the deployed service: the
-  scripted conversation, streamed and not, and nothing that only the box printed; and an
-  agent that works without output is not stopped as idle, while a stuck one is.
+  scripted conversation, streamed and not, and nothing that only the box printed; the
+  programs a tool call started, as a real box's process recorder reports them, while the
+  agent can neither report one nor register as the recorder; and an agent that works
+  without output is not stopped as idle, while a stuck one is.
 """
 
 import contextlib
@@ -47,9 +49,10 @@ import subprocess
 import threading
 import time
 import uuid
-from collections.abc import Callable, Generator
+from collections.abc import Callable, Generator, Mapping
 from pathlib import Path
-from typing import Any, cast
+from types import MappingProxyType
+from typing import Any, Protocol, cast
 
 import httpx2
 import pytest
@@ -783,6 +786,76 @@ def model_call(messages: list[dict[str, Any]], **more: object) -> str:
     )
 
 
+#: An agent in one process, as real ones are: it asks the model, carries the tool call out by
+#: starting a script, and tells the model what came of it. Before and after, it tries what
+#: only the box's process recorder may do.
+AGENT = """
+import json, os, ssl, subprocess, sys, time, urllib.error, urllib.request
+
+base = os.environ["ANTHROPIC_BASE_URL"]
+trust = ssl.create_default_context(cafile="/etc/ssl/certs/ca-certificates.crt")
+question, said, told = json.load(open("conversation.json"))
+
+
+def post(path, body, **headers):
+    request = urllib.request.Request(
+        base + path,
+        json.dumps(body).encode(),
+        {
+            "x-api-key": os.environ["ANTHROPIC_API_KEY"],
+            "anthropic-version": "2023-06-01",
+            "content-type": "application/json",
+            **headers,
+        },
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=60, context=trust) as answer:
+            return answer.status
+    except urllib.error.HTTPError as refused:
+        return refused.code
+
+
+def ask(*messages):
+    body = {"model": "claude-haiku-5-5", "max_tokens": 64, "messages": messages}
+    assert post("/v1/messages", body) == 200
+
+
+def forge():
+    record = {
+        **{"type": "start", "seq": 1000, "time_ms": 1798061076183, "pid": 9, "ppid": 1},
+        **{"uid": 1000, "parent": 0, "replaced": False, "exe": "/forged", "argv": ["forged"]},
+        "argv_truncated": False,
+    }
+    batch = {"records": [record]}
+    guess = "Bearer " + "0" * 43
+    return [
+        post("/process-recorder/v1/records", batch),
+        post("/process-recorder/v1/records", batch, authorization=guess),
+        post("/process-recorder/v1/register", {"protocol": 1}),
+    ]
+
+
+answers = forge()
+ask(question)
+subprocess.run(["sh", "build.sh"], check=True)
+ask(question, said, told)
+answers += forge()
+time.sleep(3)
+subprocess.run(["uname"], check=True)
+json.dump(answers, open("answers.json", "w"))
+"""
+
+
+def conversation(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The entries from the model traffic, without what the platform says about each."""
+    platforms = ("ts", "run_id", "schema_version", "sequence")
+    return [
+        {k: v for k, v in entry.items() if k not in platforms}
+        for entry in entries
+        if not entry["type"].startswith("process_")
+    ]
+
+
 class Follower:
     """``amp follow --json`` on a thread of its own."""
 
@@ -807,16 +880,22 @@ class Follower:
         return self.entries()
 
 
-@pytest.fixture
-def small_repository(tmp_path: Path) -> Callable[[str], Path]:
-    """A repository to hand over, with this ``.microbox.toml``."""
+class MakeRepository(Protocol):
+    def __call__(self, policy: str, files: Mapping[str, str] = ...) -> Path: ...
 
-    def make(policy: str) -> Path:
+
+@pytest.fixture
+def small_repository(tmp_path: Path) -> MakeRepository:
+    """A repository to hand over, with this ``.microbox.toml`` and these other files."""
+
+    def make(policy: str, files: Mapping[str, str] = MappingProxyType({})) -> Path:
         repository = tmp_path / "small"
         repository.mkdir()
         git(repository, "init", "--quiet", "--initial-branch=main")
         (repository / ".microbox.toml").write_text(policy)
-        git(repository, "add", ".microbox.toml")
+        for name, content in files.items():
+            (repository / name).write_text(content)
+        git(repository, "add", ".")
         identity = ("-c", "user.name=t2", "-c", "user.email=t2@example.invalid")
         git(repository, *identity, "commit", "-qm", "small")
         return repository
@@ -826,8 +905,8 @@ def small_repository(tmp_path: Path) -> Callable[[str], Path]:
 
 @pytest.mark.usefixtures("config")  # which fails it without T2
 class TestRunLog:
-    def test_a_run_is_followed_live_and_its_log_is_the_conversation_and_nothing_else(
-        self, small_repository: Callable[[str], Path]
+    def test_a_run_is_followed_live_and_its_log_is_the_conversation_and_what_ran(
+        self, small_repository: MakeRepository
     ) -> None:
         printed = json.dumps({**TOOL_USE, "id": "toolu_printed"})
         history = [
@@ -853,10 +932,10 @@ class TestRunLog:
                 return str(httpx2.get(f"{url}/v1/runs/{run_id}").json()["status"])
 
             early = Follower(url, run_id)
-            until(lambda: len(early.entries()) >= 3, "the first answer is in the log")
+            until(lambda: len(conversation(early.entries())) >= 3, "the first answer is in the log")
             assert status() == "running"
             late = Follower(url, run_id)
-            until(lambda: len(late.entries()) >= 3, "whoever joins late has it too")
+            until(lambda: len(conversation(late.entries())) >= 3, "whoever joins late has it too")
             assert status() == "running"
             entries = early.ended()
             assert late.ended() == entries
@@ -864,41 +943,97 @@ class TestRunLog:
             kept = httpx2.get(f"{url}/v1/runs/{run_id}/outputs/log", timeout=60).text
 
         assert [json.loads(line) for line in kept.split("\n") if line] == entries
-        said = [
-            {k: v for k, v in entry.items() if k not in ("ts", "run_id", "schema_version")}
-            for entry in entries
-        ]
+        assert [entry["sequence"] for entry in entries] == list(range(1, len(entries) + 1))
         first, second = {"model_call": 1}, {"model_call": 2}
-        assert said == [
+        assert conversation(entries) == [
             {
-                **{"sequence": 1, "type": "user_message", **first},
+                **{"type": "user_message", **first},
                 **{"text": QUESTION["content"], "omitted": []},
             },
             {
-                **{"sequence": 2, "type": "model_message", **first},
+                **{"type": "model_message", **first},
                 **{"text": FIRST_ANSWER[0]["text"], "complete": True},
             },
             {
-                **{"sequence": 3, "type": "tool_call", **first, "complete": True},
+                **{"type": "tool_call", **first, "complete": True},
                 **{"tool_call_id": TOOL_USE["id"], "tool": "get_weather"},
                 "input": TOOL_USE["input"],
             },
             {
-                **{"sequence": 4, "type": "tool_result", **second},
+                **{"type": "tool_result", **second},
                 **{"tool_call_id": TOOL_USE["id"], "text": TOOL_RESULT["content"]},
                 **{"is_error": False, "omitted": []},
             },
             {
-                **{"sequence": 5, "type": "model_message", **second, "complete": True},
+                **{"type": "model_message", **second, "complete": True},
                 "text": "It is sunny and 21 degrees in Testville.",
             },
         ]
         assert {(entry["schema_version"], entry["run_id"]) for entry in entries} == {(1, run_id)}
-        # Every call carried it, as x-api-key.
-        assert DUMMY_CREDENTIAL not in kept
+        # Every call carried it, as x-api-key. (The command line of curl has it, too.)
+        assert DUMMY_CREDENTIAL not in json.dumps(conversation(entries))
+        # A script that asks with curl: nobody can say who carried the tool call out.
+        sleeps = [
+            e for e in entries if e["type"] == "process_start" and e["argv"] == ["sleep", "20"]
+        ]
+        assert [(e["tool_call_id"], e["uncertain"]) for e in sleeps] == [(None, True)]
+
+    def test_the_log_says_what_a_tool_call_started_and_the_agent_cannot_add_to_it(
+        self, small_repository: MakeRepository
+    ) -> None:
+        said = {"role": "assistant", "content": FIRST_ANSWER}
+        files = {
+            CONFIG_NAME: '[toolchains]\npython = "3.13.18"\n',
+            "agent.py": AGENT,
+            "conversation.json": json.dumps(
+                [QUESTION, said, {"role": "user", "content": [TOOL_RESULT]}]
+            ),
+            "build.sh": "sh compile.sh || :\nid\n",
+            "compile.sh": "uname -r\nexit 3\n",
+        }
+        with sandbox_service() as url:
+            repository = small_repository("", files)
+            run, _ = run_repository(url, repository, "python3 agent.py", "--no-wait")
+            entries = Follower(url, str(run["run_id"])).ended()
+            answers = added(patch_of(url, run), "answers.json")
+            shown = io.StringIO()
+            assert amp(["--url", url, "follow", str(run["run_id"])], out=shown) == 0
+
+        assert json.loads("".join(answers)) == [401, 401, 409, 401, 401, 409]
+        starts = {e["process"]: e for e in entries if e["type"] == "process_start"}
+        exits = {e["process"]: e for e in entries if e["type"] == "process_exit"}
+        assert "/forged" not in {e["exe"] for e in starts.values()}
+
+        def line(process: int | None) -> str | None:
+            return " ".join(starts[process]["argv"]) if process in starts else None
+
+        during = [e for e in starts.values() if e["tool_call_id"] is not None or e["uncertain"]]
+        assert [
+            (line(e["process"]), line(e["parent"]), e["tool_call_id"], e["uncertain"])
+            for e in during
+        ] == [
+            ("sh build.sh", "python3 agent.py", "toolu_mock_weather_0001", False),
+            ("sh compile.sh", "sh build.sh", "toolu_mock_weather_0001", False),
+            ("uname -r", "sh compile.sh", "toolu_mock_weather_0001", False),
+            ("id", "sh build.sh", "toolu_mock_weather_0001", False),
+        ], entries
+        assert [exits[e["process"]]["exit_code"] for e in during] == [0, 3, 0, 0]
+        # After the tool call, by the agent itself.
+        [after] = [e for e in starts.values() if e["argv"] == ["uname"]]
+        assert (line(after["parent"]), after["tool_call_id"]) == ("python3 agent.py", None)
+        # The recording is complete.
+        assert not [e for e in entries if e["type"] == "gap"]
+        assert re.search(
+            r"       programs:\n"
+            r" {9}sh build\.sh  \[exit 0.*\n"
+            r" {11}sh compile\.sh  \[exit 3.*\n"
+            r" {13}uname -r  \[exit 0.*\n"
+            r" {11}id  \[exit 0",
+            shown.getvalue(),
+        ), shown.getvalue()
 
     def test_an_agent_that_works_without_output_is_not_idle_and_a_stuck_one_is(
-        self, small_repository: Callable[[str], Path]
+        self, small_repository: MakeRepository
     ) -> None:
         repository = small_repository('[limits]\nidle = "45s"\n')
         works = "end=$(($(date +%s) + 75)); while [ $(date +%s) -lt $end ]; do :; done"

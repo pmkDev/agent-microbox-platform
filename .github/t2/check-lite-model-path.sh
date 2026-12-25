@@ -149,9 +149,10 @@ python3 - "$scratch/log.jsonl" "$name" <<'EOF'
 import json, sys
 text = open(sys.argv[1]).read()
 entries = [json.loads(line) for line in text.split("\n") if line]
-assert [e["type"] for e in entries] == ["user_message", "model_message"], entries
-assert [e["sequence"] for e in entries] == [1, 2], entries
-assert all(sys.argv[2] in e["text"] for e in entries), entries
+assert [e["type"] for e in entries] == ["user_message", "model_message", "gap"], entries
+assert [e["sequence"] for e in entries] == [1, 2, 3], entries
+assert all(sys.argv[2] in e["text"] for e in entries[:2]), entries
+assert entries[2]["source"] == "process_starts", "lite mode has no process recorder"
 assert "dummy-secret" not in text, "the sandbox's key is in the log"
 EOF
 echo "a lite sandbox's model call passed the PII service and the key proxy; the sandbox reached no service directly"
