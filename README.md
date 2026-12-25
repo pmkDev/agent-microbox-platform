@@ -80,7 +80,7 @@ All evidence, block by block: [docs/evidence/README.md](docs/evidence/README.md)
 
 ## Set it up
 
-You need no API key and no account: Docker Engine, about 24 GB of RAM, and either Windows 11 with WSL2 or x86_64 Linux. Full mode also needs KVM; without it `./setup` offers lite mode.
+You need no API key and no account: Docker Engine, about 24 GB of RAM, and either Windows 11 with WSL2 or x86_64 Linux. Full mode also needs KVM and [AppArmor](docs/setup.md#apparmor-in-wsl2); without them `./setup` offers lite mode.
 
 ```sh
 git clone https://github.com/pmkDev/agent-microbox-platform.git
