@@ -25,6 +25,7 @@ import tempfile
 import threading
 import time
 import uuid
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -36,11 +37,18 @@ from amp_sandbox.backend import (
     DenialCounts,
     ExecResult,
     RunOutputs,
+    RunRefusedError,
     RunRequest,
     RunStatus,
     RunSummary,
     SandboxGoneError,
     SandboxId,
+)
+from amp_sandbox.repository_config import (
+    RepositoryConfig,
+    RepositoryConfigError,
+    Toolchain,
+    read_repository_config,
 )
 from amp_sandbox.workspace import unpack_start_commit, workspace_bundle
 
@@ -113,6 +121,7 @@ class _Sandbox:
     root: Path
     started: float
     events: list[dict[str, object]] = field(default_factory=lambda: [])
+    config: RepositoryConfig = field(default_factory=RepositoryConfig)
     exec_result: ExecResult | None = None
     lock: threading.Lock = field(default_factory=threading.Lock)
     process: subprocess.Popen[bytes] | None = None
@@ -163,7 +172,15 @@ class FakeBackend:
     #: As in full mode.
     max_bundle_bytes = 100 * 1024 * 1024
 
-    def __init__(self, *, model_credential: str, wall_clock_limit_s: float) -> None:
+    def __init__(
+        self,
+        *,
+        model_credential: str,
+        wall_clock_limit_s: float,
+        toolchains: Mapping[Toolchain, Path] | None = None,
+    ) -> None:
+        #: What a repository config can name, each with its directory of programs.
+        self._toolchains = dict(toolchains or {})
         # Held the way the key proxy holds it: never given to a sandbox.
         self._model_credential = model_credential
         self._wall_clock_limit_s = wall_clock_limit_s
@@ -176,18 +193,31 @@ class FakeBackend:
         box = _Sandbox(request=request, root=root, started=time.monotonic())
         try:
             self._check_out(box)
+            box.config = self._config(box)
         except (BackendError, OSError):
             shutil.rmtree(root, ignore_errors=True)
             raise
+        policy: dict[str, object] = {
+            "profiles": list(request.agent.profiles),
+            "project_policy": {"commit": request.base_commit},
+            "egress_allow": [],
+            "tls_interception": False,
+            "secrets": [],
+        }
+        # Like microbox: only when something set them. No limit is enforced here.
+        if box.config.toolchains:
+            policy["toolchains"] = [
+                {"name": t.name, "version": t.version, "origin": "caller"}
+                for t in box.config.toolchains
+            ]
+        if box.config.limits:
+            policy["limits"] = [
+                {"limit": e.name, "value": e.value, "reason": e.reason, "origin": "project"}
+                for e in box.config.limits
+            ]
         box.record(
             "run_started",
-            policy={
-                "profiles": list(request.agent.profiles),
-                "project_policy": {"commit": request.base_commit},
-                "egress_allow": [],
-                "tls_interception": False,
-                "secrets": [],
-            },
+            policy=policy,
             image=request.agent.image,
         )
         with self._lock:
@@ -200,8 +230,9 @@ class FakeBackend:
         threading.Thread(target=proxy.serve_forever, daemon=True).start()
         home = box.root / "home"
         home.mkdir(exist_ok=True)
+        programs = [str(self._toolchains[toolchain]) for toolchain in box.config.toolchains]
         env = {
-            "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+            "PATH": os.pathsep.join([*programs, os.environ.get("PATH", "/usr/bin:/bin")]),
             "HOME": str(home),
             "ANTHROPIC_API_KEY": DUMMY_MODEL_KEY,
             **{name: proxy.url for name in _PROXY_VARIABLES},
@@ -300,6 +331,22 @@ class FakeBackend:
                 work_tree=box.workspace,
                 stopped=box.request.stopped,
             )
+
+    def _config(self, box: _Sandbox) -> RepositoryConfig:
+        """What the start commit's repository config asks for, if it is on offer."""
+        try:
+            config = read_repository_config(box.git_dir, box.request.base_commit)
+        except RepositoryConfigError as error:
+            raise RunRefusedError(RunStatus.POLICY_REJECTED, str(error)) from error
+        config = config or RepositoryConfig()
+        for toolchain in config.toolchains:
+            if toolchain not in self._toolchains:
+                available = ", ".join(sorted(map(str, self._toolchains))) or "none"
+                raise RunRefusedError(
+                    RunStatus.TOOLCHAIN_REJECTED,
+                    f"toolchain `{toolchain}` is not available (available: {available})",
+                )
+        return config
 
     def _diff(self, box: _Sandbox) -> bytes:
         """``git diff --binary`` of everything in the workspace against the base commit."""

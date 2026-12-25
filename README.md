@@ -212,7 +212,7 @@ AMP is a personal project, designed and decided by its maintainer and implemente
 
 ## Documentation
 
-[Spec](docs/spec/) · [Setup](docs/setup.md) · [Limits](docs/limits.md) · [Evidence](docs/evidence/README.md) · [Evals](docs/evals.md) · [microVM backend](docs/microvm-backend.md) · [Container backend](docs/container-backend.md) · [Sandbox service](docs/sandbox-service.md) · [Run interface](docs/run-interface.md) · [Live demo](docs/live-demo.md) · [CI evidence](docs/ci-evidence.md) · [Real Claude](docs/real-claude.md) · [Decisions](docs/adr/) · [Security](SECURITY.md)
+[Spec](docs/spec/) · [Setup](docs/setup.md) · [Limits](docs/limits.md) · [Evidence](docs/evidence/README.md) · [Evals](docs/evals.md) · [microVM backend](docs/microvm-backend.md) · [Container backend](docs/container-backend.md) · [Sandbox service](docs/sandbox-service.md) · [Run interface](docs/run-interface.md) · [Repository config](docs/repository-config.md) · [Live demo](docs/live-demo.md) · [CI evidence](docs/ci-evidence.md) · [Real Claude](docs/real-claude.md) · [Decisions](docs/adr/) · [Security](SECURITY.md)
 
 ## License
 

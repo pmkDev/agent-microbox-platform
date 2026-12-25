@@ -1,0 +1,230 @@
+"""The repository config (T1): what ``.amp.toml`` may say, and that it is read from the start
+commit only."""
+
+import subprocess
+from pathlib import Path
+
+import pytest
+from amp_sandbox.repository_config import (
+    EXAMPLE,
+    MAX_CONFIG_BYTES,
+    BoxLimit,
+    RepositoryConfig,
+    RepositoryConfigError,
+    Toolchain,
+    parse_repository_config,
+    read_repository_config,
+)
+from amp_sandbox.testing.contract import commit_all, git
+
+
+def refusal(text: str) -> str:
+    with pytest.raises(RepositoryConfigError) as refused:
+        parse_repository_config(text)
+    return str(refused.value)
+
+
+def test_the_example_names_toolchains_with_exact_versions() -> None:
+    config = parse_repository_config(EXAMPLE)
+
+    assert config.toolchains == (Toolchain("python", "3.13.18"),)
+
+
+def test_toolchains_combine_and_a_limit_is_raised_with_a_reason() -> None:
+    config = parse_repository_config(
+        "[toolchains]\n"
+        'python = "3.13.18"\n'
+        'rust = "1.97.0"\n'
+        "[limits]\n"
+        'memory_mib = { value = 8192, reason = "linking needs it" }\n'
+        "vcpus = 1\n"
+    )
+
+    assert [str(toolchain) for toolchain in config.toolchains] == ["python@3.13.18", "rust@1.97.0"]
+    assert config.limits == (
+        BoxLimit("memory_mib", 8192, "linking needs it"),
+        BoxLimit("vcpus", 1, None),
+    )
+
+
+def test_an_empty_file_asks_for_nothing() -> None:
+    assert parse_repository_config("# nothing yet\n") == RepositoryConfig()
+
+
+@pytest.mark.parametrize(
+    ("text", "said"),
+    [
+        ('image = "mine"\n', "unknown key `image`"),
+        ("[toolchain]\n", "unknown key `toolchain`"),
+        ("[limits]\nparallel_boxes = 2\n", "unknown key `limits.parallel_boxes`"),
+        (
+            '[limits]\nvcpus = { value = 4, reason = "r", why = "x" }\n',
+            "unknown key `limits.vcpus.why`",
+        ),
+    ],
+)
+def test_an_unknown_key_is_an_error(text: str, said: str) -> None:
+    assert said in refusal(text)
+
+
+def test_the_reserved_key_for_scripts_online_is_refused_with_an_explanation() -> None:
+    said = refusal(
+        '[packages]\nonline_scripts = [{ name = "esbuild", reason = "downloads its binary" }]\n'
+    )
+
+    assert "`packages` is reserved" in said
+    assert "run their scripts online" in said
+    assert "no package does" in said
+
+
+def test_keys_of_features_that_do_not_exist_yet_say_so() -> None:
+    assert "`checks` is reserved" in refusal('[checks]\ntest = "pytest"\n')
+    said = refusal('[limits]\nwall_clock = { value = "60m", reason = "slow" }\n')
+    assert "`limits.wall_clock` is reserved" in said
+
+
+@pytest.mark.parametrize(
+    "limit",
+    [
+        "memory_mib = 8192",
+        "memory_mib = { value = 8192 }",
+        'memory_mib = { value = 8192, reason = "" }',
+        'memory_mib = { value = 8192, reason = " " }',
+        "disk_mib = 5121",
+        "vcpus = 3",
+    ],
+)
+def test_a_limit_is_raised_only_with_a_reason(limit: str) -> None:
+    said = refusal(f"[limits]\n{limit}\n")
+
+    assert "needs a reason" in said
+    assert "default" in said
+
+
+@pytest.mark.parametrize(
+    "limit", ["memory_mib = 0", "memory_mib = -1", "memory_mib = true", 'memory_mib = "8 GiB"',
+              "memory_mib = 1.5", "memory_mib = []", 'memory_mib = { reason = "r" }',
+              'memory_mib = { value = 8192, reason = 1 }']
+)  # fmt: skip
+def test_a_limit_is_a_positive_number(limit: str) -> None:
+    assert "limits.memory_mib" in refusal(f"[limits]\n{limit}\n")
+
+
+@pytest.mark.parametrize(
+    "toolchain",
+    [
+        'python = ""',
+        "python = 3.13",
+        'python = "latest version"',
+        'python = "3.13.18 --image x"',
+        'python = "../3.13"',
+        'python = "3..13"',
+        'python = "-3"',
+        'Python = "3.13.18"',
+        '"--image" = "3"',
+        'python = { version = "3.13.18", digest = "sha256:00" }',
+        f'python = "{"1" * 65}"',
+        'python = "3.13.18\\n"',
+    ],
+)
+def test_a_toolchain_is_a_name_and_one_exact_version(toolchain: str) -> None:
+    assert "toolchains." in refusal(f"[toolchains]\n{toolchain}\n")
+
+
+@pytest.mark.parametrize("text", ["toolchains = 1", "[toolchains", "a = " + "[" * 5000, "x = \x00"])
+def test_what_is_not_such_a_toml_file_is_refused(text: str) -> None:
+    assert refusal(text)
+
+
+@pytest.mark.parametrize("number", ["9" * 5000, "0x" + "f" * 5000], ids=["decimal", "hex"])
+@pytest.mark.parametrize(
+    "entry",
+    [
+        "[limits]\nvcpus = {}",
+        '[limits]\nvcpus = {{ value = {}, reason = "r" }}',
+        "[toolchains]\npython = {}",
+        "[toolchains]\npython = [{}]",
+    ],
+)
+def test_an_endless_number_is_refused_like_any_mistake(entry: str, number: str) -> None:
+    """Python turns no decimal number of more than 4300 digits into an integer, nor a larger
+    one back into text; either is a plain ValueError."""
+    said = refusal(entry.format(number))
+
+    assert len(said) < 300
+
+
+def test_no_text_of_the_file_can_forge_a_line_of_a_message() -> None:
+    assert "\n" not in refusal('"a\\n[done]" = 1\n')
+
+
+@pytest.fixture
+def repo(tmp_path: Path) -> Path:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    git(repo, "init", "--quiet", "--initial-branch=main")
+    (repo / "README.md").write_text("hello\n")
+    return repo
+
+
+def test_the_config_is_the_start_commits_not_the_working_trees(repo: Path) -> None:
+    (repo / ".amp.toml").write_text('[toolchains]\npython = "3.13.18"\n')
+    commit = commit_all(repo, "config")
+    (repo / ".amp.toml").write_text('[toolchains]\nrust = "1.97.0"\n')
+    commit_all(repo, "another")
+    (repo / ".amp.toml").write_text("not = [toml")
+
+    config = read_repository_config(repo / ".git", commit)
+
+    assert config == RepositoryConfig(toolchains=(Toolchain("python", "3.13.18"),))
+
+
+def test_a_repository_without_the_file_has_no_config(repo: Path) -> None:
+    (repo / "sub").mkdir()
+    (repo / "sub" / ".amp.toml").write_text("only the root counts")
+    assert read_repository_config(repo / ".git", commit_all(repo, "none")) is None
+
+
+def test_a_link_or_a_directory_is_no_config(repo: Path) -> None:
+    (repo / ".amp.toml").symlink_to("README.md")
+    link = commit_all(repo, "link")
+    (repo / ".amp.toml").unlink()
+    (repo / ".amp.toml").mkdir()
+    (repo / ".amp.toml" / "x").write_text("")
+    directory = commit_all(repo, "directory")
+
+    for commit in (link, directory):
+        with pytest.raises(RepositoryConfigError, match="must be a regular file"):
+            read_repository_config(repo / ".git", commit)
+
+
+def test_a_huge_or_binary_file_is_refused(repo: Path) -> None:
+    (repo / ".amp.toml").write_text("#" * (MAX_CONFIG_BYTES + 1))
+    huge = commit_all(repo, "huge")
+    (repo / ".amp.toml").write_bytes(b"\xff\xfe")
+    binary = commit_all(repo, "binary")
+
+    with pytest.raises(RepositoryConfigError, match="larger than"):
+        read_repository_config(repo / ".git", huge)
+    with pytest.raises(RepositoryConfigError, match="UTF-8"):
+        read_repository_config(repo / ".git", binary)
+
+
+def test_a_commit_that_git_cannot_read_is_no_missing_config(repo: Path) -> None:
+    commit_all(repo, "one")
+    from amp_sandbox.workspace import GitError
+
+    with pytest.raises(GitError):
+        read_repository_config(repo / ".git", "0" * 40)
+
+
+def test_the_callers_git_configuration_does_not_matter(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    (repo / ".amp.toml").write_text(EXAMPLE)
+    commit = commit_all(repo, "config")
+    other = tmp_path / "other"
+    subprocess.run(["git", "init", "--quiet", str(other)], check=True)  # noqa: S603, S607
+    monkeypatch.setenv("GIT_DIR", str(other / ".git"))
+
+    assert read_repository_config(repo / ".git", commit) is not None

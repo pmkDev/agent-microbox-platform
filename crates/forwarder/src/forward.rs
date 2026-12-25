@@ -16,6 +16,8 @@ use hyper::body::Incoming;
 use hyper::header::{HeaderName, HeaderValue};
 use hyper::{Method, Request, Response, StatusCode, Uri};
 
+use crate::recorder::ProcessRecorder;
+
 /// The header that names the run to the PII service.
 const RUN_ID: HeaderName = HeaderName::from_static("x-run-id");
 /// The PII service's count of PII values it detected in the request. It is logged as
@@ -28,6 +30,7 @@ pub struct Forwarder {
     run_id: HeaderValue,
     token: CredentialFile,
     client: HopClient,
+    recorder: Arc<ProcessRecorder>,
 }
 
 impl Forwarder {
@@ -37,12 +40,14 @@ impl Forwarder {
         run_id: HeaderValue,
         token: CredentialFile,
         client: HopClient,
+        recorder: ProcessRecorder,
     ) -> Self {
         Self {
             pii_service,
             run_id,
             token,
             client,
+            recorder: Arc::new(recorder),
         }
     }
 
@@ -114,6 +119,9 @@ impl Hop for Forwarder {
         let started = Instant::now();
         let method = request.method().clone();
         let path = request.uri().path().to_owned();
+        if ProcessRecorder::takes(&method, &path) {
+            return Arc::clone(&self.recorder).handle(request).await;
+        }
         // count_tokens is forwarded; whether the upstream supports it is the key proxy's
         // decision.
         match messages::route(&method, &path, true) {

@@ -17,7 +17,15 @@ from pathlib import Path
 from typing import Any, ClassVar
 
 import pytest
-from amp_sandbox.backend import AgentDefinition, BackendError, PiiCounts, RunRequest, SandboxId
+from amp_sandbox.backend import (
+    AgentDefinition,
+    BackendError,
+    PiiCounts,
+    RunRefusedError,
+    RunRequest,
+    RunStatus,
+    SandboxId,
+)
 from amp_sandbox.container import ContainerBackend
 
 SUMMARY = {
@@ -34,13 +42,15 @@ SUMMARY = {
 class _Outputs(BaseHTTPRequestHandler):
     answer: ClassVar[dict[str, Any]] = {}
     started: ClassVar[dict[str, Any]] = {}
+    start_answer: ClassVar[tuple[int, dict[str, Any]]] = (201, {"sandbox": "ctr-1"})
 
     def do_POST(self) -> None:
         body = self.rfile.read(int(self.headers["content-length"]))
         type(self).started = json.loads(body)
-        self.send_response(201)
+        status, answer = self.start_answer
+        self.send_response(status)
         self.end_headers()
-        self.wfile.write(b'{"sandbox": "ctr-1"}')
+        self.wfile.write(json.dumps(answer).encode())
 
     def do_GET(self) -> None:
         body = json.dumps(self.answer).encode()
@@ -92,6 +102,42 @@ def test_a_bundle_reaches_the_worker_whole(worker: str, tmp_path: Path, size: in
         "task": 'say "hi"',
         "agent": {"name": "scripted", "image": "scripted", "profiles": []},
     }
+
+
+@pytest.mark.parametrize(
+    ("error", "refused"), [("repository_config", True), ("start_failed", False)]
+)
+def test_a_repository_config_is_refused_as_policy_and_not_as_a_failure(
+    worker: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    error: str,
+    refused: bool,
+) -> None:
+    said = {"error": error, "message": "lite mode does not read .amp.toml"}
+    monkeypatch.setattr(_Outputs, "start_answer", (422, said))
+    bundle = tmp_path / "workspace.bundle"
+    bundle.write_bytes(b"bundle")
+    backend = ContainerBackend(
+        worker_url=worker,
+        api_token="dummy-worker-token-0000",  # noqa: S106 - a dummy
+        wall_clock_limit_s=10,
+    )
+
+    with pytest.raises(BackendError, match=r"lite mode does not read \.amp\.toml") as raised:
+        backend.start(
+            RunRequest(
+                run_id="run-1",
+                agent=AgentDefinition("scripted", "scripted", (), "key-proxy"),
+                workspace_repository=None,
+                workspace_bundle=bundle,
+                base_commit="a" * 40,
+                task="true",
+            )
+        )
+
+    status = raised.value.status if isinstance(raised.value, RunRefusedError) else None
+    assert status is (RunStatus.POLICY_REJECTED if refused else None)
 
 
 def collect(worker: str, **extra: Any) -> Any:

@@ -41,6 +41,7 @@ from amp_sandbox.backend import (
     AgentDefinition,
     BackendError,
     RunOutputs,
+    RunRefusedError,
     RunRequest,
     RunStatus,
     SandboxBackend,
@@ -406,6 +407,8 @@ class _Runs:
                         raise SandboxGoneError("killed before the task ran")
                     self._backend.exec(sandbox)
                     outputs = self._backend.collect(sandbox)
+        except RunRefusedError as refused:
+            return refused.status, str(refused)
         except BackendError as error:
             return RunStatus.INTERNAL_ERROR, str(error)
         except Exception as error:

@@ -17,7 +17,8 @@ from amp_exporter.metrics import RunHistoryCollector
 from amp_exporter.store import SandboxServiceRunStore
 from amp_sandbox.backend import PiiCounts, RunOutputs, SandboxId
 from amp_sandbox.fake import FakeBackend
-from amp_sandbox_service.agents import ConfigError
+from amp_sandbox.testing.contract import commit_all
+from amp_sandbox_service.agents import ConfigError, load_agent_definitions
 from amp_sandbox_service.app import create_app
 from amp_sandbox_service.server import main as server_main
 from amp_sandbox_service.storage import FilesystemObjectStore, InMemoryObjectStore
@@ -265,6 +266,8 @@ def test_a_body_that_is_not_json_is_refused(client: TestClient) -> None:
         ),
         pytest.param('[agents.a]\nimage = "i"\nprofiles = []\n', id="missing-key"),
         pytest.param("[agents\n", id="not-toml"),
+        pytest.param(AGENTS_TOML + "model = 5\n", id="model-type"),
+        pytest.param(AGENTS_TOML + 'model = "a b"\n', id="model-name"),
     ],
 )
 def test_a_bad_agent_definition_file_stops_startup(
@@ -275,6 +278,45 @@ def test_a_bad_agent_definition_file_stops_startup(
 
     with pytest.raises(ConfigError):
         create_app(agents_file=path, backend=backend, store=InMemoryObjectStore())
+
+
+def test_an_agent_definition_can_fix_the_model(tmp_path: Path) -> None:
+    path = tmp_path / "agents.toml"
+    path.write_text(AGENTS_TOML + 'model = "claude-haiku-5-5"\n')
+
+    assert load_agent_definitions(path)["claude-code"].model == "claude-haiku-5-5"
+
+
+def test_the_deployed_claude_code_has_one_fixed_model() -> None:
+    deployed = Path(__file__).parents[3] / "deploy/charts/amp-sandbox-service/agents.toml"
+
+    agents = load_agent_definitions(deployed)
+
+    # The spec's default model where Claude is the upstream (docs/spec/amp.md).
+    assert agents["claude-code"].model == "claude-haiku-5-5"
+    assert agents["scripted"].model is None
+
+
+def test_a_run_whose_repository_config_is_refused_ends_without_its_agent_and_says_why(
+    client: TestClient, workspace: tuple[str, str]
+) -> None:
+    repository = Path(workspace[0].removeprefix("file://"))
+    (repository / ".amp.toml").write_text("[packages]\nonline_scripts = []\n")
+    refused = (repository.as_uri(), commit_all(repository, "refused"))
+    (repository / ".amp.toml").write_text('[toolchains]\npython = "3.13.18"\n')
+    missing = (repository.as_uri(), commit_all(repository, "missing"))
+
+    runs = [
+        wait_for(client, client.post("/v1/runs", json=run_body(at)).json()["run_id"])
+        for at in (refused, missing)
+    ]
+
+    assert [(run["status"], run["exit_code"]) for run in runs] == [
+        ("policy_rejected", 4),
+        ("toolchain_rejected", 11),
+    ]
+    assert "`packages` is reserved" in str(runs[0]["error"])
+    assert "available: none" in str(runs[1]["error"])
 
 
 @pytest.fixture

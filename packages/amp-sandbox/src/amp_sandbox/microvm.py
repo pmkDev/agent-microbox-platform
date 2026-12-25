@@ -69,6 +69,7 @@ from amp_sandbox.microvm_runner import (
     parse_result,
     split_address,
 )
+from amp_sandbox.repository_config import DEFAULT_LIMITS
 from amp_sandbox.workspace import remove_directory, workspace_bundle
 
 LABEL_SANDBOX = "amp.pmkdev.github.io/sandbox"
@@ -81,7 +82,14 @@ FORWARDER_TOKEN_DIR = "/var/run/secrets/amp/forwarder"  # noqa: S105 - a mount p
 #: How much longer than its limits a Job may live before Kubernetes ends it.
 _DEADLINE_GRACE_S = 120
 _DNS_LABEL = re.compile(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?")
-_QUANTITY = re.compile(r"[0-9]+(Ki|Mi|Gi|Ti)?")
+_QUANTITY = re.compile(r"([0-9]+)(Ki|Mi|Gi|Ti)?")
+_UNITS = {None: 1, "Ki": 1024, "Mi": 1024**2, "Gi": 1024**3, "Ti": 1024**4}
+#: What of the run pod's memory and work volume is not the box's: microbox and the runner; the
+#: image, the toolchains, and the workspace with its copies.
+_POD_MEMORY_MIB = 2 * 1024
+_POD_WORK_MIB = 7 * 1024
+#: The most virtual CPUs a repository config can ask for.
+MAX_VCPUS = 8
 _RESOURCE = re.compile(r"[a-z0-9.-]+/[a-z0-9_.-]+")
 _PULL_POLICIES = frozenset({"Always", "IfNotPresent", "Never"})
 
@@ -125,8 +133,8 @@ class MicroVMConfig:
     #: The claim in the run namespace on the hand-over storage.
     handover_claim: str = "amp-handover"
     setup_allowance_s: int = 900
-    memory_limit: str = "6Gi"
-    work_size_limit: str = "12Gi"
+    memory_limit: str = "10Gi"
+    work_size_limit: str = "24Gi"
     owner: str = "amp-sandbox-service"
 
     def __post_init__(self) -> None:
@@ -170,6 +178,17 @@ class MicroVMConfig:
                     " spec, ADR-0004)"
                 )
 
+    @property
+    def max_limits(self) -> dict[str, int]:
+        """The highest limits a repository config can set: what fits into the run pod, and
+        never less than a box has by default."""
+        fits = {
+            "vcpus": MAX_VCPUS,
+            "memory_mib": _mebibytes(self.memory_limit) - _POD_MEMORY_MIB,
+            "disk_mib": _mebibytes(self.work_size_limit) - _POD_WORK_MIB,
+        }
+        return {name: max(default, fits[name]) for name, default in DEFAULT_LIMITS.items()}
+
     @classmethod
     def from_toml(cls, text: str) -> "MicroVMConfig":
         try:
@@ -207,6 +226,12 @@ class MicroVMConfig:
     def with_owner(self, owner: str) -> "MicroVMConfig":
         """The same configuration under another owner label (T2 runs next to the service)."""
         return dataclasses.replace(self, owner=owner)
+
+
+def _mebibytes(quantity: str) -> int:
+    matched = _QUANTITY.fullmatch(quantity)
+    assert matched is not None  # noqa: S101 - MicroVMConfig's rule
+    return int(matched[1]) * _UNITS[matched[2]] // _UNITS["Mi"]
 
 
 def new_sandbox_id() -> SandboxId:
@@ -394,6 +419,8 @@ def run_input(
         "profiles": list(request.agent.profiles),
         "agent_uid": image.agent_uid,
         "wall_clock_limit_ms": wall_clock_limit_ms,
+        "max_limits": config.max_limits,
+        "model": request.agent.model,
     }
 
 

@@ -16,6 +16,8 @@ Terms from agent-microbox (box, runtime, agent, profile, project policy, placeho
 | **Forwarder** | Container next to microbox in a run's pod. The box reaches it on loopback; it attaches the run id and the pod's identity and passes model calls to the PII service. | sidecar proxy (ambiguous) |
 | **Patch branch** | The new local branch that `amp branch` makes in the developer's repository: the run's start commit and, on top of it, the run's patch as one commit. | result branch |
 | **Start commit** | The one commit a run starts from. Of a repository on the developer's machine only this commit is handed over, without its history. The run interface calls it `base_commit`. | HEAD |
+| **Repository config** | `.amp.toml` at the root of a repository: the toolchains its agents need and the limits it raises, read from the start commit only ([docs/repository-config.md](docs/repository-config.md)). | project policy (agent-microbox's `.microbox.toml`) |
+| **Toolchain** | A language's tools in one exact version, which agent-microbox copies into the box from a signed bundle. The repository config names it. | SDK, runtime (taken by agent-microbox) |
 | **Hand-over storage** | Where a repository that a caller handed over waits for its run: in full mode a directory of the node that the sandbox service writes and each run pod sees only its own part of. Never visible in a box. | upload directory, cache |
 | **Run pod** | The pod of a run's Kubernetes Job in full mode (namespace `amp-runs`): the policy gate, the forwarder and microbox with `/dev/kvm`. One per run, gone after it. | run container |
 | **Policy gate** | A run pod's first init container: it lets the run start only once the pod's NetworkPolicy is enforced (an address every run pod is denied no longer answers). | |
@@ -25,7 +27,7 @@ Terms from agent-microbox (box, runtime, agent, profile, project policy, placeho
 | **Key proxy** | The only component that uses a real model credential: it injects it into model calls and reaches only the model API. On a local cluster its pod is the only place that ever holds one, besides the Secret with one's own API key while that is switched on. | gateway |
 | **Token refresher** | Container next to the key proxy, only with real Claude without a stored key on a local cluster. It holds the pod's identity token, exchanges it for short-lived Anthropic tokens, and hands each one to the key proxy through a volume in memory. CI has a refresher of its own (`amp-wif-token`). | |
 | **Identity token** | The service-account token the kubelet gives the token refresher, valid for minutes and for Anthropic only. Anthropic accepts each one once. | |
-| **Agent definition** | Reviewed file in this repo naming an agent's image, profiles and secret source. Read from deployed config, never from request input. | |
+| **Agent definition** | Reviewed file in this repo naming an agent's image, profiles, secret source and, for Claude Code, its model. Read from deployed config, never from request input. | |
 | **Upstream** | What the key proxy forwards model calls to: the mock model, Ollama, or Anthropic. | backend (taken by sandbox backend) |
 | **Mock model** | Deterministic Messages API server with scripted replies; the default upstream locally and in CI. | fake LLM |
 | **Scenario** | One entry of the fixed catalog: (a) forbidden host, (b) key hunt, (c) PII round trip, (d) coding task. Run by `amp run`, the smoke test, CI and the live demo. | demo case |

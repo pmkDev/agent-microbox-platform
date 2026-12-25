@@ -10,7 +10,8 @@ Without Docker, Node, the Worker's packages or lite mode's host firewall
 
 Two suites run against one Worker:
 
-- ``TestContainerBackend``: the SandboxBackend contract suite (seam 2), unchanged.
+- ``TestContainerBackend``: the SandboxBackend contract suite (seam 2), unchanged, and the
+  refusal of a repository with a repository config, which lite mode cannot honour.
 - ``TestEgress``: lite mode's deny-by-default egress (spec user stories 47 and 48, the
   regression of cloudflare/sandbox-sdk#844). Each blocked case has a positive control: the
   same target answers a plain Docker container on this host (on a network of its own, which
@@ -48,10 +49,13 @@ from amp_sandbox.backend import (
     BackendError,
     PiiCounts,
     RunOutputs,
+    RunRefusedError,
     RunRequest,
     RunStatus,
+    SandboxBackend,
 )
 from amp_sandbox.container import ContainerBackend
+from amp_sandbox.repository_config import EXAMPLE
 from amp_sandbox.run import execute_run, open_sandbox
 from amp_sandbox.testing.contract import (
     AGENT,
@@ -61,6 +65,7 @@ from amp_sandbox.testing.contract import (
     BackendContract,
     MakeBackend,
     Workspace,
+    configured_repository,
     git,
     parse_events,
 )
@@ -159,6 +164,17 @@ class TestContainerBackend(BackendContract):
             return backend_for(worker_url, config.wall_clock_limit_s)
 
         return make
+
+    def test_a_repository_with_a_config_is_refused_and_leaves_no_sandbox(
+        self, backend: SandboxBackend, tmp_path: Path
+    ) -> None:
+        commit = configured_repository(tmp_path / "repo", EXAMPLE)
+
+        with pytest.raises(RunRefusedError, match=r"lite mode offers no toolchains") as refused:
+            self.hand_over(backend, tmp_path / "repo", commit, "true")
+
+        assert refused.value.status is RunStatus.POLICY_REJECTED
+        assert backend.live() == frozenset()
 
 
 # --- Egress -------------------------------------------------------------------------------

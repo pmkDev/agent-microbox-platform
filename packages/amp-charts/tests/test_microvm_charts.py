@@ -7,6 +7,7 @@ build a run pod from it, and evaluate the rendered NetworkPolicies for that pod.
 """
 
 import subprocess
+import tomllib
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, cast
@@ -50,6 +51,20 @@ def find(manifests: list[Manifest], kind: str, name: str) -> Manifest:
 def config(manifests: list[Manifest]) -> MicroVMConfig:
     configmap = find(manifests, "ConfigMap", "amp-sandbox-service-microvm")
     return MicroVMConfig.from_toml(configmap["data"]["microvm.toml"])
+
+
+def test_a_repository_config_can_raise_its_limits_to_what_the_docs_say(
+    config: MicroVMConfig,
+) -> None:
+    # The table of docs/repository-config.md.
+    assert config.max_limits == {"vcpus": 8, "memory_mib": 8192, "disk_mib": 17408}
+
+
+def test_claude_code_has_one_fixed_model(manifests: list[Manifest]) -> None:
+    agents = find(manifests, "ConfigMap", "amp-sandbox-service-agents")["data"]["agents.toml"]
+
+    # The spec's default model where Claude is the upstream (docs/spec/amp.md).
+    assert tomllib.loads(agents)["agents"]["claude-code"]["model"] == "claude-haiku-5-5"
 
 
 def run_pod(config: MicroVMConfig) -> Pod:

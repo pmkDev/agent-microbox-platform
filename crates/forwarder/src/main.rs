@@ -4,11 +4,13 @@
 //! `forwarder --config <file> --run-id <id>` listens on loopback for the Messages API over
 //! TLS, as the box reaches it through agent-microbox's host-service entry. It drops every
 //! credential the agent sends, adds `X-Run-Id` and the pod's projected service-account
-//! token, forwards to the PII service, and streams the answer back unchanged. See the
+//! token, forwards to the PII service, and streams the answer back unchanged. It also takes
+//! the reports of the box's process recorder, without which no agent starts. See the
 //! crate's README for configuration, log lines and exit codes.
 
 mod config;
 mod forward;
+mod recorder;
 mod tls;
 
 use std::ffi::OsString;
@@ -25,6 +27,7 @@ use tokio_rustls::TlsAcceptor;
 
 use crate::config::Config;
 use crate::forward::Forwarder;
+use crate::recorder::ProcessRecorder;
 
 /// How long a TLS handshake may take before the connection is dropped.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -92,7 +95,15 @@ async fn run(
         Ok(client) => client,
         Err(error) => return fail(EXIT_START_FAILED, "start_failed", &error.to_string()),
     };
-    let forwarder = Arc::new(Forwarder::new(config.pii_service, run_id, token, client));
+    let random = rustls::crypto::aws_lc_rs::default_provider().secure_random;
+    let recorder = ProcessRecorder::new(run_id.to_str().unwrap_or_default().to_owned(), random);
+    let forwarder = Arc::new(Forwarder::new(
+        config.pii_service,
+        run_id,
+        token,
+        client,
+        recorder,
+    ));
     let fields = [("run_id", forwarder.run_id().into())];
     serve::serve(config.listen, fields, move |stream| {
         let forwarder = Arc::clone(&forwarder);

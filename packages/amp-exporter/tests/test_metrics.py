@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 from amp_exporter.metrics import LabelLimits, RunHistoryCollector
 from amp_exporter.store import FilesystemRunStore
+from amp_sandbox.backend import RunStatus
 from prometheus_client import CollectorRegistry, generate_latest
 from prometheus_client.parser import text_string_to_metric_families
 
@@ -92,6 +93,13 @@ def test_runs_are_counted_by_exit_status() -> None:
         "image_rejected": 1,
     }
     assert runs[labels(status="internal_error")] == 0
+
+
+def test_every_status_of_a_run_has_a_series_from_the_start() -> None:
+    # A run's statuses as docs/run-interface.md lists them; "(other)" would hide them.
+    runs = series(exported(FIXTURES), "amp_microbox_runs_total")
+
+    assert {status.name.lower() for status in RunStatus} <= {dict(k)["status"] for k in runs}
 
 
 def test_run_duration_is_a_histogram_by_exit_status() -> None:

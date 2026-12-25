@@ -143,12 +143,14 @@ name = "forwarder"
 version = "0.1.0"
 dependencies = [
  "amp-hop",
+ "amp-secret",
  "http-body-util",
  "hyper",
  "hyper-util",
  "rustls",
  "serde",
  "serde_json",
+ "subtle",
  "tokio",
  "tokio-rustls",
 ]
