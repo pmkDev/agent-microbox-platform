@@ -166,10 +166,9 @@ def test_what_a_tool_call_left_running_stays_its_own(placed: Callable[..., Place
     own = script.starts(9510, AGENT, "ls")
 
     found = placed(script)
-    assert [found[n] for n in (server, later, during, own)] == [
-        *[("one", False)] * 3,
-        ("two", False),
-    ]
+    assert [found[n] for n in (server, later, during)] == [("one", False)] * 3
+    # What still runs can have asked for the second one, too.
+    assert found[own] == MARKED
 
 
 def test_a_start_that_is_reported_late_goes_to_the_call_it_fell_into(
@@ -242,6 +241,74 @@ def test_two_programs_that_can_have_asked_make_it_uncertain(
 
     found = placed(script)
     assert (found[either], found[alone]) == (MARKED, ("two", False))
+
+
+def test_a_helper_that_the_agent_keeps_running_can_have_asked_as_well(
+    placed: Callable[..., Placed],
+) -> None:
+    script = Script()
+    script.boot()
+    helper = script.starts(30, AGENT, "node", "mcp-server.js")
+    script.asks(5000, "one")
+    shell = script.starts(5010, AGENT, "bash", "-c", "make")
+    make = script.starts(5020, shell, "make")
+    of_the_helper = script.starts(5030, helper, "git", "status")
+    script.tells(5200, "one")
+    for ended in (of_the_helper, make, shell, helper):
+        script.ends(5100, ended)
+    script.asks(9000, "two")
+    alone = script.starts(9010, AGENT, "ls")
+
+    found = placed(script)
+    assert [found[n] for n in (shell, make, of_the_helper)] == [MARKED] * 3
+    assert found[alone] == ("two", False)
+
+
+def test_a_program_above_the_agent_can_have_asked_as_well(placed: Callable[..., Placed]) -> None:
+    """Only the shell that the platform starts for the task is known to wait."""
+    script = Script()
+    script.boot()
+    agent = script.starts(30, AGENT, "node", "agent.js")
+    script.asks(5000, "one")
+    tool = script.starts(5010, agent, "ls")
+
+    assert placed(script)[tool] == MARKED
+
+
+def test_an_agent_that_takes_the_place_of_the_task_s_shell_can_have_asked(
+    placed: Callable[..., Placed],
+) -> None:
+    script = Script()
+    root = script.starts(0, 0, "/bin/sh", "-c", agent_command(TASK))
+    task = script.starts(10, root, "/bin/sh", "-c", TASK)
+    agent = script.starts(15, task, "python", "agent.py", replaced=True)
+    script.asks(5000, "one")
+    alone = script.starts(5010, agent, "ls")
+    script.tells(5200, "one")
+    script.ends(5100, alone)
+    helper = script.starts(7000, agent, "node", "mcp-server.js")
+    script.asks(9000, "two")
+    of_the_helper = script.starts(9010, helper, "git", "status")
+
+    found = placed(script)
+    assert (found[alone], found[of_the_helper]) == (("one", False), MARKED)
+
+
+def test_a_tool_call_with_very_many_programs_does_not_hide_the_agent(
+    placed: Callable[..., Placed],
+) -> None:
+    script = Script()
+    script.boot()
+    script.asks(5000, "one")
+    make = script.starts(5010, AGENT, "make")
+    for compiler in [script.starts(5020, make, "cc") for _ in range(12_000)]:
+        script.ends(5100, compiler)
+    script.ends(5110, make)
+    script.tells(5200, "one")
+    script.asks(9000, "two")
+    tool = script.starts(9010, AGENT, "ls")
+
+    assert placed(script)[tool] == ("two", False)
 
 
 def test_an_agent_that_replaces_itself_is_still_the_agent(placed: Callable[..., Placed]) -> None:
