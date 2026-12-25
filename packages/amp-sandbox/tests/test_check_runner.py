@@ -9,6 +9,7 @@ the real one keeps the box offline is T2's to show (``t2_microvm_backend.py``).
 import json
 import subprocess
 import sys
+import time
 import tomllib
 from collections.abc import Callable
 from pathlib import Path
@@ -40,7 +41,7 @@ run("read-tree", option("--base"))
 run("checkout-index", "--all")
 subprocess.run(["/bin/sh", "-c", option("--task")], cwd=box, check=True,
                env={"PATH": os.environ["PATH"], "HOME": tempfile.mkdtemp(dir=work)},
-               stdout=subprocess.DEVNULL)
+               capture_output=True)  # until both are closed, whoever still holds them
 run("add", "-A")
 with open(patch, "wb") as out:
     out.write(run("diff", "--cached", "--binary", option("--base")))
@@ -176,6 +177,15 @@ def test_the_box_holds_the_start_commit_with_the_patch_and_runs_its_checks(
     assert (fail["output"], fail["exit_code"]) == ("no\n", 3)
     # The box's own patch is the report, which is nobody's change.
     assert checked.document["patch"] == ""
+
+
+def test_the_box_ends_with_its_last_check(run_checks: RunChecks) -> None:
+    started = time.monotonic()
+
+    checked = run_checks({".amp.toml": '[checks]\ntest = "sleep 90 &"\n'}, {"new.txt": "new\n"})
+
+    assert checked.outcomes == [("test", "passed")]
+    assert time.monotonic() - started < 20
 
 
 def test_the_box_is_offline_whatever_the_agent_may_reach(run_checks: RunChecks) -> None:
