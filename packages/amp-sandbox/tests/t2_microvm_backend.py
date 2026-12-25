@@ -1053,6 +1053,8 @@ class TestRunLog:
                 f"echo {shlex.quote(printed)}",
                 f"{model_call([QUESTION])} >/tmp/first.json",
                 f"echo {shlex.quote(printed)} >&2",
+                # Past the time in which the box's clock can put a start before the tool call.
+                "sleep 1.1",
                 "sleep 21",
                 f"{model_call(history, stream=True)} >/tmp/second.txt",
             )
