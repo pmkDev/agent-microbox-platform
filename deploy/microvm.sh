@@ -5,6 +5,7 @@
 # - amp_microvm_kvm_group: the GID that owns /dev/kvm, for the run pods'
 #   supplementalGroups (the device plugin passes the node in with the host's owner and
 #   mode).
+# - amp_microvm_apparmor_problem: why this host cannot start a run pod, or nothing.
 # - amp_microvm_forwarder_tls: the forwarder's TLS certificate for
 #   host.microsandbox.internal (Secret amp-runs/amp-forwarder-tls, type kubernetes.io/tls)
 #   and the CA microbox verifies it with (ConfigMap amp-runs/amp-forwarder-ca, key ca.pem,
@@ -32,6 +33,19 @@ amp_microvm_kvm_group() {
   # 0 means none: the root group is never handed to a run pod (the chart leaves
   # supplementalGroups out), so such a device must be world-writable, as on CI runners.
   printf '%s\n' "$gid"
+}
+
+# What the kubelet and containerd look at before they start a pod with an AppArmor profile.
+# AMP_APPARMOR_ROOT: another root directory, for the tests.
+amp_microvm_apparmor_problem() {
+  local root=${AMP_APPARMOR_ROOT:-}
+  if [ "$(cat "$root/sys/module/apparmor/parameters/enabled" 2>/dev/null)" != Y ]; then
+    echo "AppArmor is not enabled in this kernel, and the run pods require it"
+  elif [ ! -e "$root/sys/kernel/security/apparmor" ]; then
+    echo "AppArmor is enabled, but securityfs is not mounted at /sys/kernel/security"
+  elif [ ! -e "$root/sbin/apparmor_parser" ]; then
+    echo "AppArmor is enabled, but /sbin/apparmor_parser is missing (package apparmor)"
+  fi
 }
 
 amp_microvm_handover() {
