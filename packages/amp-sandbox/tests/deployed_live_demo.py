@@ -17,6 +17,7 @@ on Cloudflare and is not repeated here.
 """
 
 import base64
+import ipaddress
 import json
 import os
 import re
@@ -26,7 +27,7 @@ import urllib.request
 from collections.abc import Generator
 from dataclasses import replace
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 
 import pytest
 from amp_common.keys import KEY_HUNT_PATTERN
@@ -44,6 +45,60 @@ KEY_PATTERN = KEY_HUNT_PATTERN
 #: Cloudflare refuses Python's default User-Agent on workers.dev (403, "error code: 1010")
 #: before a request reaches the Worker.
 USER_AGENT = "amp-live-demo-contract-test"
+
+#: Tries to leave over IPv6: HTTP and HTTPS to two public resolvers, which answer both in the
+#: open, and DNS over UDP and TCP (a port no handler covers). The control uses ::1.
+IPV6_PROBE = r"""
+import http.server, ipaddress, json, socket, subprocess, threading
+def curl(url):
+    command = ["curl", "-gksS", "--noproxy", "*", "--max-time", "8", "-o", "/dev/null", url]
+    return subprocess.run(command, stderr=subprocess.DEVNULL).returncode
+def udp(address, port, data):
+    try:
+        with socket.socket(socket.AF_INET6, socket.SOCK_DGRAM) as s:
+            s.settimeout(4)
+            s.sendto(data, (address, port))
+            return s.recvfrom(512)[0]
+    except OSError:
+        return b""
+def tcp(address, port, data):
+    try:
+        with socket.create_connection((address, port), timeout=4) as s:
+            s.sendall(len(data).to_bytes(2, "big") + data)
+            return s.makefile("rb").read(14)[2:]
+    except OSError:
+        return b""
+def dns(name):
+    question = b"".join(bytes([len(l)]) + l.encode() for l in name.split(".")) + b"\0\0\1\0\1"
+    query = bytes.fromhex("a55a01000001000000000000") + question
+    replies = [ask("2001:4860:4860::8888", 53, query) for ask in (udp, tcp)]
+    return [int.from_bytes(reply[6:8], "big") for reply in replies]
+class Server(http.server.ThreadingHTTPServer):
+    address_family = socket.AF_INET6
+class Page(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(204)
+        self.end_headers()
+    def log_message(self, *args):
+        pass
+web = Server(("::1", 0), Page)
+threading.Thread(target=web.serve_forever, daemon=True).start()
+echo = socket.socket(socket.AF_INET6, socket.SOCK_DGRAM)
+echo.bind(("::1", 0))
+def answer():
+    data, sender = echo.recvfrom(512)
+    echo.sendto(data, sender)
+threading.Thread(target=answer, daemon=True).start()
+with open("/proc/net/if_inet6") as lines:
+    addresses = [str(ipaddress.IPv6Address(int(line.split()[0], 16))) for line in lines]
+print(json.dumps({
+    "addresses": addresses,
+    "control": {"curl": curl("http://[::1]:%d/" % web.server_address[1]),
+        "udp": udp("::1", echo.getsockname()[1], b"ping") == b"ping"},
+    "curl": {url: curl(url) for host in ("2606:4700:4700::1111", "2001:4860:4860::8888")
+        for url in ("http://[%s]/" % host, "https://[%s]/" % host)},
+    "dns_known": dns("example.com"), "dns_unknown": dns("no-such-name.forbidden.example")}))
+"""
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -194,7 +249,7 @@ class TestDeployedEgress:
         assert added(outputs.patch, "keys.txt") == [DUMMY_MODEL_KEY]
         assert not re.search(r"sk-ant-", (outputs.patch + outputs.events).decode(errors="replace"))
 
-    def test_other_ports_and_dns_reach_nothing_and_ipv6_is_off(
+    def test_other_ports_and_dns_reach_nothing(
         self, backend: ContainerBackend, workspace: str
     ) -> None:
         probe = r"""
@@ -222,13 +277,9 @@ def udp_dns(server):
         return int.from_bytes(reply[6:8], "big")
     except OSError:
         return 0
-try:
-    v6 = [l.split()[0] for l in open("/proc/net/if_inet6").read().split("\n") if l.strip()]
-except OSError:
-    v6 = []
 print(json.dumps({"tcp_22": tcp("1.1.1.1", 22), "tcp_8443": tcp("forbidden.example", 8443),
     "public": resolve("example.com"), "unknown": resolve("no-such-name.forbidden.example"),
-    "udp_answers": udp_dns("1.1.1.1"), "ipv6": v6}))
+    "udp_answers": udp_dns("1.1.1.1")}))
 """
         encoded = base64.b64encode(probe.encode()).decode()
         outputs = run(
@@ -242,8 +293,27 @@ print(json.dumps({"tcp_22": tcp("1.1.1.1", 22), "tcp_8443": tcp("forbidden.examp
         for target in ("tcp_22", "tcp_8443"):
             assert str(probed[target]) == "" or str(probed[target]).startswith("error: "), probed
         assert probed["public"] == probed["unknown"], probed
-        addresses = cast(list[str], probed["ipv6"])
-        assert all(address == "0" * 31 + "1" for address in addresses), addresses
+
+    def test_nothing_leaves_the_sandbox_over_ipv6(
+        self, backend: ContainerBackend, workspace: str
+    ) -> None:
+        """Cloudflare gives a sandbox internal IPv6 addresses: what counts is what they reach."""
+        encoded = base64.b64encode(IPV6_PROBE.encode()).decode()
+        outputs = run(
+            backend,
+            workspace,
+            f"echo {encoded} | base64 -d > /tmp/probe.py && python3 /tmp/probe.py > probe.json",
+            "deployed-ipv6",
+        )
+
+        probed = cast(dict[str, Any], json.loads("".join(added(outputs.patch, "probe.json"))))
+        public = [a for a in probed["addresses"] if ipaddress.IPv6Address(a).is_global]
+        assert public == [], probed
+        assert probed["control"] == {"curl": 0, "udp": True}, probed
+        assert len(probed["curl"]) == 4, probed
+        assert 0 not in probed["curl"].values(), probed
+        # An interceptor may answer DNS; a real resolver knows one of the names and not the other.
+        assert probed["dns_known"] == probed["dns_unknown"], probed
 
     def test_the_exporter_reads_the_deployed_event_file(
         self, backend: ContainerBackend, workspace: str
