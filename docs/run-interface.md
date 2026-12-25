@@ -42,22 +42,23 @@ These rules are a maintainer decision of 2026-12-24 ([ADR-0015](adr/0015-version
 
 Version 1 may grow without a new number:
 
-- new operations, and new optional query parameters; without them an operation answers as before (no operation has one today, and any is ignored);
+- new operations, and new optional query parameters; without them an operation answers as before (today only [the run log](#the-run-log) has one, `from`; any other is ignored);
 - new optional request fields, and a required request field that becomes optional; the run's field of the same name is then `null` when the request left it out;
 - new values where this page lists some, for example an upstream or a scenario, and higher size limits;
 - new fields in an answer, new outputs, new final statuses, new error codes;
 - runs from before the service's last start in the list and by their id;
 - an output that is removed some time after the run has ended;
 - new event types in `events`, and new fields in its events and in `summary`, as long as their `schema_version` stays 1;
+- new entry types and sources in the [run log](#the-run-log), and new fields in its entries, as long as their `schema_version` stays 1;
 - the wording of `error`.
 
 So a caller
 
-- ignores fields and event types it does not know, and expects values it does not know;
+- ignores fields, event types and entry types it does not know, and expects values it does not know;
 - treats every `status` but `running` as final: a run that has not ended is always `running`;
 - goes by the HTTP status when it does not know an error's `code`.
 
-Anything else that a caller could notice needs version 2: a field, a status or an operation that goes away or changes its meaning, a new required field, or another `schema_version` in `events` or `summary`, which agent-microbox raises only for a breaking change.
+Anything else that a caller could notice needs version 2: a field, a status or an operation that goes away or changes its meaning, a new required field, or another `schema_version` in `log`, or in `events` or `summary`, which agent-microbox raises only for a breaking change.
 
 ## Operations
 
@@ -68,6 +69,7 @@ Anything else that a caller could notice needs version 2: a field, a status or a
 | `POST /v1/runs` | [Starts a run](#starting-a-run). | 202 | `run_id`, `status` | `invalid_json`, `body_too_large`, `invalid_request`, `unknown_repository`, `platform_killed` |
 | `GET /v1/runs` | Lists the runs the service knows, oldest first. | 200 | An array of [runs](#a-run) | none |
 | `GET /v1/runs/<run id>` | Reads one run. | 200 | A [run](#a-run) | `unknown_run` |
+| `GET /v1/runs/<run id>/log` | Reads the [run log](#the-run-log), also while the run goes on. | 200 | The [entries](#the-run-log) | `unknown_run`, `invalid_request` |
 | `GET /v1/runs/<run id>/outputs/<output>` | Fetches an output of a run. | 200 | The [output](#outputs) itself | `unknown_run`, `unknown_output` |
 | `GET /v1/upstream` | Names the model upstream, to show before a run starts: with real Claude a run costs money. | 200 | `name`, `leaving` | none |
 | `POST /v1/kill` | Ends every running run, destroys every sandbox and starts no new run until the release. | 200 | `killed_runs`, `destroyed_sandboxes` | none |
@@ -136,7 +138,7 @@ The example runs against the [scenario workspace](../GLOSSARY.md), at its pinned
 | `status` | One of the [statuses](#statuses). |
 | `exit_code` | The status as agent-microbox's exit code, `null` while the run is `running`. |
 | `error` | Why the run did not succeed, a sentence for people; `null` when there is nothing to say. |
-| `outputs` | For each of `patch`, `events`, `summary` and `metadata`, `null` when the run has not kept it (yet), otherwise where AMP stores it. That place is AMP's own: a caller only asks whether it is `null` and fetches the [output](#outputs) by its name. |
+| `outputs` | For each of `patch`, `events`, `summary`, `log` and `metadata`, `null` when the run has not kept it (yet), otherwise where AMP stores it. That place is AMP's own: a caller only asks whether it is `null` and fetches the [output](#outputs) by its name. |
 
 ### Statuses
 
@@ -164,8 +166,44 @@ Stored when the run has ended. An output the run does not have is `null` in the 
 | `patch` | `text/x-diff` | `git diff --binary` against the base commit. Not there when nothing changed or none was collected. |
 | `events` | `application/jsonl` | The event file, in agent-microbox's [event schema](https://github.com/pmkDev/agent-microbox/blob/main/docs/configuration.md#events), `schema_version` 1. |
 | `summary` | `application/json` | The run summary, the facts of agent-microbox's `run_finished` event, `schema_version` 1. |
+| `log` | `application/jsonl` | The whole [run log](#the-run-log), `schema_version` 1. Of every run that got as far as its sandbox, also of one that failed or was killed. |
 
 `metadata` is AMP's own record for the exporter and is not served; what a caller needs of it is in the run.
+
+## The run log
+
+The run log is the ordered record of what happened in a run, for people who follow it and for programs. The platform writes it from the traffic between the agent and the model, which passes the [PII service](../packages/amp-pii-service/README.md) in every mode. The agent cannot write to it, so what an agent prints is not in it. [ADR-0017](adr/0017-run-log-from-the-model-traffic.md) has the reasons and the limits.
+
+`GET /v1/runs/<run id>/log` answers the entries from the start, and `?from=<sequence>` those from this sequence number on, as JSON lines. Only a line feed ends a line: U+2028 and its like, which some languages also take for a line break, can stand in an entry as they are. An answer can end before the log does: it holds about 4 MiB at most, but at least one entry if there is one. To follow a run from any moment on:
+
+1. Read the run's `status`.
+2. Read the log from the sequence number after the last one you have, until an answer is empty.
+3. If the `status` of step 1 was `running`, wait a second and start again. Otherwise you have the whole log.
+
+`amp follow <run id>` does this ([sandbox service](sandbox-service.md#amp)). The log is complete before the final status shows; from then on it is also the output `log`.
+
+### Entries
+
+Every entry has `schema_version` (1), `run_id`, `sequence` (1, 2, 3 and so on, without a gap in the numbers), `ts` (when the platform saw it, in UTC) and `type`. All but `gap` have `model_call`, the number of the model call it belongs to: an agent can make several at once, and then their entries mix.
+
+| Type | Its own fields | Meaning |
+|---|---|---|
+| `system_prompt` | `text`, `omitted` | Instructions the agent gave the model. |
+| `user_message` | `text`, `omitted` | What the agent told the model as the user: the task, and whatever else is not a tool's result. |
+| `model_message` | `text`, `complete` | What the model said. |
+| `model_thinking` | `text`, `complete` | What the model thought, where the API shows it. |
+| `tool_call` | `tool_call_id`, `tool`, `input`, `complete` | A tool call the model asked for: the tool's name, and its input as JSON. Whether and how the agent carried it out is not known here. |
+| `tool_result` | `tool_call_id`, `text`, `is_error`, `omitted` | What the agent told the model the tool call gave. |
+| `altered_history` | `text` | Something the agent told the model it had said, and of which the platform has no record: a block of the Messages API, as JSON. |
+| `model_error` | `status`, `text` | A model call that got an error instead of an answer: the HTTP status and the message. The status is 200 when an answer broke off. |
+| `gap` | `source`, `text` | Entries are missing here, or can be, and why; at the end of the log, also from an earlier model call that did not end. `source` says of what: `model_traffic`. |
+
+- **Text is whole.** Nothing is cut. A block of a kind that has no text is in `text` as its JSON; an image or another document that is not text is not in the log, and `omitted` names its kind.
+- **`complete`** is `false` when the agent got only a part, because the answer broke off or the agent hung up. The `input` of a tool call is then a string: the JSON as far as it came. An event of a streamed answer that cannot be read is a `model_message` of its own, as it came, and a block it falls into is not complete either.
+- **Each thing once.** An agent sends the whole conversation with every model call. The log has only what is new in it, and a request that is sent again unchanged adds nothing.
+- **No credentials.** The headers of a model call are not in the log, and anything in an entry that is shaped like an Anthropic key is `[REDACTED]`. Another secret that the agent reads and tells the model is in it, as in the model's view.
+- **Personal data is in it as the agent saw it.** The log stays on your machine. What goes to Langfuse is the form the model saw, with pseudonyms.
+- **Not in it:** the definitions of the tools, requests to count tokens, and requests the PII service refuses before it reads them (over its rate limit, larger than 32 MiB, more than 64 MiB open at once, or when the log is full already).
 
 ## Errors
 
@@ -182,7 +220,7 @@ Every refusal is a JSON object with `error`, a sentence for people, and `code`, 
 | `service_error` | 500 | A fault in the service, for any operation; its log has the details. |
 | `invalid_json` | 400 | The body is not JSON. |
 | `body_too_large` | 413 | The body is larger than 256 KiB. |
-| `invalid_request` | 422 | A field is missing, unknown, or has a value that is not allowed; no run was started. |
+| `invalid_request` | 422 | A field is missing, unknown, or has a value that is not allowed, `from` of the run log included; no run was started. |
 | `repository_too_large` | 413 | The announced repository is above the platform's limit, or the upload is larger than announced. |
 | `invalid_repository` | 422 | The upload is not a git bundle of one start commit, or shorter than announced. It is not kept; a new try starts with a new announcement. |
 | `unknown_repository` | 404 | No handed-over repository with this id is waiting: it was never announced or uploaded, has its run already, or has expired. |

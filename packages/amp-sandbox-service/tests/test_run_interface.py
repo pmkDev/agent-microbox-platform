@@ -347,6 +347,10 @@ REFUSALS: dict[tuple[str, str], Provoke] = {
         f"/v1/repositories/{announced(c, 1)}", content=b"x"
     ),
     ("GET /v1/runs/<run id>", "unknown_run"): lambda c, _: c.get(f"/v1/runs/{UNKNOWN_RUN}"),
+    ("GET /v1/runs/<run id>/log", "unknown_run"): lambda c, _: c.get(f"/v1/runs/{UNKNOWN_RUN}/log"),
+    ("GET /v1/runs/<run id>/log", "invalid_request"): lambda c, _: c.get(
+        f"/v1/runs/{UNKNOWN_RUN}/log?from=0"
+    ),
     ("GET /v1/runs/<run id>/outputs/<output>", "unknown_run"): lambda c, _: c.get(
         f"/v1/runs/{UNKNOWN_RUN}/outputs/events"
     ),

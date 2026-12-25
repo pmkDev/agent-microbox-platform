@@ -28,6 +28,10 @@ platform:
     podSelector:
       matchLabels:
         app.kubernetes.io/name: amp-rag-agent
+  piiService:
+    podSelector:
+      matchLabels:
+        app.kubernetes.io/name: amp-pii-service
 
 operator:
   podSelector:

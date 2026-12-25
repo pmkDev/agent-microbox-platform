@@ -1,6 +1,7 @@
-# Spec: the PII service is reachable only from forwarders (run pods) and the RAG agent, and
-# in lite mode from the Worker on the node, at the node's cni0 address (ADR-0014). It
-# reaches the key proxy, its Redis and the API server (TokenReview); DNS comes from amp-base.
+# Spec: the PII service is reachable only from forwarders (run pods), the RAG agent and the
+# sandbox service, and in lite mode from the Worker on the node, at the node's cni0 address
+# (ADR-0014). It reaches the key proxy, its Redis, the API server (TokenReview) and, with
+# monitoring, Langfuse; DNS comes from amp-base.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -34,6 +35,12 @@ spec:
         - podSelector: {{- toYaml .Values.redis.podSelector | nindent 12 }}
       ports:
         - {port: {{ .Values.redis.port }}, protocol: TCP}
+    {{- if .Values.langfuse.enabled }}
+    - to:
+        - {{- toYaml .Values.langfuse.peer | nindent 10 }}
+      ports:
+        - {port: {{ .Values.langfuse.port }}, protocol: TCP}
+    {{- end }}
     {{- range .Values.kubeApiServer.endpoints }}
     - to:
         - ipBlock: {cidr: {{ printf "%s/32" .address }}}
@@ -41,8 +48,8 @@ spec:
         - {port: {{ .port }}, protocol: TCP}
     {{- end }}
 ---
-# The pseudonym mapping never leaves the PII service's boundary: its Redis takes
-# connections from the PII service only and makes none.
+# The pseudonym mapping never leaves the PII service's boundary, and the run logs wait there
+# in clear text: its Redis takes connections from the PII service only and makes none.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:

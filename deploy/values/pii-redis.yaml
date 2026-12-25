@@ -1,6 +1,7 @@
-# Redis for the PII service's pseudonym mapping (cloudpirates/redis, the official image).
-# One instance, no persistence: a session's mapping expires with its TTL anyway, and a
-# restart forgets every session. No password: the only way in is the NetworkPolicy in the
+# Redis for the PII service's pseudonym mapping, and for the runs' model traffic until the
+# sandbox service has collected it (cloudpirates/redis, the official image). One instance, no
+# persistence: a session's mapping expires with its TTL anyway, and a restart forgets every
+# session (a run log says that it did). No password: the only way in is the NetworkPolicy in the
 # amp-pii-service chart, which admits the PII service alone, and a password would be one
 # more secret on the machine.
 architecture: standalone
@@ -16,6 +17,13 @@ config:
     # No password, so protected mode would refuse the PII service; the NetworkPolicy
     # is the boundary instead.
     protected-mode no
+    # Nothing on disk: both are personal data in clear text.
+    save ""
+    # Refuse what does not fit instead of forgetting something. The run logs take half of it at
+    # most (MAX_ALL_BYTES in amp_pii_service/run_log_store.py); the rest is for the pseudonyms,
+    # without which no model call goes through.
+    maxmemory 384mb
+    maxmemory-policy noeviction
 resources:
   requests: {cpu: 50m, memory: 64Mi}
-  limits: {memory: 256Mi}
+  limits: {memory: 512Mi}

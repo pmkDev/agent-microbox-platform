@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # T2: after one question with invented personal data to the RAG agent, Langfuse holds its
-# trace with pseudonyms in place of that data (check-trace.py), Prometheus scrapes the
+# trace with pseudonyms in place of that data (check-trace.py), and so it does of the run
+# that check-lite-model-path.sh made before; Prometheus scrapes the
 # three services with metrics and saw the model call, and Grafana serves the AMP
 # dashboard. Every check runs; on a failure it prints what it saw and the components'
 # state, then exits 1. When all pass, check-persistence.sh restarts monitoring's pods.
@@ -102,9 +103,29 @@ else
   kubectl logs --namespace amp-monitoring deploy/amp-langfuse-worker --tail=30
 fi
 
+# The model traffic of a run: the call check-lite-model-path.sh made through the sandbox
+# service, whose log holds the name in clear text.
+trace=3
+for _ in $(seq 24); do
+  curl --silent --user "$public:$private" --output "$RUNNER_TEMP/langfuse.json" \
+    'localhost:3000/api/public/v2/observations?limit=100&fields=core,basic,io,metadata&name=model-call'
+  trace=0
+  python3 .github/t2/check-trace.py --in model-call "$RUNNER_TEMP/langfuse.json" weiterleiten Erika Mustermann || trace=$?
+  [ "$trace" = 0 ] || [ "$trace" = 4 ] && break
+  sleep 5
+done
+if [ "$trace" = 0 ]; then
+  echo "Langfuse: the run's model call holds pseudonyms only"
+else
+  fail "Langfuse holds no trace of the run's model call with pseudonyms only (check-trace.py: $trace)"
+  head -c 600 "$RUNNER_TEMP/langfuse.json"
+  echo
+  kubectl logs --namespace amp deploy/amp-pii-service --tail=30
+fi
+
 if [ "$failures" -gt 0 ]; then
   echo "FAILED: $failures monitoring check(s)" >&2
   exit 1
 fi
-echo "monitoring holds the RAG agent's trace, without personal data, and the services' metrics"
+echo "monitoring holds the RAG agent's and the run's traces, without personal data, and the services' metrics"
 .github/t2/check-persistence.sh

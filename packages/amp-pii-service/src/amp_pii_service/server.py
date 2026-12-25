@@ -8,11 +8,15 @@ with a token of its own (``--worker-token-env`` with ``--worker-kind forwarder``
 demo's single container on Cloudflare, where the one caller is the demo's Worker
 (``--worker-token-env``) and the upstream is the Worker's model handler, reached through
 Cloudflare's interception (``--upstream-ca-file``).
+
+What the runs' model traffic said waits in the same store for the sandbox service
+(``--sandbox-service-account``), and goes to Langfuse in pseudonymized form when
+``LANGFUSE_PUBLIC_KEY``, ``LANGFUSE_SECRET_KEY`` and ``LANGFUSE_BASE_URL`` are set.
 """
 
 import argparse
 import os
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
@@ -33,8 +37,11 @@ from amp_pii_service.auth import (
 )
 from amp_pii_service.detection import PresidioDetector
 from amp_pii_service.mapping import InMemoryMappingStore, MappingStore, RedisMappingStore
+from amp_pii_service.run_log_store import InMemoryRunLogStore, RedisRunLogStore, RunLogStore
 from amp_pii_service.streaming import STREAM_MODES
+from amp_pii_service.traces import RunTracer
 
+LANGFUSE_VARIABLES = ("LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY", "LANGFUSE_BASE_URL")
 _SERVICE_ACCOUNT = Path("/var/run/secrets/kubernetes.io/serviceaccount")
 
 
@@ -87,6 +94,13 @@ def parser() -> argparse.ArgumentParser:
         help="service-account user name of the RAG agent (repeatable)",
     )
     p.add_argument(
+        "--sandbox-service-account",
+        action="append",
+        default=[],
+        help="service-account user name of the sandbox service, which collects the runs' "
+        "logs and may do nothing else (repeatable)",
+    )
+    p.add_argument(
         "--worker-token-env",
         metavar="NAME",
         help="accept a container backend Worker's token, read from this environment "
@@ -123,14 +137,25 @@ def parser() -> argparse.ArgumentParser:
     return p
 
 
-def _store(args: argparse.Namespace) -> MappingStore:
+def _stores(args: argparse.Namespace) -> tuple[MappingStore, RunLogStore]:
     if args.store == "memory":
-        return InMemoryMappingStore(ttl_seconds=args.ttl_seconds)
+        return InMemoryMappingStore(ttl_seconds=args.ttl_seconds), InMemoryRunLogStore()
     password = args.redis_password_file.read_text().strip() if args.redis_password_file else None
     # redis-py leaves from_url's connection keyword arguments untyped.
     redis_class: Any = Redis
     redis: Redis = redis_class.from_url(args.redis_url, password=password, decode_responses=True)
-    return RedisMappingStore(redis, ttl_seconds=args.ttl_seconds)
+    return RedisMappingStore(redis, ttl_seconds=args.ttl_seconds), RedisRunLogStore(redis)
+
+
+def run_tracer(environment: Mapping[str, str]) -> RunTracer | None:
+    """Langfuse if all of :data:`LANGFUSE_VARIABLES` are set, else no traces."""
+    public_key, secret_key, base_url = (environment.get(name) for name in LANGFUSE_VARIABLES)
+    if not (public_key and secret_key and base_url):
+        return None
+    # Imported here: most of its memory is of no use where nothing is traced.
+    from amp_pii_service.langfuse_traces import LangfuseRunTracer
+
+    return LangfuseRunTracer(public_key=public_key, secret_key=secret_key, base_url=base_url)
 
 
 def build(argv: Sequence[str] | None = None) -> tuple[Any, argparse.Namespace, CollectorRegistry]:
@@ -140,6 +165,7 @@ def build(argv: Sequence[str] | None = None) -> tuple[Any, argparse.Namespace, C
     callers: dict[str, CallerKind] = {
         **dict.fromkeys(args.forwarder_account, "forwarder"),
         **dict.fromkeys(args.rag_agent_account, "rag-agent"),
+        **dict.fromkeys(args.sandbox_service_account, "sandbox-service"),
     }
     verifiers: list[Verifier] = []
     if args.worker_token_env is not None:
@@ -151,7 +177,7 @@ def build(argv: Sequence[str] | None = None) -> tuple[Any, argparse.Namespace, C
             )
         except ValueError:
             p.error(f"{args.worker_token_env} must hold a token of at least 32 characters")
-    elif not callers:
+    elif not (args.forwarder_account or args.rag_agent_account):
         p.error("name at least one --forwarder-account or --rag-agent-account")
     if callers:
         verifiers.append(
@@ -175,10 +201,11 @@ def build(argv: Sequence[str] | None = None) -> tuple[Any, argparse.Namespace, C
             "unscanned: personal data in them is not pseudonymized",
         )
     registry = CollectorRegistry()
+    store, run_log = _stores(args)
     app = create_app(
         upstream_url=args.upstream,
         detector=PresidioDetector(args.models_dir),
-        store=_store(args),
+        store=store,
         verifier=verifier,
         limiter=Limiter(
             {"key": args.limit_key, "session": args.limit_session, "visitor": args.limit_visitor}
@@ -188,6 +215,8 @@ def build(argv: Sequence[str] | None = None) -> tuple[Any, argparse.Namespace, C
         stream_mode=args.stream_mode,
         allow_unscanned_media=args.allow_unscanned_media,
         upstream_ca_file=args.upstream_ca_file,
+        run_log=run_log,
+        run_tracer=run_tracer(os.environ),
     )
     return app, args, registry
 

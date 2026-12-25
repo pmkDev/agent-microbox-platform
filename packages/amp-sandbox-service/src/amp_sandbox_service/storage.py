@@ -34,6 +34,15 @@ class ObjectStore(Protocol):
         """The object under ``key``. Raises KeyError when there is none."""
         ...
 
+    def append(self, key: str, data: bytes) -> None:
+        """Add ``data`` at the end of the object under ``key``, which exists: all of it, or
+        nothing if that fails."""
+        ...
+
+    def read(self, key: str, start: int, end: int) -> bytes:
+        """The bytes from ``start`` up to ``end`` of the object under ``key``."""
+        ...
+
 
 class InMemoryObjectStore:
     def __init__(self) -> None:
@@ -48,9 +57,16 @@ class InMemoryObjectStore:
         with self._lock:
             return self._objects[check_key(key)]
 
+    def append(self, key: str, data: bytes) -> None:
+        with self._lock:
+            self._objects[check_key(key)] += data
+
+    def read(self, key: str, start: int, end: int) -> bytes:
+        return self.get(key)[start:end]
+
 
 class FilesystemObjectStore:
-    """Objects as files below ``root``; each write is atomic (temporary file, rename)."""
+    """Objects as files below ``root``; :meth:`put` is atomic (temporary file, rename)."""
 
     def __init__(self, root: Path) -> None:
         self._root = root
@@ -85,3 +101,20 @@ class FilesystemObjectStore:
             return (self._root / check_key(key)).read_bytes()
         except FileNotFoundError:
             raise KeyError(key) from None
+
+    def append(self, key: str, data: bytes) -> None:
+        with (self._root / check_key(key)).open("r+b", buffering=0) as file:
+            size = file.seek(0, os.SEEK_END)
+            try:
+                written = 0
+                while written < len(data):
+                    written += file.write(data[written:])
+            except BaseException:
+                # A full disk: half an entry would spoil the ones after it.
+                file.truncate(size)
+                raise
+
+    def read(self, key: str, start: int, end: int) -> bytes:
+        with (self._root / check_key(key)).open("rb") as file:
+            file.seek(start)
+            return file.read(end - start)

@@ -179,7 +179,7 @@ def test_a_microvm_run_pod_reaches_the_pii_service_and_public_https_only(
     assert got == expected
 
 
-def test_with_the_microvm_backend_the_sandbox_service_reaches_only_the_api_server(
+def test_with_the_microvm_backend_the_sandbox_service_reaches_the_api_server_and_pii_service(
     manifests: list[Manifest], config: MicroVMConfig
 ) -> None:
     policies = Policies(manifests)
@@ -187,9 +187,10 @@ def test_with_the_microvm_backend_the_sandbox_service_reaches_only_the_api_serve
     service = pods["amp-sandbox-service"]
 
     assert policies.connects(service, API, API_PORT)
+    assert policies.connects(service, pods["amp-pii-service"], 8080)
     for destination, port in [
         (run_pod(config), 8443),
-        (pods["amp-pii-service"], 8080),
+        (pods["amp-key-proxy"], 8080),
         (OUTSIDE, 443),
     ]:
         assert not policies.connects(service, destination, port)

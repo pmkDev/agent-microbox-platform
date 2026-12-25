@@ -31,9 +31,20 @@ worker:
   # A SHA-256 prefix of the Worker's tokens (never a token), set by ./setup.
   tokenDigest: ""
 
+# Where the service collects its runs' logs (docs/run-interface.md, The run log). The PII
+# service must know this release's service account (its values, sandboxServiceAccounts).
+piiService:
+  url: http://amp-pii-service.amp.svc:8080
+  audience: amp-pii-service
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: amp-pii-service
+  port: 8080
+
 resources:
   requests: {cpu: 50m, memory: 64Mi}
-  limits: {memory: 256Mi}
+  # A single entry of a run log can have 16 MiB: a large tool result, as JSON.
+  limits: {memory: 512Mi}
 
 # The microVM backend (backend: microvm). Rendered into the ConfigMap the service reads
 # (templates/microvm-configmap.yaml, amp_sandbox.microvm.MicroVMConfig).
