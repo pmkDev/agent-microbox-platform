@@ -221,6 +221,28 @@ def test_a_killed_run_keeps_its_log(platform: Serve) -> None:
         assert len(p.log(run_id)) == 3
 
 
+SETPRIV = {
+    **{"type": "start", "time_ms": 0, "parent": 0, "replaced": False},
+    **{"exe": "/usr/bin/setpriv", "argv": ["setpriv"], "argv_truncated": False},
+}
+
+
+def test_the_log_says_so_when_the_process_recorder_lost_a_start_or_ended_early(
+    platform: Serve,
+) -> None:
+    lost = {"type": "lost", "seq": 2, "time_ms": 1, "count": 3}
+    with platform() as p:
+        run_id = p.start(recorded=False)
+        p.report(run_id, {**SETPRIV, "seq": 1}, lost)
+        p.end(run_id)
+        [start, missing, early] = p.log(run_id)
+
+    assert start["type"] == "process_start"
+    for gap, why in ((missing, "at least 3 reports"), (early, "did not report its end")):
+        assert (gap["type"], gap["source"]) == ("gap", "process_starts")
+        assert why in gap["text"]
+
+
 def test_the_log_says_so_when_entries_were_lost(platform: Serve) -> None:
     waiting = InMemoryRunLogStore()
     with platform([text("One.")], [text("Two.")], waiting=waiting) as p:
@@ -404,10 +426,7 @@ def test_every_entry_is_documented_with_its_fields(platform: Serve) -> None:
         run_id = p.start(recorded=False)
         p.report(
             run_id,
-            {
-                **{"type": "start", "seq": 1, "time_ms": 0, "parent": 0, "replaced": False},
-                **{"exe": "/usr/bin/setpriv", "argv": ["setpriv"], "argv_truncated": False},
-            },
+            {**SETPRIV, "seq": 1},
             {"type": "exit", "seq": 2, "time_ms": 1, "start": 1, "outcome": {"code": 0}},
         )
         agent = Agent(p.pii, run=run_id)
