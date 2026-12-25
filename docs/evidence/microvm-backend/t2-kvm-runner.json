@@ -2,9 +2,9 @@
   "evidence": "T2: the SandboxBackend contract suite, the run pod's tests, scenarios (a), (b), (d), handed-over repositories and the run log against the microVM backend, after ./setup --mode full --no-monitoring on a GitHub-hosted runner with KVM (ubuntu-24.04, 4 vCPUs, 16 GB, /dev/kvm opened to every user)",
   "command": "KUBECONFIG=<setup's kubeconfig> AMP_KUBECTL='k3s kubectl' uv run --locked pytest -v packages/amp-sandbox/tests/t2_microvm_backend.py",
   "workflow": ".github/workflows/t2-microvm-backend.yml",
-  "workflow_run": "https://github.com/pmkDev/agent-microbox-platform/actions/runs/51751513405",
-  "commit": "2984555",
-  "summary": "29 passed in 460.33s (0:07:40)",
+  "workflow_run": "https://github.com/pmkDev/agent-microbox-platform/actions/runs/51762988234",
+  "commit": "47e2599",
+  "summary": "29 passed in 489.74s (0:08:09)",
   "tests": [
     {
       "test": "TestMicroVMBackend::test_the_event_file_comes_back",
