@@ -31,6 +31,8 @@ fails; nothing is skipped.
 - ``TestChecks``: a repository's checks through the deployed service, with an agent whose
   own box has the model: they pass and fail as they should, their box has neither the model
   nor a host, and the agent's changes to ``.amp.toml`` and ``.microbox.toml`` decide nothing.
+- ``TestRefusedPolicy``: a repository whose start commit names hooks or hosts in its
+  ``.microbox.toml`` ends as refused, before microbox has started.
 - ``TestRunLog``: a run followed live with ``amp follow`` through the deployed service: the
   scripted conversation, streamed and not, and nothing that only the box printed; and an
   agent that works without output is not stopped as idle, while a stuck one is.
@@ -840,6 +842,45 @@ class TestChecks:
         }, said
         assert run["checks"][0]["command"] == "python3 -m unittest"
         assert "AssertionError: 0 != 4" in said
+
+
+# --- a repository that would open its own box ---------------------------------------------
+
+
+@pytest.mark.usefixtures("config")  # which fails it without T2
+class TestRefusedPolicy:
+    @pytest.mark.parametrize(
+        ("policy", "key"),
+        [
+            # A hook that ran would end the run too, but as hook_blocked (exit 8).
+            ('[hooks]\npre_start = [{ command = ["/bin/false"] }]\n', "hooks"),
+            (
+                '[egress]\nallow = [{ host = "example.com", reason = "wanted" }]\n',
+                "egress.allow",
+            ),
+        ],
+        ids=["hooks", "egress"],
+    )
+    def test_a_start_commit_with_hooks_or_hosts_ends_the_run_before_any_of_it_runs(
+        self, small_repository: Callable[[str], Path], policy: str, key: str
+    ) -> None:
+        out, err = io.StringIO(), io.StringIO()
+        repository = str(small_repository(policy))
+        with sandbox_service() as url:
+            command = ["--url", url, "run", "--agent", "scripted", "--repository", repository]
+            code = amp([*command, "--task", "touch ran"], out=out, err=err)
+            run = json.loads(out.getvalue())
+            events = httpx2.get(f"{url}/v1/runs/{run['run_id']}/outputs/events").text
+
+        assert (code, run["status"]) == (4, "policy_rejected"), (run, err.getvalue())
+        # The runner's own record is the only one: microbox, which runs the hooks and starts
+        # the box, would have written run_started.
+        [finished] = [json.loads(line) for line in events.splitlines()]
+        assert (finished["type"], finished["recorded_by"]) == (
+            "run_finished",
+            "amp-microvm-runner",
+        )
+        assert f"`{key}` is refused" in finished["error"], finished
 
 
 # --- following a run --------------------------------------------------------------------
