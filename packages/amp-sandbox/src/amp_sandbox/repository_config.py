@@ -54,6 +54,8 @@ _RESERVED = {
 _NAME = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?")
 _VERSION = re.compile(r"(?!.*\.\.)[A-Za-z0-9](?:[A-Za-z0-9.+_-]{0,62}[A-Za-z0-9])?")
 _MAX_REASON = 500
+#: TOML's own range. Python reads larger numbers, but cannot show every one of them.
+_MAX_INTEGER = 2**63 - 1
 
 
 class RepositoryConfigError(ValueError):
@@ -119,7 +121,7 @@ def parse_repository_config(text: str) -> RepositoryConfig:
     """Raises :class:`RepositoryConfigError`."""
     try:
         document = tomllib.loads(text)
-    except (tomllib.TOMLDecodeError, RecursionError) as error:
+    except (ValueError, RecursionError) as error:  # a plain ValueError for an endless number
         raise RepositoryConfigError(f"not TOML: {error}") from error
     _known(document, ("toolchains", "limits"))
     toolchains = _table(document, "toolchains")
@@ -154,7 +156,10 @@ def _known(table: Mapping[str, object], known: tuple[str, ...], prefix: str = ""
 
 def _shown(text: object) -> str:
     """Text of the file in a message: on one line and not endless."""
-    return repr(text)[1:-1][:80] if isinstance(text, str) else repr(text)[:80]
+    try:
+        return repr(text)[1:-1][:80] if isinstance(text, str) else repr(text)[:80]
+    except ValueError:  # Python shows no number of more than 4300 digits.
+        return "an endless number"
 
 
 def _table(document: Mapping[str, object], name: str) -> dict[str, object]:
@@ -184,8 +189,10 @@ def _limit(name: str, entry: object) -> BoxLimit:
         fields = cast(dict[str, object], entry)
         _known(fields, ("value", "reason"), f"limits.{name}.")
         value, reason = fields.get("value"), fields.get("reason")
-    if type(value) is not int or value <= 0:
-        raise RepositoryConfigError(f"`limits.{name}` must be a positive whole number")
+    if type(value) is not int or not 0 < value <= _MAX_INTEGER:
+        raise RepositoryConfigError(
+            f"`limits.{name}` must be a positive whole number of at most 64 bits"
+        )
     if reason is not None and (not isinstance(reason, str) or len(reason) > _MAX_REASON):
         raise RepositoryConfigError(
             f"the reason of `limits.{name}` must be a text of at most {_MAX_REASON} characters"

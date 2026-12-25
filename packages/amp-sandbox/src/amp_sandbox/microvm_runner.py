@@ -522,7 +522,7 @@ class Runner:
             policy = read_start_file(git_dir, start, MICROBOX_POLICY, max_bytes=_MAX_POLICY_BYTES)
             text = (policy or b"").decode("utf-8")
             existing = tomllib.loads(text)
-        except (StartFileError, UnicodeDecodeError, tomllib.TOMLDecodeError, RecursionError) as e:
+        except (StartFileError, ValueError, RecursionError) as e:
             raise RepositoryConfigError(
                 f"its limits cannot be added to {MICROBOX_POLICY}: {e}"
             ) from e
