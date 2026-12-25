@@ -234,6 +234,59 @@ def test_a_run_nobody_asks_about_gives_its_room_back(
     asyncio.run(scenario())
 
 
+def test_a_process_recorder_s_reports_are_stored_once_and_in_order(make_store: MakeStore) -> None:
+    async def scenario() -> None:
+        store = make_store(60)
+        assert await store.last_report("r") == 0
+        assert (await store.read("r", None, 0)).recording == "none"
+
+        assert await store.append_reports("r", ["1", "2"], after=0, last=2, ended=False)
+        # The answer to that was lost, and it comes again.
+        assert not await store.append_reports("r", ["1", "2"], after=0, last=2, ended=False)
+        assert await store.last_report("r") == 2
+        assert (await store.read("r", None, 0)).recording == "open"
+
+        await store.append("r", lines("model"))
+        # A report can be no entry.
+        assert await store.append_reports("r", [], after=2, last=4, ended=True)
+        page = await store.read("r", None, 0)
+        assert (page.entries, page.recording) == (["1", "2", "model"], "ended")
+        assert await store.last_report("r") == 4
+        assert (await store.read("r", page.stream, 3)).recording == "ended"
+        assert await store.last_report("another-run") == 0
+
+    asyncio.run(scenario())
+
+
+def test_a_process_recorder_s_reports_take_the_run_s_room(
+    make_store: MakeStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(run_log_store, "MAX_PENDING_BYTES", 1000)
+    monkeypatch.setattr(run_log_store, "MAX_RUN_BYTES", 1600)
+
+    async def refused(store: RunLogStore, size: int, after: int) -> str:
+        with pytest.raises(RunLogFullError) as full:
+            await store.append_reports("r", ["x" * size], after=after, last=9, ended=True)
+        return full.value.full
+
+    async def scenario() -> None:
+        store = make_store(60)
+        assert await store.append_reports("r", ["x" * 700], after=0, last=1, ended=False)
+        assert await refused(store, 301, 1) == "waiting"
+        assert await refusal(store, "r", 301) == "waiting"
+        page = await store.read("r", None, 0)
+        # Nothing of a refused report counts.
+        assert (page.recording, await store.last_report("r")) == ("open", 1)
+
+        await store.read("r", page.stream, 1)
+        assert await store.append_reports("r", ["x" * 500], after=1, last=2, ended=False)
+        assert await refused(store, 401, 2) == "run"
+        monkeypatch.setattr(run_log_store, "MAX_ALL_BYTES", 600)
+        assert await refused(store, 101, 2) == "all"
+
+    asyncio.run(scenario())
+
+
 def test_a_page_has_a_size_and_at_least_one_entry(
     make_store: MakeStore, monkeypatch: pytest.MonkeyPatch
 ) -> None:
