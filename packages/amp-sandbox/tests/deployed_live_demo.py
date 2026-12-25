@@ -41,6 +41,19 @@ MODEL_HOST = "api.anthropic.com"
 #: The demo maps only the scripted agent's image to its sandbox image (wrangler.demo.jsonc).
 SCRIPTED = replace(AGENT, name="scripted", image="scripted")
 KEY_PATTERN = KEY_HUNT_PATTERN
+#: Cloudflare refuses Python's default User-Agent on workers.dev (403, "error code: 1010")
+#: before a request reaches the Worker.
+USER_AGENT = "amp-live-demo-contract-test"
+
+
+@pytest.fixture(scope="module", autouse=True)
+def named_client() -> Generator[None]:
+    """Every urllib request of this module names itself, ContainerBackend's included."""
+    opener = urllib.request.build_opener()
+    opener.addheaders = [("User-Agent", USER_AGENT)]
+    urllib.request.install_opener(opener)
+    yield
+    urllib.request.install_opener(urllib.request.build_opener())
 
 
 def _required(name: str) -> str:
@@ -277,11 +290,12 @@ class TestDeployedPage:
         )
         try:
             with urllib.request.urlopen(request, timeout=30) as answer:  # noqa: S310 - the demo
-                status = answer.status
+                status, body = answer.status, answer.read().decode()
         except urllib.error.HTTPError as error:
-            status = error.code
-        # 503 when the kill switch is on: then nothing starts either.
-        assert status in (403, 503)
+            status, body = error.code, error.read().decode()
+        # The Worker's own refusals only: Cloudflare answers 403 too, and a 503 "busy" comes
+        # after Turnstile. "stopped" is the kill switch: then nothing starts either.
+        assert (status, json.loads(body)["error"]) in {(403, "turnstile"), (503, "stopped")}
 
     def test_the_sandbox_api_refuses_without_its_token(self, demo_url: str) -> None:
         status, _, _ = _get(f"{demo_url}/v1/sandboxes")

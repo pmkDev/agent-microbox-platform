@@ -102,7 +102,8 @@ Fastest: the Cloudflare dashboard → Storage & databases → Workers KV → `am
 | `workers/sandbox/test/demo-parts.test.ts` | T1 | Turnstile verification fails closed; tracing off without keys, never failing a run; alerts to Slack and without a webhook; a failed run frees its slot |
 | `packages/amp-pii-service/tests/test_live_demo.py` | T1 | the PII service's demo configuration: the Worker's token from the environment only, at least 32 characters, not combined with service accounts; an HTTPS upstream trusted through the given CA only; no visitor text in its log |
 | `packages/amp-sandbox/tests/test_scenario_workspace.py`, `packages/amp-cli/tests/test_live_demo_tasks.py` | T1 | the demo's workspace bundle and scripts are `amp run`'s |
-| `packages/amp-sandbox/tests/deployed_live_demo.py` | after each deploy, in CI | the egress contract against the deployed Worker (above) |
+| `packages/amp-sandbox/tests/deployed_live_demo.py` | after each deploy, in CI | the egress contract against the deployed Worker (above); its requests carry a `User-Agent` of their own, because Cloudflare refuses Python's default one on `workers.dev` (error 1010) |
+| `packages/amp-sandbox/tests/test_deployed_live_demo_client.py` | T1 | that the contract test's requests get past that check, against a stub |
 
 Before it was committed, the demo Worker also ran under local `wrangler dev` (without the PII container, whose image build needs network access the session did not have) with a stub upstream: `deployed_live_demo.py` passed against it (7 of 7, also with the kill switch on), scenarios (a) and (b) passed through the public API and `DemoRun`, (d)'s script produced a patch through the demo's metered handler, and a call naming another model got the demo handler's `403`, which shows that `RunSandbox` installs the demo's `ModelOutbound`.
 
