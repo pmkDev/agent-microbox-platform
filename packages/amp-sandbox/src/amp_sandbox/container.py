@@ -6,7 +6,8 @@ Worker; this class only speaks the Worker's HTTP API (docs/container-backend.md)
 - ``start`` sends the base commit as a git bundle with the run, the caller's or one made
   here, on the driving side (:mod:`amp_sandbox.workspace`); the container has no network to
   fetch it. A base commit the repository does not have fails here, before any sandbox
-  exists.
+  exists. One with a repository config is refused: lite mode has no toolchains and no
+  limits to set, and a run must not go on as if it had.
 - ``exec`` blocks until the agent exits or the wall-clock limit ends it.
 - ``collect`` returns the patch, the event file the Worker wrote (its outbound handlers
   record every denial) and the run summary.
@@ -32,6 +33,7 @@ from amp_sandbox.backend import (
     ExecResult,
     PiiCounts,
     RunOutputs,
+    RunRefusedError,
     RunRequest,
     RunStatus,
     RunSummary,
@@ -81,6 +83,8 @@ class ContainerBackend:
         }
         with workspace_bundle(request, self.max_bundle_bytes) as bundle:
             status, data = self._call("POST", "/v1/sandboxes", _StartBody(fields, bundle))
+        if status == 422 and _error(data) == "repository_config":
+            raise RunRefusedError(RunStatus.POLICY_REJECTED, _message(status, data))
         if status != 201:
             raise BackendError(f"the Worker did not start a sandbox: {_message(status, data)}")
         sandbox = _field(data, "sandbox", str)
@@ -238,6 +242,10 @@ def _pii(data: object) -> PiiCounts | None:
     if type(requests) is not int or type(detections) is not int or requests < 1 or detections < 0:
         raise BackendError("the Worker's pii counts are not a request count and a detection count")
     return PiiCounts(model_requests=requests, detections=detections)
+
+
+def _error(data: object) -> object:
+    return cast(dict[str, object], data).get("error") if isinstance(data, dict) else None
 
 
 def _message(status: int, data: object) -> str:

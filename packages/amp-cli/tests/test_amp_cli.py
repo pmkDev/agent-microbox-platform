@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 from amp_cli.main import main
 from amp_sandbox.fake import FakeBackend
+from amp_sandbox.repository_config import CONFIG_NAME, EXAMPLE
 from amp_sandbox_service.app import create_app
 from amp_sandbox_service.storage import InMemoryObjectStore
 from starlette.testclient import TestClient
@@ -292,6 +293,46 @@ def test_amp_run_repository_leaves_uncommitted_changes_out_and_says_so(
     assert "+new\n" in patch
     for left_out in ("changed", "staged.txt", "folder"):
         assert left_out not in patch
+
+
+def test_amp_run_repository_shows_a_repository_without_a_config_how_to_write_one(
+    amp: Amp, repository: Repository
+) -> None:
+    # Not committed, so not in force: only the start commit counts.
+    (repository.path / CONFIG_NAME).write_text(EXAMPLE)
+
+    code, out, err = amp(
+        "run", "--agent", "claude-code", "--repository", str(repository.path), "--task", "true"
+    )
+
+    assert code == 0, err
+    assert json.loads(out)["status"] == "succeeded"
+    assert f"the start commit has no {CONFIG_NAME}" in err
+    assert EXAMPLE in err
+
+    repository.commit(CONFIG_NAME, EXAMPLE)
+    code, out, err = amp(
+        "run", "--agent", "claude-code", "--repository", str(repository.path), "--task", "true"
+    )
+
+    # Which versions there are, the platform says. This backend has none.
+    assert code == 11
+    assert "available: none" in json.loads(out)["error"]
+    assert "the start commit has no" not in err
+
+
+def test_amp_run_repository_refuses_a_config_with_a_mistake_before_the_hand_over(
+    amp: Amp, repository: Repository
+) -> None:
+    repository.commit(CONFIG_NAME, "[packages]\nonline_scripts = []\n")
+
+    code, out, err = amp(
+        "run", "--agent", "claude-code", "--repository", str(repository.path), "--task", "true"
+    )
+
+    assert (code, out) == (2, "")
+    assert f"amp: {CONFIG_NAME}: `packages` is reserved" in err
+    assert amp.client.get("/v1/runs").json() == []
 
 
 #: Everything the box holds: every file, and every object of every git repository.

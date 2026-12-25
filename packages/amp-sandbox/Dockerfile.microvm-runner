@@ -1,8 +1,7 @@
 # The microVM backend's run image (full mode): the runner (amp_sandbox.microvm_runner), the
 # pinned, signed microbox CLI, the microsandbox runtime msb with its libkrunfw, cosign
-# (microbox checks every agent image's signature with it, INV-02; built from source) and
-# git. Build from the
-# repository root:
+# (microbox checks every agent image and toolchain with it, INV-02, INV-04; built from
+# source) and git. Build from the repository root:
 #
 #   docker build -f packages/amp-sandbox/Dockerfile.microvm-runner -t amp-microvm-runner .
 #
@@ -88,13 +87,16 @@ RUN python3 -c 'import hashlib, os, sys, urllib.request; \
     && ln -s "$library" "/opt/microsandbox/lib/libkrunfw.so.$abi" \
     && ln -s "libkrunfw.so.$abi" /opt/microsandbox/lib/libkrunfw.so \
     && rm -f /tmp/microsandbox.tar.gz /tmp/msb /tmp/libkrunfw.so.*
-# The microbox CLI image of agent-microbox v0.1.0, by digest, is signed keyless by its
+# The microbox CLI image of agent-microbox v0.2.0, by digest, is signed keyless by its
 # release workflow at that tag: checked here before its binary is copied below.
+# 2026-12-25: v0.2.0 (2026-12-25) is younger than 3 days, allowed by the maintainer for this
+# version only: it is AMP's own release, and the first with the toolchain bundles (ticket
+# #53). AGENTS.md, Pins.
 COPY --from=cosign /usr/local/bin/cosign /usr/local/bin/cosign
 RUN cosign verify \
-      --certificate-identity https://github.com/pmkDev/agent-microbox/.github/workflows/release.yml@refs/tags/v0.1.0 \
+      --certificate-identity https://github.com/pmkDev/agent-microbox/.github/workflows/release.yml@refs/tags/v0.2.0 \
       --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-      ghcr.io/pmkdev/microbox-cli@sha256:63fdf7aeb518ef3c126ced1e5dd71baea9422b5777138197506e9d4e846dec5a \
+      ghcr.io/pmkdev/microbox-cli@sha256:f4fcef38c4835c528482d5c5a00cce87a1798f49065d33c7867e92de9e7c80ea \
       >/dev/null
 
 FROM docker.io/library/python:3.13.18-slim-trixie@sha256:608ead88b4be5e5f73e861b3fc7cc07076c9565a907051140a252e4d7be36534
@@ -103,9 +105,10 @@ FROM docker.io/library/python:3.13.18-slim-trixie@sha256:608ead88b4be5e5f73e861b
 RUN apt-get update \
     && apt-get install -y --no-install-recommends git \
     && rm -rf /var/lib/apt/lists/*
-# agent-microbox v0.1.0's microbox binary (linux x86_64, glibc >= 2.39, libgcc_s): the
-# release that holds the amp-forwarder profile. Verified in the downloads stage.
-COPY --from=ghcr.io/pmkdev/microbox-cli:v0.1.0@sha256:63fdf7aeb518ef3c126ced1e5dd71baea9422b5777138197506e9d4e846dec5a /usr/local/bin/microbox /usr/local/bin/microbox
+# agent-microbox v0.2.0's microbox binary (linux x86_64, glibc >= 2.39, libgcc_s): the
+# release that holds the amp-forwarder profile and the toolchain bundles. Verified in the
+# downloads stage.
+COPY --from=ghcr.io/pmkdev/microbox-cli:v0.2.0@sha256:f4fcef38c4835c528482d5c5a00cce87a1798f49065d33c7867e92de9e7c80ea /usr/local/bin/microbox /usr/local/bin/microbox
 COPY --from=downloads /opt/microsandbox /opt/microsandbox
 COPY --from=cosign /usr/local/bin/cosign /usr/local/bin/cosign
 COPY --from=build /opt/amp/venv /opt/amp/venv

@@ -40,7 +40,7 @@ from amp_sandbox.backend import BackendError, RunRequest, SandboxGoneError
 #: The one ref of a bundle: the run's base commit.
 BASE_REF = "refs/amp/base"
 #: What a workspace may unpack to. The box's disk (5 GiB by default) holds it twice, and
-#: the run pod's volume (12 GiB) as often again.
+#: the run pod's volume (24 GiB) as often again.
 MAX_UNPACKED_BYTES = 1024 * 1024 * 1024
 MAX_FILES = 200_000  # directories included
 #: How long unpacking may take. In lite mode the service gives up on a start after 300 s, and

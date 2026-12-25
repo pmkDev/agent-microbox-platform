@@ -1,0 +1,21 @@
+"""What ``amp run --repository`` says about the repository config before it hands over."""
+
+from typing import TextIO
+
+from amp_sandbox.repository_config import CONFIG_NAME, EXAMPLE, read_repository_config
+
+from amp_cli.handover import StartCommit
+
+
+def check_repository_config(start: StartCommit, err: TextIO) -> None:
+    """Show how to write the config when ``start`` has none: the run goes on, with what the
+    agent's image has. Raises RepositoryConfigError for one the platform would refuse, before
+    anything is packed; which toolchains and how high limits it offers, only it knows."""
+    if read_repository_config(start.objects.parent, start.commit) is not None:
+        return
+    print(
+        f"amp: the start commit has no {CONFIG_NAME}, so the agent gets no toolchain beyond its"
+        f" image's. To give it one, commit a {CONFIG_NAME} at the root of the repository, such"
+        f" as:\n\n{EXAMPLE}",
+        file=err,
+    )

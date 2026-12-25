@@ -232,12 +232,12 @@ def test_the_agent_image_decides_the_microbox_image_and_the_agent_uid(
 def test_the_run_pods_size_decides_what_a_repository_can_raise_its_limits_to(
     config: MicroVMConfig,
 ) -> None:
-    larger = dataclasses.replace(config, memory_limit="10Gi", work_size_limit="24576Mi")
+    smaller = dataclasses.replace(config, memory_limit="5Gi", work_size_limit="12288Mi")
 
+    assert config.max_limits == {"vcpus": 8, "memory_mib": 8192, "disk_mib": 17408}
     # The box's default size is always there.
-    assert config.max_limits == {"vcpus": 8, "memory_mib": 4096, "disk_mib": 5120}
-    assert larger.max_limits == {"vcpus": 8, "memory_mib": 8192, "disk_mib": 17408}
-    assert run_input(larger, REQUEST, 60_000)["max_limits"] == larger.max_limits
+    assert smaller.max_limits == {"vcpus": 8, "memory_mib": 4096, "disk_mib": 5120}
+    assert run_input(config, REQUEST, 60_000)["max_limits"] == config.max_limits
 
 
 def test_the_runner_reads_what_the_backend_writes(config: MicroVMConfig, tmp_path: Path) -> None:

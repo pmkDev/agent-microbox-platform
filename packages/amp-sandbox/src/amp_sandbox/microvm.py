@@ -133,8 +133,8 @@ class MicroVMConfig:
     #: The claim in the run namespace on the hand-over storage.
     handover_claim: str = "amp-handover"
     setup_allowance_s: int = 900
-    memory_limit: str = "6Gi"
-    work_size_limit: str = "12Gi"
+    memory_limit: str = "10Gi"
+    work_size_limit: str = "24Gi"
     owner: str = "amp-sandbox-service"
 
     def __post_init__(self) -> None:
