@@ -136,6 +136,24 @@ def test_what_is_not_such_a_toml_file_is_refused(text: str) -> None:
     assert refusal(text)
 
 
+@pytest.mark.parametrize("number", ["9" * 5000, "0x" + "f" * 5000], ids=["decimal", "hex"])
+@pytest.mark.parametrize(
+    "entry",
+    [
+        "[limits]\nvcpus = {}",
+        '[limits]\nvcpus = {{ value = {}, reason = "r" }}',
+        "[toolchains]\npython = {}",
+        "[toolchains]\npython = [{}]",
+    ],
+)
+def test_an_endless_number_is_refused_like_any_mistake(entry: str, number: str) -> None:
+    """Python turns no decimal number of more than 4300 digits into an integer, nor a larger
+    one back into text; either is a plain ValueError."""
+    said = refusal(entry.format(number))
+
+    assert len(said) < 300
+
+
 def test_no_text_of_the_file_can_forge_a_line_of_a_message() -> None:
     assert "\n" not in refusal('"a\\n[done]" = 1\n')
 

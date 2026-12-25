@@ -306,6 +306,9 @@ def test_microboxs_refusal_of_a_version_is_the_runs(
             ".microbox.toml sets limits",
         ),
         ({"amp": "[limits]\nvcpus = 1\n", "microbox": "[limits\n"}, ".microbox.toml"),
+        # More digits than Python turns into an integer.
+        ({"amp": f"[limits]\nvcpus = {'9' * 5000}\n"}, ".amp.toml"),
+        ({"amp": "[limits]\nvcpus = 1\n", "microbox": f"x = {'9' * 5000}\n"}, ".microbox.toml"),
     ],
 )
 def test_a_refused_config_ends_the_run_before_microbox(
