@@ -8,11 +8,12 @@ import itertools
 import json
 from collections.abc import Generator
 from contextlib import contextmanager
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from amp_conformance import serve_asgi
 from amp_mock_model import create_app as create_mock_app
+from amp_pii_service.detection import Finding
 from amp_pii_service.langfuse_traces import LangfuseRunTracer
 from amp_pii_service.pseudonyms import PATTERN
 from amp_pii_service.testing import Recorder, ServePii, recording
@@ -109,6 +110,116 @@ def test_langfuse_gets_only_the_pseudonymized_form_of_what_the_log_holds_in_clea
     assert f"I am {first}, mail " in sent
     assert "Write to " in sent
     assert '\\"tool\\": \\"mail\\"' in sent or '\\"tool\\":\\"mail\\"' in sent
+
+
+_THINKING = {"type": "thinking", "signature": "s"}
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        pytest.param([{**_THINKING, "thinking": "PLANTED"}], id="thinking-in-a-user-turn"),
+        pytest.param(
+            [{**_THINKING, "thinking": "So:\nPLANTED"}], id="thinking-after-an-escaped-line-break"
+        ),
+        pytest.param(
+            [result("toolu_1", [{**_THINKING, "thinking": "PLANTED"}])], id="thinking-in-a-result"
+        ),
+        pytest.param({"note": "PLANTED"}, id="an-object-as-content"),
+        pytest.param([text("Hi."), {"type": "text", "text": {"PLANTED": 1}}], id="an-object-key"),
+        pytest.param(None, id="a-turn-that-is-a-string"),
+    ],
+)
+def test_what_reaches_the_model_unscanned_does_not_reach_langfuse(
+    content: Any, serve_pii: ServePii
+) -> None:
+    """The box decides what it sends: also shapes that the PII service passes on as they are,
+    and those that the model API then refuses."""
+    planted = f"She is {PLANTED[0]}, mail {PLANTED[1]}, phone {PLANTED[2]}."
+
+    def planting(value: Any) -> Any:
+        return json.loads(json.dumps(value).replace("PLANTED", planted))
+
+    mock = create_mock_app(fixtures=[], reply=lambda _: [text("Ok.")])
+    with (
+        serve_asgi(mock) as upstream,
+        tracing() as (tracer, traced),
+        serve_pii(upstream, run_tracer=tracer) as pii,
+    ):
+        agent = Agent(pii)
+        turn = planted if content is None else {"role": "user", "content": planting(content)}
+        agent.messages = [{"role": "user", "content": "Hello."}, cast(Any, turn)]
+        agent.send()
+        [call] = traced.calls(1)
+        logged = json.dumps(entries(pii), ensure_ascii=False)
+
+    sent = json.dumps(call, ensure_ascii=False)
+    for value in PLANTED:
+        assert value not in sent, value
+        assert value in logged, value
+    assert "Hello." in sent
+
+
+def test_a_tool_call_that_was_cut_off_is_not_in_langfuse_as_it_came(serve_pii: ServePii) -> None:
+    """Its input is a piece of JSON then, in which no name is found after an escape."""
+    piece = '{"note": "So:\\nErika Mustermann'
+    delta = {"type": "input_json_delta", "partial_json": piece}
+    events: list[dict[str, Any]] = [
+        {
+            "type": "content_block_start",
+            "index": 0,
+            "content_block": {"type": "tool_use", "id": "toolu_1", "name": "note", "input": {}},
+        },
+        {"type": "content_block_delta", "index": 0, "delta": delta},
+    ]
+
+    async def breaking_off(scope: Any, receive: Any, send: Any) -> None:
+        headers = [(b"content-type", b"text/event-stream")]
+        await send({"type": "http.response.start", "status": 200, "headers": headers})
+        body = "".join(f"data: {json.dumps(event)}\n\n" for event in events)
+        await send({"type": "http.response.body", "body": body.encode()})
+
+    with (
+        serve_asgi(breaking_off) as upstream,
+        tracing() as (tracer, traced),
+        serve_pii(upstream, run_tracer=tracer) as pii,
+    ):
+        agent = Agent(pii, stream=True)
+        agent.messages = [{"role": "user", "content": "Go."}]
+        agent.send()
+        [call] = traced.calls(1)
+        [logged] = entries(pii, "tool_call")
+
+    assert logged["input"] == piece
+    assert "toolu_1" in json.dumps(call)
+    assert "Mustermann" not in json.dumps(call)
+
+
+def test_tracing_a_run_changes_nothing_of_what_the_model_gets(serve_pii: ServePii) -> None:
+    """What is found only in a trace gets no pseudonym in the run."""
+
+    class OnlyAlone:
+        """Takes a word for a name if there is nothing else in the text."""
+
+        def detect(self, text: str) -> list[Finding]:
+            return [Finding(0, 4, "PERSON", "en", 1.0)] if text == "mail" else []
+
+    call: dict[str, Any] = {"type": "tool_use", "id": "toolu_1", "name": "mail", "input": {}}
+    script = iter(([call], [text("Ok.")]))
+    received = Recorder()
+    mock = create_mock_app(fixtures=[], reply=lambda _: next(script))
+    with (
+        serve_asgi(recording(mock, received)) as upstream,
+        tracing() as (tracer, traced),
+        serve_pii(upstream, run_tracer=tracer, detector=OnlyAlone()) as pii,
+    ):
+        agent = Agent(pii)
+        agent.call(text("Go."))
+        [first] = traced.calls(1)
+        agent.call(result("toolu_1", "The mail is sent."))
+
+    assert "[[PERSON_" in json.dumps(first)
+    assert received.bodies[1]["messages"][-1]["content"][0]["content"] == "The mail is sent."
 
 
 def test_a_runs_calls_are_one_trace_and_carry_no_key(serve_pii: ServePii) -> None:
