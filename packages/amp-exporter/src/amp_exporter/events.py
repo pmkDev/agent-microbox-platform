@@ -252,8 +252,9 @@ class RunMetadata:
     run_id: str
     scenario: str | None
     pii: PiiCounts | None = None
-    #: A caller stopped the run, which agent-microbox's outputs do not know.
-    stopped: bool = False
+    #: The run's status as the run interface shows it, which can differ from its agent's in
+    #: agent-microbox's outputs. None in metadata written before AMP recorded it.
+    status: str | None = None
 
 
 def parse_run_metadata(data: bytes) -> RunMetadata:
@@ -262,8 +263,7 @@ def parse_run_metadata(data: bytes) -> RunMetadata:
     It is AMP's own object, not agent-microbox's, so it has its own version field
     (``amp_run_metadata``); fields the exporter does not use are ignored. ``pii``, when
     present, holds the run's PII counts (:class:`PiiCounts`): only runs whose model calls
-    went through the PII service have them. ``stopped`` is there, and true, when a caller
-    stopped the run.
+    went through the PII service have them.
     """
     text = "\n".join(_decode_lines(data))
     where = "run metadata"
@@ -285,12 +285,10 @@ def parse_run_metadata(data: bytes) -> RunMetadata:
         not isinstance(scenario, str) or not _SCENARIO.fullmatch(scenario)
     ):
         _reject(RejectReason.INVALID_RECORD, f"{where}: scenario is not a short lower-case name")
-    stopped = record.get("stopped", False)
-    if not isinstance(stopped, bool):
-        _reject(RejectReason.INVALID_RECORD, f"{where}: stopped is not true or false")
+    status = _str(record, "status", where) if "status" in record else None
     pii = record.get("pii")
     if pii is None:
-        return RunMetadata(run_id, scenario, stopped=stopped)
+        return RunMetadata(run_id, scenario, status=status)
     if not isinstance(pii, dict):
         _reject(RejectReason.INVALID_RECORD, f"{where}: pii is not an object")
     counts = cast(dict[str, object], pii)
@@ -298,4 +296,4 @@ def parse_run_metadata(data: bytes) -> RunMetadata:
     detections = _count(counts, "detections", f"{where}, pii")
     if requests == 0 or requests > _MAX_COUNT or detections > _MAX_COUNT:
         _reject(RejectReason.INVALID_RECORD, f"{where}: pii counts out of range")
-    return RunMetadata(run_id, scenario, PiiCounts(requests, detections), stopped)
+    return RunMetadata(run_id, scenario, PiiCounts(requests, detections), status)

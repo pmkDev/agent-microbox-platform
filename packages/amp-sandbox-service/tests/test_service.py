@@ -89,6 +89,7 @@ def test_a_runs_scenario_is_stored_as_run_metadata_beside_its_outputs(
         "run_id": run["run_id"],
         "scenario": "forbidden-host",
         "agent": "claude-code",
+        "status": "succeeded",
     }
     # The run summary stays exactly agent-microbox's: the scenario is AMP's, not the box's.
     assert "scenario" not in json.loads(stored(store, run, "summary"))
@@ -431,7 +432,7 @@ def test_stopping_a_run_destroys_its_sandbox_and_leaves_the_others_alone(
     assert client.get(f"/v1/runs/{bad}/outputs/log").status_code == 200
     # For the exporter: the summary, agent-microbox's own, has no such status.
     assert json.loads(stored(store, run, "summary"))["status"] == "internal_error"
-    assert json.loads(stored(store, run, "metadata"))["stopped"] is True
+    assert json.loads(stored(store, run, "metadata"))["status"] == "stopped"
     assert wait_for(client, good)["status"] == "succeeded"
     # Runs start as before.
     after = client.post("/v1/runs", json=run_body(workspace)).json()["run_id"]
@@ -439,7 +440,10 @@ def test_stopping_a_run_destroys_its_sandbox_and_leaves_the_others_alone(
 
 
 def test_a_run_that_waits_for_its_turn_is_stopped_at_once(
-    client: TestClient, backend: FakeBackend, workspace: tuple[str, str]
+    client: TestClient,
+    backend: FakeBackend,
+    store: InMemoryObjectStore,
+    workspace: tuple[str, str],
 ) -> None:
     # As many as the service runs at once.
     running = started(client, backend, *[run_body(workspace, "sleep 60")] * 2)
@@ -448,7 +452,10 @@ def test_a_run_that_waits_for_its_turn_is_stopped_at_once(
     response = client.post(f"/v1/runs/{waiting}/stop")
 
     assert response.json() == {"run_id": waiting, "status": "stopped"}
-    assert client.get(f"/v1/runs/{waiting}").json()["status"] == "stopped"
+    run = client.get(f"/v1/runs/{waiting}").json()
+    assert run["status"] == "stopped"
+    # Counted like any other, although it left nothing else.
+    assert json.loads(stored(store, run, "metadata"))["status"] == "stopped"
     assert {client.get(f"/v1/runs/{run_id}").json()["status"] for run_id in running} == {"running"}
 
 
@@ -650,6 +657,26 @@ def test_the_exporter_counts_a_run_ended_during_its_checks_as_the_service_shows_
     assert run["status"] == {"stop": "stopped", "kill": "killed"}[end]
     # Counted once it has ended: a counter never takes back what it said.
     assert meanwhile == {}
+
+
+def test_a_stop_while_the_end_is_written_down_is_in_what_is_written(
+    agents_file: Path, backend: FakeBackend, workspace: tuple[str, str]
+) -> None:
+    answers: list[int] = []
+
+    class StopsAtTheLastMoment(InMemoryObjectStore):
+        def put(self, key: str, data: bytes) -> None:
+            super().put(key, data)
+            if key.endswith("/run.json") and json.loads(data)["status"] == "succeeded":
+                answers.append(client.post(f"/v1/{key.removesuffix('/run.json')}/stop").status_code)
+
+    store = StopsAtTheLastMoment()
+    app = create_app(agents_file=agents_file, backend=backend, store=store)
+    with TestClient(app, base_url="http://127.0.0.1") as client:
+        run = wait_for(client, client.post("/v1/runs", json=run_body(workspace)).json()["run_id"])
+
+    assert answers == [202]
+    assert run["status"] == json.loads(stored(store, run, "metadata"))["status"] == "stopped"
 
 
 class PiiCountingBackend(FakeBackend):

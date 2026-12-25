@@ -3,14 +3,15 @@
 :class:`RunHistoryCollector` reads every stored run on :meth:`~RunHistoryCollector.refresh`
 and serves the result on each scrape. The metrics are recomputed from the whole history each
 time, so reading a run twice never counts it twice, and counters only grow because stored
-runs are only added.
+runs are only added. A run that has not ended (its agent has, its checks have not) counts
+under no status yet, because that can still change.
 
 A run whose event file, summary or run metadata is rejected by the parser contributes
 nothing but one ``amp_exporter_parse_errors_total`` sample: its other records are not
 guessed at.
 
 Runs with a scenario (AMP's run metadata) also feed the drift baselines (:mod:`drift`),
-except those that a caller stopped: how long they took says nothing about the agent.
+except those that somebody ended: how long they took says nothing about the agent.
 """
 
 from collections import Counter
@@ -39,8 +40,9 @@ from amp_exporter.events import (
 from amp_exporter.labels import OTHER, BoundedLabel, sanitize_destination, sanitize_secret
 from amp_exporter.store import FileTooLargeError, RunStore
 
-#: The status of a run that a caller stopped; only AMP's run metadata says so.
-STOPPED = "stopped"
+#: What only AMP's run metadata says of a run: it goes on, or somebody ended it.
+RUNNING = "running"
+ENDED_BY_SOMEBODY = ("stopped", "killed")
 # agent-microbox's run statuses (docs/configuration.md, `microbox run`), and AMP's own.
 # Others are "(other)".
 STATUSES = (
@@ -56,7 +58,7 @@ STATUSES = (
     "toolchain_rejected",
     "packages_rejected",
     "internal_error",
-    STOPPED,
+    *ENDED_BY_SOMEBODY,
 )
 DENIAL_KINDS = ("dns", "tcp")
 # Seconds; a run has 30 minutes by default and 60 at most, agent-microbox's setup 10 minutes.
@@ -144,8 +146,8 @@ class RunHistoryCollector(Collector):
                 RejectReason.SUMMARY_MISMATCH, "summary and run_finished disagree"
             )
         status = finished.status if finished else summary.status if summary else None
-        if metadata is not None and metadata.stopped:
-            status = STOPPED
+        if metadata is not None and metadata.status is not None:
+            status = None if metadata.status == RUNNING else metadata.status
         duration = finished.duration_ms if finished else None
         scenario = metadata.scenario if metadata is not None else None
         pii = metadata.pii if metadata is not None else None
@@ -197,7 +199,8 @@ class _History:
         # Counted before folding into "(other)", so it stays exact past the label limit.
         reached = {sanitize_destination(host) for host in hosts}
         self._seen_hosts.update(reached)
-        if run.scenario is not None and events.finished is not None and run.status != STOPPED:
+        by_itself = run.status is not None and run.status not in ENDED_BY_SOMEBODY
+        if run.scenario is not None and events.finished is not None and by_itself:
             # Scenarios past the label limit share no baseline: "(other)" mixes them.
             scenario = self._scenarios.admit(run.scenario)
             if scenario != OTHER:

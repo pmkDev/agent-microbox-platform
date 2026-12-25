@@ -10,9 +10,9 @@ Each run goes through the SandboxBackend (start, exec, collect, destroy) on a
 worker thread; its patch, event file and run summary go to the run store (a volume, not
 MinIO: :mod:`amp_sandbox_service.storage`) under
 ``runs/<run id>/``, next to AMP's run metadata (``run.json``: the scenario the run
-belongs to, which drift baselines are kept per, and, for a run whose model requests the
-PII service scanned, how many there were and how many PII values it detected in them; and
-that a caller stopped it, because agent-microbox knows no such status).
+belongs to, which drift baselines are kept per; the run's status, because a run can end
+otherwise than its agent did; and, for a run whose model requests the PII service scanned,
+how many there were and how many PII values it detected in them).
 The event file and the run summary stay exactly agent-microbox's; the metadata is AMP's
 own. So is the run log (:mod:`amp_sandbox_service.run_log`), which is stored while the run goes
 on.
@@ -49,6 +49,7 @@ from amp_sandbox.backend import (
     AgentDefinition,
     BackendError,
     CheckResult,
+    PiiCounts,
     RunOutputs,
     RunRefusedError,
     RunRequest,
@@ -267,6 +268,8 @@ class _Run:
     log: RunLog | None = None
     #: What the checks came to, once they have run. Their output is only in the store.
     checks: list[dict[str, object]] = field(default_factory=lambda: [])
+    #: Of its agent's model requests, if any passed the PII service.
+    pii: PiiCounts | None = None
     #: The kill switch ended it; otherwise ``request.stopped`` says that a caller did.
     killed: bool = False
     #: Its place in the queue for a worker.
@@ -507,6 +510,9 @@ class _Runs:
 
     def _store_outputs(self, run: _Run, outputs: RunOutputs) -> None:
         prefix = f"runs/{run.request.run_id}"
+        run.pii = outputs.pii
+        # First: until the run has ended, the exporter must not take the agent's status for it.
+        self._store_metadata(run, RUNNING)
         keys: dict[str, str | None] = {"patch": None}
         if outputs.patch:
             keys["patch"] = f"{prefix}/patch.diff"
@@ -516,24 +522,27 @@ class _Runs:
         summary = json.dumps(outputs.summary.to_json()).encode()
         self._store.put(f"{prefix}/summary.json", summary)
         keys["summary"] = f"{prefix}/summary.json"
+        with self._lock:
+            run.outputs = {**run.outputs, **keys}
+
+    def _store_metadata(self, run: _Run, status: str) -> None:
         metadata: dict[str, object] = {
             "amp_run_metadata": RUN_METADATA_VERSION,
             "run_id": run.request.run_id,
             "scenario": run.submission.scenario,
             "agent": run.request.agent.name,
+            "status": status,
         }
-        if run.stopped and not run.killed:
-            metadata["stopped"] = True
-        if outputs.pii is not None:
+        if run.pii is not None:
             # Counts only (the exporter's PII detection rate): no value, no entity type.
             metadata["pii"] = {
-                "model_requests": outputs.pii.model_requests,
-                "detections": outputs.pii.detections,
+                "model_requests": run.pii.model_requests,
+                "detections": run.pii.detections,
             }
-        self._store.put(f"{prefix}/run.json", json.dumps(metadata).encode())
-        keys["metadata"] = f"{prefix}/run.json"
+        key = f"runs/{run.request.run_id}/run.json"
+        self._store.put(key, json.dumps(metadata).encode())
         with self._lock:
-            run.outputs = {**run.outputs, **keys}
+            run.outputs = {**run.outputs, "metadata": key}
 
     def _store_checks(self, run: _Run, results: tuple[CheckResult, ...]) -> None:
         key = f"runs/{run.request.run_id}/checks.jsonl"
@@ -554,15 +563,31 @@ class _Runs:
             run.outputs = {**run.outputs, "checks": key}
 
     def _finish(self, run: _Run, status: RunStatus, error: str | None) -> None:
-        with self._lock:
-            if run.killed:
-                run.status, run.exit_code = KILLED, int(RunStatus.INTERNAL_ERROR)
-                run.error = "stopped by amp kill"
-            elif run.stopped:
-                run.status, run.exit_code = STOPPED, int(RunStatus.INTERNAL_ERROR)
-                run.error = "stopped by request" + (f", but: {error}" if error else "")
-            else:
-                run.status, run.exit_code, run.error = status.label, int(status), error
+        """Store how ``run`` ended, and only then show it."""
+        while True:
+            ended = _ended(run, status, error)
+            if run.outputs["metadata"] is not None or ended[0] in (STOPPED, KILLED):
+                try:
+                    self._store_metadata(run, ended[0])
+                except Exception as failure:
+                    # The run has ended all the same; only the exporter does not learn it.
+                    _LOG.warning("run %s: cannot store its status: %s", run.request.run_id, failure)
+            with self._lock:
+                # A stop or a kill that came meanwhile was accepted, so it counts.
+                if _ended(run, status, error) == ended:
+                    run.status, run.exit_code, run.error = ended
+                    return
+
+
+def _ended(run: _Run, status: RunStatus, error: str | None) -> tuple[str, int, str | None]:
+    """The final status, exit code and error of ``run``, whose last step ended with ``status``
+    and ``error``."""
+    if run.killed:
+        return KILLED, int(RunStatus.INTERNAL_ERROR), "stopped by amp kill"
+    if run.stopped:
+        but = f", but: {error}" if error else ""
+        return STOPPED, int(RunStatus.INTERNAL_ERROR), f"stopped by request{but}"
+    return status.label, int(status), error
 
 
 def create_app(
