@@ -24,7 +24,8 @@ from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from typing import cast
 
-from packaging.markers import Marker
+from packaging.markers import Marker, UndefinedEnvironmentName
+from packaging.specifiers import SpecifierSet
 from packaging.tags import compatible_tags, cpython_tags
 from packaging.utils import canonicalize_name, parse_sdist_filename, parse_wheel_filename
 from packaging.version import Version
@@ -49,6 +50,13 @@ _CRATES_IO = frozenset(
 _GLIBC_MINOR = 41
 _LEGACY_MANYLINUX = {17: "manylinux2014", 12: "manylinux2010", 5: "manylinux1"}
 _DIGEST_BYTES = {"sha256": 32, "sha384": 48, "sha512": 64}
+_EXACT_PYTHON = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(?:(?:a|b|rc)[0-9]+)?")
+#: What a marker may ask that nobody can answer here: which of the repository's extras and groups
+#: is meant (uv asks it for those that conflict), and which kernel the box will have.
+_OPEN = r"\b(?:extra|platform_release|platform_version)\b"
+_COMPARED = r"\s*(?:[<>=!~]+|not\s+in\b|in\b)\s*"
+_QUOTED = r'"[^"]*"'
+_OPEN_COMPARISON = re.compile(rf"{_OPEN}{_COMPARED}{_QUOTED}|{_QUOTED}{_COMPARED}{_OPEN}")
 _FILE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._+!-]{0,254}")
 _CRATE = re.compile(r"[A-Za-z0-9_-]{1,64}")
 _CRATE_VERSION = re.compile(r"[0-9][0-9A-Za-z.+-]{0,127}")
@@ -105,7 +113,7 @@ def locked_packages(
             found.update(dict.fromkeys(packages))
         except LockfileError as error:
             raise LockfileError(f"{shown(path)}: {error}") from None
-        except (ValueError, RecursionError) as error:
+        except (ValueError, RecursionError, UndefinedEnvironmentName) as error:
             reason = shown(str(error)) or type(error).__name__
             raise LockfileError(f"{shown(path)} cannot be read: {reason}") from None
         if len(found) > MAX_PACKAGES:
@@ -122,11 +130,17 @@ def shown(text: object, length: int = 200) -> str:
 
 
 def _python(document: Table, python: str) -> Iterator[LockedPackage]:
+    if not _EXACT_PYTHON.fullmatch(python):
+        raise LockfileError(
+            f'`toolchains.python` is "{shown(python)}", which is no exact version such as'
+            ' "3.13.18", so nothing says which files fit'
+        )
+    environment = _environment(python)
+    _check_environment(document, python, environment)
     entries = [_table(entry, "a package") for entry in _list(document, "package")]
     by_name: dict[str, list[Table]] = {}
     for entry in entries:
         by_name.setdefault(_text(entry, "name"), []).append(entry)
-    environment = _environment(python)
     tags = {tag: rank for rank, tag in enumerate(_tags(python))}
     chosen: dict[str, Table] = {}
     seen: set[tuple[int, str]] = set()
@@ -136,6 +150,19 @@ def _python(document: Table, python: str) -> Iterator[LockedPackage]:
             # What a developer of the repository can install: every extra and group.
             own = _table(entry.get("optional-dependencies", {}), "`optional-dependencies`")
             waiting += [(entry, ""), *((entry, extra) for extra in own)]
+
+    def want(dependency: Table, extras: str) -> None:
+        if _needed(dependency, environment):
+            target = _target(dependency, by_name, environment)
+            waiting.append((target, ""))
+            waiting.extend((target, str(named)) for named in _list(dependency, extras))
+
+    # The groups of a workspace whose root is no project: no package has them.
+    manifest = _table(document.get("manifest", {}), "`manifest`")
+    groups = _table(manifest.get("dependency-groups", {}), "`manifest.dependency-groups`")
+    for group in groups.values():
+        for item in _items(group, "a dependency group"):
+            want(_table(item, "a dependency"), "extras")
     while waiting:
         entry, extra = waiting.pop()
         if (id(entry), extra) in seen:
@@ -148,14 +175,50 @@ def _python(document: Table, python: str) -> Iterator[LockedPackage]:
                 f" ({_version(chosen[name])} and {_version(entry)})"
             )
         for dependency in _dependencies(entry, extra):
-            marker = dependency.get("marker")
-            if marker is not None and not Marker(str(marker)).evaluate(environment):
-                continue
-            target = _target(dependency, by_name)
-            waiting.append((target, ""))
-            waiting += [(target, str(named)) for named in _list(dependency, "extra")]
+            want(dependency, "extra")
     for name in sorted(chosen):
         yield _distribution(chosen[name], tags)
+
+
+def _check_environment(document: Table, python: str, environment: Mapping[str, str]) -> None:
+    """Refuse a lockfile that was not made for the box: uv leaves out what its own environments
+    do not need."""
+    wanted = document.get("requires-python")
+    if wanted is not None and not SpecifierSet(str(wanted)).contains(python, prereleases=True):
+        raise LockfileError(f"it needs Python {shown(wanted)}, and `toolchains.python` is {python}")
+    supported = _list(document, "supported-markers")
+    if supported and not any(_holds(str(marker), environment) for marker in supported):
+        raise LockfileError("it is not for Linux x86_64 with the toolchain's Python")
+
+
+def _holds(marker: str, environment: Mapping[str, str]) -> bool | None:
+    """Whether ``marker`` holds in the box, or None when that hangs on what is not known here.
+
+    A marker has ``and`` and ``or`` but no ``not``. So when it comes out the same with all of its
+    open comparisons true and with all of them false, they do not matter."""
+    text = str(Marker(marker))
+    answers = {
+        Marker(_OPEN_COMPARISON.sub(f'os_name {compared} "posix"', text)).evaluate(
+            dict(environment)
+        )
+        for compared in ("==", "!=")
+    }
+    if len(answers) > 1 or re.search(_OPEN, re.sub(_QUOTED, "", _OPEN_COMPARISON.sub("", text))):
+        return None
+    return answers.pop()
+
+
+def _needed(dependency: Table, environment: Mapping[str, str]) -> bool:
+    marker = dependency.get("marker")
+    if marker is None:
+        return True
+    holds = _holds(str(marker), environment)
+    if holds is None:
+        raise LockfileError(
+            f"nothing says whether {shown(_text(dependency, 'name'))} is needed: that depends on"
+            f" `{shown(marker)}`. Extras or groups that conflict are not supported"
+        )
+    return holds
 
 
 def _is_own(entry: Table) -> bool:
@@ -178,7 +241,9 @@ def _dependencies(entry: Table, extra: str) -> Iterator[Table]:
             yield _table(dependency, "a dependency")
 
 
-def _target(dependency: Table, by_name: Mapping[str, list[Table]]) -> Table:
+def _target(
+    dependency: Table, by_name: Mapping[str, list[Table]], environment: Mapping[str, str]
+) -> Table:
     """The one package that ``dependency`` means; the lockfile says which when there are more."""
     name = _text(dependency, "name")
     matching = [
@@ -189,9 +254,18 @@ def _target(dependency: Table, by_name: Mapping[str, list[Table]]) -> Table:
             for key in ("version", "source")
         )
     ]
+    if len(matching) > 1:
+        # A group of the workspace's root does not name the version. Each one says where it counts.
+        matching = [entry for entry in matching if _counts_in(entry, environment)]
     if len(matching) != 1:
         raise LockfileError(f"it does not say which {shown(name)} a package depends on")
     return matching[0]
+
+
+def _counts_in(entry: Table, environment: Mapping[str, str]) -> bool:
+    markers = _list(entry, "resolution-markers")
+    # One that is not decided counts, so that the package is refused as ambiguous.
+    return not markers or any(_holds(str(m), environment) is not False for m in markers)
 
 
 def _distribution(entry: Table, tags: Mapping[object, int]) -> LockedPackage:
