@@ -148,7 +148,7 @@ amp follow "$logged"
 python3 - "$scratch/log.jsonl" "$name" <<'EOF'
 import json, sys
 text = open(sys.argv[1]).read()
-entries = [json.loads(line) for line in text.splitlines()]
+entries = [json.loads(line) for line in text.split("\n") if line]
 assert [e["type"] for e in entries] == ["user_message", "model_message"], entries
 assert [e["sequence"] for e in entries] == [1, 2], entries
 assert all(sys.argv[2] in e["text"] for e in entries), entries

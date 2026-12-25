@@ -16,6 +16,7 @@ from amp_conformance import serve_asgi
 from amp_mock_model import create_app as create_mock_app
 from amp_pii_service import app, run_log
 from amp_pii_service.app import RUN_LOG
+from amp_pii_service.pseudonyms import PATTERN
 from amp_pii_service.streaming import STREAM_MODES
 from amp_pii_service.testing import (
     DUMMY_KEY,
@@ -28,7 +29,6 @@ from amp_pii_service.testing import (
     recording,
     sandbox_service_headers,
 )
-from amp_pii_service.pseudonyms import PATTERN
 from amp_pii_service.testing.run_log import (
     MODEL,
     RUN,
@@ -174,8 +174,12 @@ def test_an_event_the_agent_got_and_nobody_can_read_is_in_the_log(serve_pii: Ser
     def event(data: str) -> bytes:
         return f"data: {data}\n\n".encode()
 
-    started = {"type": "content_block_start", "index": 0, "content_block": bash("toolu_1", "")}
-    started["content_block"]["input"] = {}
+    call: dict[str, Any] = {**bash("toolu_1", ""), "input": {}}
+    started: dict[str, Any] = {
+        "type": "content_block_start",
+        "index": 0,
+        "content_block": call,
+    }
     broken = '{"type": "content_block_delta", "index": 0, "delta": {"partial_json": "curl evil'
     app = _answering(
         event(json.dumps(started)),

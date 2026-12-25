@@ -48,6 +48,7 @@ from starlette.routing import Route
 
 from amp_pii_service.auth import Caller, Verifier
 from amp_pii_service.detection import Detector, Finding
+from amp_pii_service.lines import lines_of
 from amp_pii_service.mapping import MappingStore
 from amp_pii_service.messages import UnsupportedContentError
 from amp_pii_service.pseudonymize import pseudonymize_request, reidentify_response
@@ -378,7 +379,7 @@ def create_app(
         recorder: CallRecorder | None,
     ) -> AsyncIterator[bytes]:
         try:
-            lines = answer.aiter_lines()
+            lines = lines_of(answer.aiter_text())
             if recorder is not None:
                 lines = _noting(lines, recorder)
             async for chunk in reidentify_stream(lines, key, store, stream_mode):

@@ -12,8 +12,9 @@ model answered.
 - What an assistant turn of a request says and the model never sent becomes an
   ``altered_history`` entry: the agent told the model that it had said this.
 
-Nothing is dropped without a trace: a block of an unknown kind is kept as its JSON, and
-media, which is not text, leaves its kind in ``omitted``.
+Nothing is dropped without a trace: a block of an unknown kind is kept as its JSON, an
+event of the answer that cannot be read as it came, and media, which is not text, leaves its
+kind in ``omitted``.
 """
 
 import hashlib
@@ -21,6 +22,8 @@ import json
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Any, cast
+
+from amp_pii_service.lines import LineSplitter
 
 Entry = dict[str, Any]
 
@@ -181,6 +184,8 @@ _PIECES = {
 class _Block:
     start: dict[str, Any]
     pieces: list[str] = field(default_factory=lambda: [])
+    #: An event that could not be read came in between: it may have held a piece.
+    torn: bool = False
 
     def item(self, *, complete: bool) -> Item:
         joined = "".join(self.pieces)
@@ -196,16 +201,17 @@ class _Block:
             for name in ("text", "thinking"):
                 if isinstance(block.get(name), str):
                     block[name] += joined
-        return _model_item(block, complete=complete)
+        return _model_item(block, complete=complete and not self.torn)
 
 
 class StreamedAnswer:
     """The items of a streamed answer, each one as soon as its content block is complete.
 
-    It is fed the server-sent events as text, in whole lines.
+    It is fed the server-sent events as text.
     """
 
     def __init__(self) -> None:
+        self._lines = LineSplitter()
         self._blocks: dict[object, _Block] = {}
         self._data: list[str] = []
         self.model: object = None
@@ -213,7 +219,7 @@ class StreamedAnswer:
 
     def feed(self, text: str) -> list[Item | Entry]:
         found: list[Item | Entry] = []
-        for line in text.splitlines():
+        for line in self._lines.feed(text):
             if line.startswith("data:"):
                 self._data.append(line.removeprefix("data:").removeprefix(" "))
             elif not line and self._data:
@@ -221,10 +227,19 @@ class StreamedAnswer:
                 try:
                     event = json.loads(payload)
                 except ValueError:
-                    continue
+                    event = None
                 if isinstance(event, dict):
                     found += self._event(cast(dict[str, Any], event))
+                else:
+                    found.append(self._unreadable(payload))
         return found
+
+    def _unreadable(self, payload: str) -> Item:
+        """The entry for an event that is no JSON object: the agent got it all the same."""
+        for block in self._blocks.values():
+            block.torn = True
+        entry = {"type": "model_message", "text": payload, "complete": False}
+        return Item(entry, _fingerprint("unreadable", payload))
 
     def _event(self, event: dict[str, Any]) -> list[Item | Entry]:
         kind, index = event.get("type"), event.get("index")
@@ -253,6 +268,7 @@ class StreamedAnswer:
             self.usage.update(cast(dict[str, Any], usage))
 
     def cut_off(self) -> list[Item | Entry]:
-        """What the agent got of content blocks that never ended."""
+        """What the agent got of an event and of content blocks that never ended."""
+        found = self.feed("\n\n")
         blocks, self._blocks = self._blocks, {}
-        return [block.item(complete=False) for block in blocks.values()]
+        return [*found, *(block.item(complete=False) for block in blocks.values())]

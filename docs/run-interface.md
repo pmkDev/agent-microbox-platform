@@ -174,7 +174,7 @@ Stored when the run has ended. An output the run does not have is `null` in the 
 
 The run log is the ordered record of what happened in a run, for people who follow it and for programs. The platform writes it from the traffic between the agent and the model, which passes the [PII service](../packages/amp-pii-service/README.md) in every mode. The agent cannot write to it, so what an agent prints is not in it. [ADR-0017](adr/0017-run-log-from-the-model-traffic.md) has the reasons and the limits.
 
-`GET /v1/runs/<run id>/log` answers the entries from the start, and `?from=<sequence>` those from this sequence number on, as JSON lines. An answer can end before the log does: it holds about 4 MiB at most, but at least one entry if there is one. To follow a run from any moment on:
+`GET /v1/runs/<run id>/log` answers the entries from the start, and `?from=<sequence>` those from this sequence number on, as JSON lines. Only a line feed ends a line: U+2028 and its like, which some languages also take for a line break, can stand in an entry as they are. An answer can end before the log does: it holds about 4 MiB at most, but at least one entry if there is one. To follow a run from any moment on:
 
 1. Read the run's `status`.
 2. Read the log from the sequence number after the last one you have, until an answer is empty.

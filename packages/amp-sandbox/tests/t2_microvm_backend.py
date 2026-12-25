@@ -791,7 +791,7 @@ class TestRunLog:
             assert status() == "succeeded"
             kept = httpx2.get(f"{url}/v1/runs/{run_id}/outputs/log", timeout=60).text
 
-        assert [json.loads(line) for line in kept.splitlines()] == entries
+        assert [json.loads(line) for line in kept.split("\n") if line] == entries
         said = [
             {k: v for k, v in entry.items() if k not in ("ts", "run_id", "schema_version")}
             for entry in entries

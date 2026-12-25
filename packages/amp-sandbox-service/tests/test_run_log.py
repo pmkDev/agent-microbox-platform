@@ -61,7 +61,7 @@ class Platform:
         answer = self.client.get(f"/v1/runs/{run_id}/log{query}")
         assert answer.status_code == 200, answer.text
         assert answer.headers["content-type"].split(";")[0] == "application/jsonl"
-        return [json.loads(line) for line in answer.text.splitlines()]
+        return [json.loads(line) for line in answer.text.split("\n") if line]
 
 
 def wait_until(condition: Callable[[], bool], seconds: float = 20) -> bool:
@@ -148,7 +148,7 @@ def test_a_run_is_followed_live_and_whoever_joins_late_sees_it_from_the_start(
     assert {(e["schema_version"], e["run_id"]) for e in whole} == {(1, run_id)}
     assert run["status"] == "succeeded"
     assert run["outputs"]["log"] is not None
-    assert [json.loads(line) for line in kept.text.splitlines()] == whole
+    assert [json.loads(line) for line in kept.text.split("\n") if line] == whole
 
 
 def test_what_is_said_just_before_a_run_ends_is_in_its_log_when_it_has_ended(
