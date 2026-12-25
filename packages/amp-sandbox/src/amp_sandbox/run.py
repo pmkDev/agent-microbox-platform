@@ -3,7 +3,13 @@
 from collections.abc import Generator
 from contextlib import contextmanager
 
-from amp_sandbox.backend import RunOutputs, RunRequest, SandboxBackend, SandboxId
+from amp_sandbox.backend import (
+    RunOutputs,
+    RunRequest,
+    SandboxBackend,
+    SandboxGoneError,
+    SandboxId,
+)
 
 
 @contextmanager
@@ -19,5 +25,8 @@ def open_sandbox(backend: SandboxBackend, request: RunRequest) -> Generator[Sand
 def execute_run(backend: SandboxBackend, request: RunRequest) -> RunOutputs:
     """Run ``request`` start to finish and return its outputs. The sandbox is gone after."""
     with open_sandbox(backend, request) as sandbox:
+        if request.stopped.is_set():
+            # A kill that came while the backend started it did not see this sandbox yet.
+            raise SandboxGoneError("killed before the task ran")
         backend.exec(sandbox)
         return backend.collect(sandbox)

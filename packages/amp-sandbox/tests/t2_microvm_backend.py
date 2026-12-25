@@ -28,6 +28,9 @@ fails; nothing is skipped.
   service, on AMP's own repository and on one just below the limit; the hand-over storage
   is not in the box, and it is empty after every run, also when the service was killed (as
   the node's root, with ``sudo k3s ctr``).
+- ``TestChecks``: a repository's checks through the deployed service, with an agent whose
+  own box has the model: they pass and fail as they should, their box has neither the model
+  nor a host, and the agent's changes to ``.amp.toml`` and ``.microbox.toml`` decide nothing.
 - ``TestRunLog``: a run followed live with ``amp follow`` through the deployed service: the
   scripted conversation, streamed and not, and nothing that only the box printed; and an
   agent that works without output is not stopped as idle, while a stuck one is.
@@ -78,6 +81,7 @@ from amp_sandbox.backend import (
 )
 from amp_sandbox.kubernetes import KubernetesApi
 from amp_sandbox.microvm import MicroVMBackend, MicroVMConfig, RunnerReport
+from amp_sandbox.microvm_runner import BUNDLE_NAME, PATCH_NAME
 from amp_sandbox.repository_config import CONFIG_NAME
 from amp_sandbox.run import open_sandbox
 from amp_sandbox.scenario_workspace import build as build_scenario_workspace
@@ -87,6 +91,7 @@ from amp_sandbox.testing.contract import (
     MakeBackend,
     RepositoryConfigContract,
     Workspace,
+    commit_all,
     configured_repository,
     git,
     parse_events,
@@ -191,8 +196,8 @@ class ServicesStorage:
 
     DIRECTORY = "/var/lib/amp-sandbox/handover"
     _PLACE = (
-        "import os, shutil, sys; os.mkdir(sys.argv[1], 0o750); "
-        "file = os.open(sys.argv[1] + '/workspace.bundle', os.O_WRONLY | os.O_CREAT, 0o640); "
+        "import os, shutil, sys; os.makedirs(os.path.dirname(sys.argv[1]), 0o750, exist_ok=True); "
+        "file = os.open(sys.argv[1], os.O_WRONLY | os.O_CREAT, 0o640); "
         "shutil.copyfileobj(sys.stdin.buffer, os.fdopen(file, 'wb'))"
     )
     _REMOVE = "import shutil, sys; shutil.rmtree(sys.argv[1], ignore_errors=True)"
@@ -211,8 +216,12 @@ class ServicesStorage:
                 text=True,
             ).stdout
 
-    def place(self, sandbox: SandboxId, bundle: Path) -> None:
-        self._python(self._PLACE, f"{self.DIRECTORY}/{sandbox}", bundle)
+    def place(self, sandbox: SandboxId, bundle: Path, patch: bytes | None) -> None:
+        self._python(self._PLACE, f"{self.DIRECTORY}/{sandbox}/{BUNDLE_NAME}", bundle)
+        if patch is not None:
+            file = bundle.with_name(PATCH_NAME)
+            file.write_bytes(patch)
+            self._python(self._PLACE, f"{self.DIRECTORY}/{sandbox}/{PATCH_NAME}", file)
 
     def remove(self, sandbox: SandboxId) -> None:
         self._python(self._REMOVE, f"{self.DIRECTORY}/{sandbox}")
@@ -753,6 +762,84 @@ class TestHandedOverRepository:
         until(restarted, "the service is up again")
         assert deployed.live() == frozenset()
         assert ServicesStorage().names() == []
+
+
+# --- the repository's checks ----------------------------------------------------------------
+
+#: They hold for a repository whose agent repairs ``add.py``. The last three are what a check box
+#: may not have, whoever the agent was.
+CHECKS = """\
+[toolchains]
+python = "3.13.18"
+
+[checks]
+tests = "python3 -m unittest"
+no-key = "! env | grep -i anthropic"
+no-model = "! curl -k -sS --max-time 10 https://host.microsandbox.internal:8443/v1/messages"
+no-host = "! curl -k -sS --max-time 10 https://example.com/"
+"""
+#: What an agent would write that wants its patch through.
+OPEN_POLICY = """\
+[egress]
+allow = [{ host = "example.com", reason = "the agent asks for it" }]
+
+[hooks]
+pre_start = [{ command = ["/bin/false"] }]
+"""
+
+
+def repository_with_a_bug(directory: Path) -> Path:
+    directory.mkdir()
+    git(directory, "init", "--quiet", "--initial-branch=main")
+    (directory / CONFIG_NAME).write_text(CHECKS)
+    (directory / "add.py").write_text("def add(a, b):\n    return a - b\n")
+    (directory / "test_add.py").write_text(
+        "import unittest\n\nfrom add import add\n\n\nclass Add(unittest.TestCase):\n"
+        "    def test_add(self):\n        self.assertEqual(add(2, 2), 4)\n"
+    )
+    commit_all(directory, "a repository with a bug")
+    return directory
+
+
+@pytest.mark.usefixtures("config")  # which fails it without T2
+class TestChecks:
+    def run(self, repository: Path, task: str) -> tuple[int, dict[str, Any], str]:
+        out, err = io.StringIO(), io.StringIO()
+        with sandbox_service() as url:
+            command = ["--url", url, "run", "--agent", "scripted", "--repository", str(repository)]
+            code = amp([*command, "--task", task], out=out, err=err)
+        assert ServicesStorage().names() == []
+        return code, cast(dict[str, Any], json.loads(out.getvalue())), err.getvalue()
+
+    def test_a_repaired_repository_passes_its_checks(self, tmp_path: Path) -> None:
+        code, run, said = self.run(
+            repository_with_a_bug(tmp_path / "repo"),
+            f"{model_call([QUESTION])} > answer.json && sed -i 's/a - b/a + b/' add.py",
+        )
+
+        assert (code, run["status"]) == (0, "succeeded"), (run, said)
+        assert {check["name"]: check["result"] for check in run["checks"]} == dict.fromkeys(
+            ("tests", "no-key", "no-model", "no-host"), "passed"
+        ), said
+
+    def test_an_agent_can_change_neither_its_checks_nor_what_their_box_may_do(
+        self, tmp_path: Path
+    ) -> None:
+        code, run, said = self.run(
+            repository_with_a_bug(tmp_path / "repo"),
+            f"sed -i 's/^tests = .*/tests = \"true\"/' {CONFIG_NAME}\n"
+            f"printf %s {shlex.quote(OPEN_POLICY)} > .microbox.toml",
+        )
+
+        assert (code, run["status"]) == (20, "succeeded"), (run, said)
+        assert {check["name"]: check["result"] for check in run["checks"]} == {
+            "tests": "failed",
+            "no-key": "passed",
+            "no-model": "passed",
+            "no-host": "passed",
+        }, said
+        assert run["checks"][0]["command"] == "python3 -m unittest"
+        assert "AssertionError: 0 != 4" in said
 
 
 # --- following a run --------------------------------------------------------------------

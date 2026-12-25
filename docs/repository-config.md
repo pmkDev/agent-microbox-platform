@@ -1,17 +1,20 @@
 # Repository config
 
-`.amp.toml` at the root of a repository names the toolchains its agents need and can raise the limits of the box ([ADR-0018](adr/0018-repository-config.md), spec: [Repository config](spec/repository-runs.md#repository-config)). With it, `amp run --repository` works on the repository as it is; AMP needs to know nothing about its language.
+`.amp.toml` at the root of a repository names the toolchains its agents need, the checks that an agent's patch has to pass, and can raise the limits of the box ([ADR-0018](adr/0018-repository-config.md), spec: [Repository config](spec/repository-runs.md#repository-config)). With it, `amp run --repository` works on the repository as it is; AMP needs to know nothing about its language.
 
 ```toml
 [toolchains]
 python = "3.13.18"
 node = "22.24.0"
 
+[checks]
+tests = "python3 -m unittest"
+
 [limits]
 memory_mib = { value = 8192, reason = "linking the workspace needs it" }
 ```
 
-The file is optional. Without it the agent has what its image has and the box its default size, and `amp run --repository` shows an example to start from.
+The file is optional. Without it the agent has what its image has and the box its default size, nothing checks the patch, and `amp run --repository` shows an example to start from.
 
 ## Which file counts
 
@@ -31,6 +34,18 @@ A version that is not offered ends the run before its box starts (`toolchain_rej
 
 Packages are not installed: the box has no internet, so a build that needs packages the repository does not contain fails until [#55](https://github.com/pmkDev/agent-microbox-platform/issues/55).
 
+## `[checks]`
+
+`<name> = "<command>"`: when the agent has succeeded with a patch, the platform runs these commands on it, in the order of the file, and a command passes when it exits with 0 ([ADR-0019](adr/0019-checks-in-a-second-sandbox.md)). Each runs with `/bin/sh -c` at the root of the repository. A name has at most 64 characters of `a-z`, `0-9`, `-` and `_`, and starts with a letter or digit; a command has at most 4,096 bytes; there are at most 20 checks.
+
+- **In a fresh box.** The agent's box is gone. The second one has the start commit with the patch, the same toolchains and the same size.
+- **Without model and network.** A check reaches no model and no host, and has no key, whatever the agent could reach. Hosts, secrets and hooks of a [`.microbox.toml`](#next-to-microboxtoml) do not apply to it.
+- **The start commit's commands.** An agent that changes `[checks]` changes nothing about its own run. It can still change the tests that a command runs, and code under test can fake its own result: read the patch.
+- **One after the other, in one box.** A check sees what the one before it left in the workspace. Processes it leaves running are ended.
+- **With one time limit for all of them**, the platform's for a run (30 minutes unless the operator sets another), of which up to three minutes are kept for the box itself. The check that runs when the time is used up is stopped and has `timed_out`, with what it printed so far; those after it do not start.
+
+A patch that does not pass is kept. The results are in [the run](run-interface.md#checks), and [`amp run`](sandbox-service.md#amp) prints them, with the last 100 lines of a check that did not pass, and exits with 20.
+
 ## `[limits]`
 
 | Key | Default | Highest |
@@ -47,7 +62,7 @@ A config with a mistake ends the run before its box starts (`policy_rejected`, e
 
 - **An unknown key**, so that a typing error is never silently without effect.
 - **`packages`**: reserved for packages that may run their install scripts online, each with a reason. No package may do so yet.
-- **`checks`**: reserved for the repository's own checks, which AMP does not run yet ([#54](https://github.com/pmkDev/agent-microbox-platform/issues/54)).
+- **A check** with another name than [described above](#checks), without a command, or one too many.
 - **`limits.wall_clock`**: a repository cannot set the time limit yet ([#58](https://github.com/pmkDev/agent-microbox-platform/issues/58)); every run has the platform's.
 - **A version that is not exact**, such as `3.13` as a number or an empty text. `"3.13"` in quotes is a version nobody offers.
 - **A limit** above the default without a reason, or above the highest value.
@@ -61,4 +76,4 @@ A repository can also have [agent-microbox's own project policy](https://github.
 
 ## Lite mode
 
-Lite mode offers no toolchains and no limits yet ([#66](https://github.com/pmkDev/agent-microbox-platform/issues/66)). It refuses a start commit with an `.amp.toml` (`policy_rejected`) rather than run without what the file asks for.
+Lite mode offers no toolchains, no checks and no limits yet ([#66](https://github.com/pmkDev/agent-microbox-platform/issues/66)). It refuses a start commit with an `.amp.toml` (`policy_rejected`) rather than run without what the file asks for.

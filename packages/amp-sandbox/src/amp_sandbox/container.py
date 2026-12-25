@@ -6,8 +6,8 @@ Worker; this class only speaks the Worker's HTTP API (docs/container-backend.md)
 - ``start`` sends the base commit as a git bundle with the run, the caller's or one made
   here, on the driving side (:mod:`amp_sandbox.workspace`); the container has no network to
   fetch it. A base commit the repository does not have fails here, before any sandbox
-  exists. One with a repository config is refused: lite mode has no toolchains and no
-  limits to set, and a run must not go on as if it had.
+  exists. One with a repository config is refused: lite mode has no toolchains, no checks and
+  no limits to set, and a run must not go on as if it had.
 - ``exec`` blocks until the agent exits or the wall-clock limit ends it.
 - ``collect`` returns the patch, the event file the Worker wrote (its outbound handlers
   record every denial) and the run summary.
@@ -71,6 +71,8 @@ class ContainerBackend:
         self._timeout_s = request_timeout_s
 
     def start(self, request: RunRequest) -> SandboxId:
+        if request.patch is not None:
+            raise BackendError("lite mode has no check boxes yet")
         fields = {
             "run_id": request.run_id,
             "base_commit": request.base_commit,

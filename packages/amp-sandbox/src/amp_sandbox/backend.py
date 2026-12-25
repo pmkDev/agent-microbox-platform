@@ -10,12 +10,15 @@ implement it; the fake backend stands in for them in T1.
 The outputs have the shape agent-microbox gives them: the event file is JSONL in
 microbox's event schema, the run summary carries microbox's status names and exit
 codes, and the patch is ``git diff --binary`` against the base commit.
+
+A run whose repository names checks gets a second sandbox once its agent has finished, the
+check box: a request with the agent's ``patch`` (:mod:`amp_sandbox.checks`).
 """
 
 import re
 import threading
 from dataclasses import dataclass, field
-from enum import IntEnum
+from enum import IntEnum, StrEnum
 from pathlib import Path
 from typing import NewType, Protocol
 
@@ -68,11 +71,49 @@ class AgentDefinition:
 
 
 @dataclass(frozen=True)
+class Check:
+    """A command that the platform runs on an agent's patch, named by the repository config
+    of the start commit."""
+
+    name: str
+    command: str
+
+
+class CheckStatus(StrEnum):
+    """How a check ended. Only ``passed`` speaks for the patch."""
+
+    PASSED = "passed"
+    FAILED = "failed"
+    TIMED_OUT = "timed_out"
+    ERROR = "error"
+    """The platform could not run it, or did not get its result."""
+
+
+@dataclass(frozen=True)
+class CheckResult:
+    check: Check
+    status: CheckStatus
+    #: The command's exit code, None when it did not exit on its own.
+    exit_code: int | None = None
+    duration_ms: int = 0
+    #: What the command printed, its end when that is too much. Untrusted text.
+    output: str = ""
+    #: How many bytes of the output are missing before it.
+    omitted_bytes: int = 0
+    #: Why there is no result of the command itself.
+    error: str | None = None
+
+
+@dataclass(frozen=True)
 class RunRequest:
     """One run: which agent solves which task on which workspace at which commit.
 
     The workspace is a repository the backend can clone, or one that the caller handed over:
     a git bundle of the base commit (:mod:`amp_sandbox.workspace`), untrusted.
+
+    With a ``patch``, the sandbox is the run's check box instead: it holds the base commit with
+    that patch, it runs the base commit's checks and not the task, and it reaches neither the
+    model nor any host, whatever the agent's profiles allow.
 
     ``stopped`` is set when the run is to end. ``destroy`` ends whatever has a sandbox;
     this ends what a backend does before there is one.
@@ -84,6 +125,7 @@ class RunRequest:
     base_commit: str
     task: str
     workspace_bundle: Path | None = None
+    patch: bytes | None = None
     stopped: threading.Event = field(default_factory=threading.Event, compare=False, repr=False)
 
     def __post_init__(self) -> None:
@@ -161,12 +203,17 @@ class RunOutputs:
 
     ``pii`` is set by a backend whose model path goes through the PII service and only for
     a run with at least one model request the PII service scanned; otherwise None.
+
+    ``checks`` are those that the base commit's repository config names, for the caller to have
+    run on the patch. ``check_results`` are a check box's, as far as it got.
     """
 
     patch: bytes
     events: bytes
     summary: RunSummary
     pii: PiiCounts | None = None
+    checks: tuple[Check, ...] = ()
+    check_results: tuple[CheckResult, ...] = ()
 
 
 class BackendError(Exception):
@@ -204,8 +251,8 @@ class SandboxBackend(Protocol):
 
         A start that fails leaves no sandbox behind. What the backend itself does with the
         workspace is bounded in time, and ends with :class:`SandboxGoneError` once the
-        request is ``stopped``. The request's ``workspace_bundle`` is the backend's from here
-        on: it may move it.
+        request is ``stopped``. The request's ``workspace_bundle`` stays the caller's, which
+        has the run's check box started from it too.
         """
         ...
 

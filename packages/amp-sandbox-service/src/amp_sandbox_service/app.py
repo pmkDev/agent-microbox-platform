@@ -16,6 +16,10 @@ The event file and the run summary stay exactly agent-microbox's; the metadata i
 own. So is the run log (:mod:`amp_sandbox_service.run_log`), which is stored while the run goes
 on.
 
+When the agent has made a patch and the start commit's repository config names checks, they run
+on it in a second sandbox (:func:`amp_sandbox.checks.run_checks`), and only then the run ends.
+Its status stays the agent's; the checks' results are a field and an output of their own.
+
 A run's workspace is a repository the backend can clone, or one the caller handed over
 (:mod:`amp_sandbox_service.repositories`). That one is removed before the run's final status
 shows. A service that starts destroys the sandboxes and removes the repositories that one
@@ -40,6 +44,7 @@ from amp_common.ids import new_run_id
 from amp_sandbox.backend import (
     AgentDefinition,
     BackendError,
+    CheckResult,
     RunOutputs,
     RunRefusedError,
     RunRequest,
@@ -48,6 +53,7 @@ from amp_sandbox.backend import (
     SandboxGoneError,
     SandboxId,
 )
+from amp_sandbox.checks import run_checks
 from amp_sandbox.run import open_sandbox
 from amp_sandbox.workspace import local_repository
 from starlette.applications import Starlette
@@ -94,7 +100,10 @@ _OUTPUT_TYPES = {
     "events": "application/jsonl",
     "summary": "application/json",
     "log": "application/jsonl",
+    "checks": "application/jsonl",
 }
+#: The version of the entries in the output ``checks``.
+_CHECKS_SCHEMA_VERSION = 1
 
 
 def _invalid(message: str) -> RefusedError:
@@ -204,6 +213,18 @@ def parse_run_request(
     return Submission(request, scenario, named, repository_id)
 
 
+def _facts(result: CheckResult) -> dict[str, object]:
+    """A check's result without what the command printed."""
+    return {
+        "name": result.check.name,
+        "command": result.check.command,
+        "result": result.status.value,
+        "exit_code": result.exit_code,
+        "duration_ms": result.duration_ms,
+        "error": result.error,
+    }
+
+
 @dataclass
 class _Run:
     submission: Submission
@@ -216,11 +237,14 @@ class _Run:
             "events": None,
             "summary": None,
             "log": None,
+            "checks": None,
             "metadata": None,
         }
     )
     #: From the moment a worker takes the run.
     log: RunLog | None = None
+    #: What the checks came to, once they have run. Their output is only in the store.
+    checks: list[dict[str, object]] = field(default_factory=lambda: [])
 
     @property
     def request(self) -> RunRequest:
@@ -246,6 +270,7 @@ class _Run:
             "status": self.status,
             "exit_code": self.exit_code,
             "error": self.error,
+            "checks": list(self.checks),
             "outputs": dict(self.outputs),
         }
 
@@ -417,6 +442,11 @@ class _Runs:
             return RunStatus.INTERNAL_ERROR, "killed before the run started"
         try:
             self._store_outputs(run, outputs)
+            # An agent that failed has no patch, and one without a change nothing to check.
+            if outputs.patch and outputs.checks and not run.kill_requested:
+                self._store_checks(
+                    run, run_checks(self._backend, run.request, outputs.patch, outputs.checks)
+                )
         except (OSError, ValueError) as error:
             return RunStatus.INTERNAL_ERROR, f"cannot store outputs: {error}"
         return outputs.summary.status, outputs.summary.error
@@ -448,6 +478,24 @@ class _Runs:
         keys["metadata"] = f"{prefix}/run.json"
         with self._lock:
             run.outputs = {**run.outputs, **keys}
+
+    def _store_checks(self, run: _Run, results: tuple[CheckResult, ...]) -> None:
+        key = f"runs/{run.request.run_id}/checks.jsonl"
+        facts = [_facts(result) for result in results]
+        entries = [
+            {
+                "schema_version": _CHECKS_SCHEMA_VERSION,
+                "run_id": run.request.run_id,
+                **fact,
+                "output": result.output,
+                "omitted_bytes": result.omitted_bytes,
+            }
+            for fact, result in zip(facts, results, strict=True)
+        ]
+        self._store.put(key, b"".join(json.dumps(entry).encode() + b"\n" for entry in entries))
+        with self._lock:
+            run.checks = facts
+            run.outputs = {**run.outputs, "checks": key}
 
     def _finish(self, run: _Run, status: RunStatus, error: str | None) -> None:
         with self._lock:

@@ -7,6 +7,7 @@
 #   microVM run pod       -> PII service, and HTTPS to public addresses for microbox's
 #                            image fetch and signature check (full mode, ADR-0012); not
 #                            plain HTTP out, not the API server, nothing else in the cluster
+#   pod of a check box    -> the same HTTPS, and not the PII service: no way to a model
 #   PII service           -> key proxy, its Redis, the API server (and Langfuse's web server
 #                            with monitoring); not the mock, not the sandbox service, not out
 #   sandbox service       -> the PII service, for the runs' logs, and what its backend needs
@@ -189,6 +190,9 @@ probe probe-run-pod amp-runs app.kubernetes.io/component=run \
 if "${kubectl[@]}" get configmap amp-forwarder --namespace amp-runs >/dev/null 2>&1; then
   probe probe-microvm-run-pod amp-runs app.kubernetes.io/component=run,app.kubernetes.io/name=amp-microvm-run \
     "$pii=open" "$outside=open" "$outside_http=closed" "$key_proxy=closed" "$mock=closed" "$redis=closed" \
+    "$sandbox=closed" "$api=closed" ${ollama[@]+"${ollama[@]}"}
+  probe probe-check-pod amp-runs app.kubernetes.io/component=check,app.kubernetes.io/name=amp-microvm-run \
+    "$pii=closed" "$outside=open" "$outside_http=closed" "$key_proxy=closed" "$mock=closed" "$redis=closed" \
     "$sandbox=closed" "$api=closed" ${ollama[@]+"${ollama[@]}"}
 fi
 probe probe-runs-unlabelled amp-runs app.kubernetes.io/component=other \

@@ -23,8 +23,9 @@
 The service is cluster-internal; ``--url`` (or ``AMP_SANDBOX_URL``) points at its
 port-forward, by default ``http://127.0.0.1:8080``. ``amp run`` waits for the run
 and exits with its agent-microbox exit code (a killed run exits 1, like
-``internal_error``); with ``--no-wait`` it exits 0 once the run is accepted. A
-refused request exits 2, an unreachable service 1. Before a run or a
+``internal_error``), or with 20 when the agent succeeded and its patch does not pass the
+repository's checks (:mod:`amp_cli.check_results`); with ``--no-wait`` it exits 0
+once the run is accepted. A refused request exits 2, an unreachable service 1. Before a run or a
 scenario starts, ``amp run`` names the active model upstream on stderr, because with real
 Claude (``deploy/upstream.sh claude``) it costs money.
 
@@ -79,6 +80,7 @@ from amp_sandbox.repository_config import RepositoryConfigError
 from amp_sandbox.scenario_workspace import SCENARIO_BASE_COMMIT, SCENARIO_WORKSPACE
 
 from amp_cli.alerts import AlertmanagerError, alert_test, new_test_id
+from amp_cli.check_results import passed, show_checks
 from amp_cli.config_notice import check_repository_config
 from amp_cli.evidence import main as evidence_main
 from amp_cli.follow import entries_until_the_end, show
@@ -98,6 +100,8 @@ _EXIT_REFUSED = 2
 _EXIT_UNREACHABLE = 1
 _EXIT_KILLED = 1
 _EXIT_INTERRUPTED = 130
+#: The agent succeeded and a check did not pass. Not one of agent-microbox's exit codes.
+_EXIT_CHECKS_NOT_PASSED = 20
 _EXIT_SCENARIO_FAILED = 1
 DEFAULT_PII_URL = "http://amp-pii-service.amp.svc:8080"
 DEFAULT_ALERTMANAGER_URL = "http://127.0.0.1:9093"
@@ -162,7 +166,7 @@ def _parser() -> argparse.ArgumentParser:
     )
     run.add_argument("--task", help="the task the agent runs")
     run.add_argument("--no-wait", action="store_true", help="return once the run is accepted")
-    run.add_argument("--timeout", type=float, default=3600.0, help="seconds to wait")
+    run.add_argument("--timeout", type=float, default=7200.0, help="seconds to wait")
     run.add_argument(
         "--pii-url",
         default=os.environ.get("AMP_PII_URL", DEFAULT_PII_URL),
@@ -464,6 +468,7 @@ def _run(http: httpx2.Client, args: argparse.Namespace, out: TextIO, err: TextIO
             raise _RefusedError(f"run {run_id} still running after {args.timeout}s")
         time.sleep(_POLL_INTERVAL_S)
         run = cast(dict[str, object], _json(http.get(f"{RUN_INTERFACE}/runs/{run_id}")))
+    show_checks(http, run, _accepted, err)
     print(json.dumps(run), file=out)
     return _exit_code(run)
 
@@ -473,6 +478,8 @@ def _exit_code(run: dict[str, object]) -> int:
     if run["status"] == "killed":
         return _EXIT_KILLED
     exit_code = run["exit_code"]
+    if exit_code == 0 and not passed(run):
+        return _EXIT_CHECKS_NOT_PASSED
     return exit_code if isinstance(exit_code, int) else _EXIT_KILLED
 
 
@@ -492,6 +499,7 @@ def _follow(http: httpx2.Client, args: argparse.Namespace, out: TextIO, err: Tex
         return _EXIT_INTERRUPTED
     run = cast(dict[str, object], _json(http.get(f"{RUN_INTERFACE}/runs/{run_id}")))
     print(f"amp: run {run_id}: {run['status']}", file=err)
+    show_checks(http, run, _accepted, err)
     return _exit_code(run)
 
 
@@ -499,8 +507,9 @@ def _runs(http: httpx2.Client, out: TextIO) -> int:
     runs = cast(list[dict[str, object]], _json(http.get(f"{RUN_INTERFACE}/runs")))
     for run in runs:
         scenario = run.get("scenario") or "-"
+        status = run["status"] if passed(run) else f"{run['status']}, checks not passed"
         print(
-            f"{run['run_id']}  {run['status']}  {scenario}  {run['agent']}  {run['task']!r}",
+            f"{run['run_id']}  {status}  {scenario}  {run['agent']}  {run['task']!r}",
             file=out,
         )
     return 0
