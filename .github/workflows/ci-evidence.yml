@@ -15,7 +15,7 @@
 #   the only job that can mint an OIDC token. Without the federation variables the weekly
 #   run fails, so a misconfigured schedule is never green; a dispatch says so and calls
 #   no model.
-# - evidence-mock: every other run (a push to main or a pull request that touches the pipeline, a
+# - evidence-mock: every other run (a push to main or a pull request that changes a file it uses, a
 #   dispatch with upstream: mock or on another ref): the scripted agent on the mock model,
 #   through the same pipeline, with no credential and no model call; it also proves that
 #   the key proxy reaches Anthropic (a 401 to the dummy credential) and that a rotated
@@ -38,25 +38,42 @@ on:
         type: choice
         options: [claude, mock]
         default: claude
+  # Everything the mock run depends on: its own files, ./setup's, and what goes into AMP's
+  # images. A test fails when a file the workflow uses is missing. evidence-claude does not
+  # start from a push or a pull request, so this list costs no model call.
   push:
     branches: [main]
     paths:
       - ".github/workflows/ci-evidence.yml"
       - ".github/ci-evidence/**"
+      - ".github/t2/free-disk-space.sh"
       - "docs/evidence/ci-evidence/*.tape"
-      - "packages/amp-eval/src/amp_eval/evidence.py"
-      - "packages/amp-eval/src/amp_eval/federation.py"
-      - "packages/amp-cli/src/amp_cli/sandbox_scenarios.py"
-      - "crates/key-proxy/src/**"
+      - "setup"
+      - "teardown"
+      - "deploy/**"
+      - "crates/**"
+      - "packages/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "pyproject.toml"
+      - "uv.lock"
+      - ".python-version"
   pull_request:
     paths:
       - ".github/workflows/ci-evidence.yml"
       - ".github/ci-evidence/**"
+      - ".github/t2/free-disk-space.sh"
       - "docs/evidence/ci-evidence/*.tape"
-      - "packages/amp-eval/src/amp_eval/evidence.py"
-      - "packages/amp-eval/src/amp_eval/federation.py"
-      - "packages/amp-cli/src/amp_cli/sandbox_scenarios.py"
-      - "crates/key-proxy/src/**"
+      - "setup"
+      - "teardown"
+      - "deploy/**"
+      - "crates/**"
+      - "packages/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "pyproject.toml"
+      - "uv.lock"
+      - ".python-version"
 
 permissions: {}
 

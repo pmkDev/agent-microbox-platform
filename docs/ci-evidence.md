@@ -7,7 +7,7 @@ Status: implemented. The mock path ran end to end on CI on 2026-12-20 ([run](htt
 | | |
 |---|---|
 | Workflow | `.github/workflows/ci-evidence.yml` (T3), the pipeline in `.github/ci-evidence/evidence.sh` |
-| When | weekly (Thursdays 05:23 UTC) and on dispatch, on `main` only, for Claude; the mock path on every push to `main` or same-repository pull request that touches the pipeline, and on a mock dispatch or a dispatch on another ref |
+| When | weekly (Thursdays 05:23 UTC) and on dispatch, on `main` only, for Claude; the mock path on every push to `main` or same-repository pull request that changes a file the run depends on ([below](#when-the-mock-path-runs)), and on a mock dispatch or a dispatch on another ref |
 | Required check | no |
 | Runner | GitHub-hosted `ubuntu-24.04` with KVM, `./setup --mode full --no-monitoring` |
 | Scenario | (d), the coding task: `amp run coding-task --agent claude-code` |
@@ -36,6 +36,10 @@ Status: implemented. The mock path ran end to end on CI on 2026-12-20 ([run](htt
 - **The switch with one's own API key works, and the key stays where it belongs** ([real Claude](real-claude.md#with-your-own-api-key)). `type_key.py` types a made-up key at a terminal: Anthropic refuses it with 401, and the mock model stays. Then a stand-in that accepts one dummy key (`api-key-stub.yaml`): scenarios (d) and (b) pass with it, and the dummy key is searched for in every pod's log, the cluster's events and objects, k3s's log, the runs' outputs, every process and the state directory, and found only in its Secret, which `deploy/check-no-real-key.sh` names. Switching back removes it (`probe-own-key.json`).
 - **A rotated credential reaches the key proxy.** A second dummy written to the credential file, as the refresher writes tokens, reaches the running key proxy through the Secret: its log says `credential_reloaded` (`probe-rotation.json`).
 - The watchdog, the summary, the leak check, the upload and the recording, on the mock run's outputs. Its artefact is `ci-evidence-mock`.
+
+### When the mock path runs
+
+The path filters of `push` and `pull_request` name what the run depends on: the workflow and `.github/ci-evidence/`, `./setup` and `./teardown` with all of `deploy/` (the upstream switch and its values files, the shared functions, the charts), what goes into AMP's images (`crates/`, `packages/`, the Cargo and uv files) and the recording's tape. So most pull requests with code run it, about a quarter of an hour on a hosted runner with no credential and no model call; it is not a required check. `packages/amp-eval/tests/test_ci_evidence_workflow.py` follows the workflow's steps through the scripts, the helmfile and the Dockerfiles, and fails when a file it finds there is not named. The filters cannot start `evidence-claude`, which runs on the schedule and by dispatch only.
 
 ## The cost ceiling
 

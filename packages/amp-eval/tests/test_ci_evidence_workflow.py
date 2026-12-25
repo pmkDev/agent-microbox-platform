@@ -2,8 +2,9 @@
 which runs call Claude (main only, in the ``evidence`` environment), that every other run
 uses the mock model and holds no credential, that a fork never runs it, that only the
 real run can mint an OIDC token and the recording's third-party container cannot, and
-what the federation check does without configuration. The job conditions are evaluated,
-and the check's script is run, against the workflow file itself."""
+what the federation check does without configuration, and that a change to any file the
+workflow uses starts it. The job conditions are evaluated, the check's script is run, and
+the files are read from the workflow file itself and what it runs."""
 
 import importlib
 import re
@@ -264,3 +265,128 @@ def test_the_pipeline_gives_only_the_refresher_the_oidc_request_variables() -> N
     assert "--actions-mask" in run[refresher:unset]
     # The refresher's log is printed only when no token came, never uploaded.
     assert "refresher.log" not in script[script.index("collect() {") :]
+
+
+def _tracked() -> set[str]:
+    listed = subprocess.run(  # noqa: S603
+        ["/usr/bin/git", "-C", str(ROOT), "ls-files", "-z"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return set(listed.stdout.split("\0")) - {""}
+
+
+def _named(text: str, folder: str, tracked: set[str]) -> set[str]:
+    """The repository files that a script, a values file or the helmfile names outside its
+    comments, as seen from the root or from its own folder. A chart or another folder below
+    deploy/ counts with everything in it."""
+    found: set[str] = set()
+    for line in text.splitlines():
+        if line.lstrip().startswith("#"):
+            continue
+        for word in re.findall(r"[\w./-]+", re.sub(r"\$\{?AMP_ROOT\}?/", "", line)):
+            word = word.removeprefix("./").rstrip("/.")
+            for path in (word, f"{folder}/{word}"):
+                if path in tracked:
+                    found.add(path)
+                elif path.startswith("deploy/"):
+                    found |= {file for file in tracked if file.startswith(f"{path}/")}
+    return {path for path in found if not _named_but_not_used(path)}
+
+
+def _named_but_not_used(file: str) -> bool:
+    """Named in a script, but the run does not depend on it: a page a message points to,
+    the evidence ./setup records under docs/ (the tape is the one input there), and lite
+    mode's Worker, which full mode does not run."""
+    return file.startswith("workers/") or (file.startswith("docs/") and not file.endswith(".tape"))
+
+
+def _copied_into_the_image(dockerfile: str, tracked: set[str]) -> set[str]:
+    """What the image's build takes from the repository."""
+    found = {f"{dockerfile}.dockerignore"} & tracked
+    for line in (ROOT / dockerfile).read_text(encoding="utf-8").splitlines():
+        words = line.split()
+        if words[:1] not in (["COPY"], ["ADD"]) or words[1].startswith("--from="):
+            continue
+        for source in words[1:-1]:
+            source = source.removeprefix("./").rstrip("/")
+            copied = {f for f in tracked if f == source or f.startswith(f"{source}/")}
+            assert copied, f"{dockerfile}: nothing to copy at {source}"
+            found |= copied
+    return found
+
+
+def _files_the_workflow_uses() -> set[str]:
+    """Followed from the workflow's steps: the scripts they run, what those name, ./setup's
+    helmfile and charts, and what goes into the images ./setup builds."""
+    tracked = _tracked()
+    used = {str(WORKFLOW.relative_to(ROOT))}
+    for job in _jobs().values():
+        for step in job["steps"]:
+            for text in (step.get("run", ""), step.get("with", {}).get("args", "")):
+                used |= _named(str(text), ".", tracked)
+    unread = list(used - {str(WORKFLOW.relative_to(ROOT))})
+    while unread:
+        file = unread.pop()
+        path = Path(file)
+        if path.name.startswith("Dockerfile") and path.suffix != ".dockerignore":
+            found = _copied_into_the_image(file, tracked)
+        elif "templates" not in path.parts and (
+            path.suffix in (".sh", ".yaml", ".gotmpl") or file in ("setup", "teardown")
+        ):
+            found = _named((ROOT / file).read_text(encoding="utf-8"), str(path.parent), tracked)
+        else:
+            continue
+        unread += found - used
+        used |= found
+    return used
+
+
+def _matches(pattern: str, file: str) -> bool:
+    """A path filter of GitHub Actions, as far as this workflow writes them: `**` is
+    anything, `*` anything within one folder."""
+    assert not set(pattern) & set("!?+[]"), f"not understood here: {pattern}"
+    parts = {"**": ".*", "*": "[^/]*"}
+    regex = "".join(parts.get(p, re.escape(p)) for p in re.split(r"(\*\*|\*)", pattern))
+    return re.fullmatch(regex, file) is not None
+
+
+@pytest.mark.parametrize("event", ["push", "pull_request"])
+def test_a_change_to_any_file_the_workflow_uses_starts_it(event: str) -> None:
+    patterns = _workflow()["on"][event]["paths"]
+
+    missed = sorted(
+        file
+        for file in _files_the_workflow_uses()
+        if not any(_matches(pattern, file) for pattern in patterns)
+    )
+
+    assert missed == []
+
+
+def test_the_files_the_workflow_uses_are_found() -> None:
+    # One for each way a file is found, so that a way that stops finding does not pass.
+    assert _files_the_workflow_uses() >= {
+        ".github/ci-evidence/evidence.sh",  # a step runs it
+        "setup",
+        "deploy/upstream.sh",  # a script names it
+        "deploy/lib.sh",
+        "deploy/values/key-proxy-anthropic.yaml",
+        "deploy/values/key-proxy-mock.yaml",
+        "deploy/charts/amp-key-proxy/templates/deployment.yaml",  # a chart of the helmfile
+        "crates/token-refresher/src/main.rs",  # copied into an image
+    }
+
+
+def test_the_runs_are_of_full_mode() -> None:
+    # Why the lite mode Worker (workers/) does not count among the files above.
+    setups = [
+        step["run"]
+        for job in _jobs().values()
+        for step in job["steps"]
+        if "./setup " in str(step.get("run", ""))
+    ]
+
+    assert setups
+    assert all("--mode full " in run for run in setups)
