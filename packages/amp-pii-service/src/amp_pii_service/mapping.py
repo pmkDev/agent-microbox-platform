@@ -5,6 +5,9 @@ only used to replace values with pseudonyms in requests and pseudonyms with valu
 responses. Its TTL is sliding: every use of a session renews it, and a session that is
 idle for the TTL is forgotten as a whole.
 
+A session has room for :data:`MAX_SESSION_BYTES`: the store is everybody's, and an agent can
+make up as many values as it likes. A request that needs more is refused.
+
 Sessions are opaque strings (see :func:`amp_pii_service.app.session_key`); they are
 hashed before they become Redis keys.
 """
@@ -22,6 +25,44 @@ from redis.exceptions import WatchError
 from amp_pii_service.pseudonyms import new_pseudonym
 
 Clock = Callable[[], float]
+#: What the values of one session may take in the store, as :func:`_check_room` counts it:
+#: some 50,000 addresses or names.
+MAX_SESSION_BYTES = 16 * 1024 * 1024
+#: What Redis takes for a value and its pseudonym in both directions, besides their text.
+_VALUE_OVERHEAD = 200
+
+
+class MappingFullError(Exception):
+    """The session has no room for more values."""
+
+
+def _check_room(forward: Mapping[str, str]) -> None:
+    """Raises :class:`MappingFullError` if a session may not have all of ``forward``."""
+    size = sum(
+        2 * (len(value.encode("utf-8", "surrogatepass")) + len(pseudonym)) + _VALUE_OVERHEAD
+        for value, pseudonym in forward.items()
+    )
+    if size > MAX_SESSION_BYTES:
+        raise MappingFullError("the session holds too many different personal values")
+
+
+def _new_pseudonyms(
+    values: Mapping[str, str], forward: Mapping[str, str], reverse: Mapping[str, str]
+) -> dict[str, str]:
+    """Pseudonyms for those of ``values`` (value -> entity type) a session does not know."""
+    new: dict[str, str] = {}
+    taken: set[str] = set()
+    for value, entity_type in values.items():
+        if value in forward:
+            continue
+        pseudonym = new_pseudonym(entity_type)
+        while pseudonym in reverse or pseudonym in taken:
+            pseudonym = new_pseudonym(entity_type)
+        new[value] = pseudonym
+        taken.add(pseudonym)
+    if new:
+        _check_room({**forward, **new})
+    return new
 
 
 class MappingStore(Protocol):
@@ -31,7 +72,8 @@ class MappingStore(Protocol):
         """Give every value (value -> entity type) a pseudonym, keeping existing ones.
 
         Returns the session's whole forward mapping (value -> pseudonym), including
-        values from earlier requests, so the caller can replace those too.
+        values from earlier requests, so the caller can replace those too. Raises
+        :class:`MappingFullError`, and then keeps none of the new ones.
         """
         ...
 
@@ -67,14 +109,9 @@ class InMemoryMappingStore:
     async def pseudonymize(self, session: str, values: Mapping[str, str]) -> dict[str, str]:
         with self._lock:
             entry = self._session(session)
-            for value, entity_type in values.items():
-                if value in entry.forward:
-                    continue
-                pseudonym = new_pseudonym(entity_type)
-                while pseudonym in entry.reverse:
-                    pseudonym = new_pseudonym(entity_type)
-                entry.forward[value] = pseudonym
-                entry.reverse[pseudonym] = value
+            new = _new_pseudonyms(values, entry.forward, entry.reverse)
+            entry.forward.update(new)
+            entry.reverse.update({pseudonym: value for value, pseudonym in new.items()})
             return dict(entry.forward)
 
     async def reidentify(self, session: str, pseudonyms: Iterable[str]) -> dict[str, str]:
@@ -112,14 +149,7 @@ class RedisMappingStore:
                     # The client decodes responses, so hashes come back as str.
                     forward = cast(dict[str, str], await pipe.hgetall(forward_key))
                     reverse_known = cast(dict[str, str], await pipe.hgetall(reverse_key))
-                    new: dict[str, str] = {}
-                    for value, entity_type in values.items():
-                        if value in forward or value in new:
-                            continue
-                        pseudonym = new_pseudonym(entity_type)
-                        while pseudonym in reverse_known or pseudonym in new.values():
-                            pseudonym = new_pseudonym(entity_type)
-                        new[value] = pseudonym
+                    new = _new_pseudonyms(values, forward, reverse_known)
                     pipe.multi()
                     if new:
                         reverse: Mapping[Any, Any] = {p: v for v, p in new.items()}

@@ -188,7 +188,7 @@ The run log has two sources, both outside the agent's control, joined into one r
 - The full log goes into the run's outputs. Langfuse receives the pseudonymized model traffic; command lines of process starts stay on the machine.
 - Entries are written while the run goes on and are also sent as events.
 - Repeated starts of the same program, such as a compiler's, are kept in full in the log and grouped in the view.
-- The agent is started so that it prints continuously. The box discards that output, but it counts as activity for the idle limit.
+- An agent that works quietly is not idle. Beside it runs a loop that prints while a process of the agent does something, and only then ([ADR-0017](../adr/0017-run-log-from-the-model-traffic.md)): the box discards that output, but it counts as activity for the idle limit, and a stuck agent still runs into it.
 - What the log cannot show is documented: work a program does inside itself without starting another program, a last tool call whose result was never sent back to the model, and anything after a full takeover of the box's kernel. The box's boundary does not depend on the log.
 - The check box has no model path and no process recorder; its output is stored as described under [Checks](#checks).
 

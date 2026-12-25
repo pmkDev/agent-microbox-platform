@@ -20,3 +20,4 @@ One file per decision, `NNNN-short-title.md`, with status, date, context, decisi
 | [0014](0014-lite-mode-worker-calls-the-pii-service.md) | In local lite mode the Worker calls the PII service as a forwarder |
 | [0015](0015-versioned-run-interface.md) | One versioned run interface; the factory depends on AMP, never the other way round |
 | [0016](0016-seal-each-sandbox-inside-its-sidecars-namespace.md) | In local lite mode each sandbox is sealed inside its egress sidecar's network namespace |
+| [0017](0017-run-log-from-the-model-traffic.md) | The run log is made from the model traffic: the PII service records, the sandbox service fetches and stores |

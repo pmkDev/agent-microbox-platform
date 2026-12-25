@@ -25,13 +25,10 @@ spec:
         amp.pmkdev.github.io/worker-token-digest: {{ .Values.worker.tokenDigest | quote }}
         {{- end }}
     spec:
-      {{- if eq .Values.backend "microvm" }}
-      # Its own token, for the API server: the microVM backend's Jobs (templates/rbac.yaml).
       serviceAccountName: {{ .Release.Name }}
-      automountServiceAccountToken: true
-      {{- else }}
-      automountServiceAccountToken: false
-      {{- end }}
+      # Its token for the API server, only for the microVM backend's Jobs (templates/rbac.yaml).
+      # The one for the PII service is another, below.
+      automountServiceAccountToken: {{ eq .Values.backend "microvm" }}
       securityContext: {{- include "amp-sandbox-service.podSecurityContext" . | nindent 8 }}
       containers:
         - name: sandbox-service
@@ -46,6 +43,8 @@ spec:
             - --store-dir=/var/lib/amp-sandbox/runs
             - --upstream-dir=/etc/amp-upstream
             - --handover-dir=/var/lib/amp-sandbox/handover
+            - --pii-service={{ .Values.piiService.url }}
+            - --pii-token-file=/var/run/secrets/amp/pii/token
             {{- if eq .Values.backend "container" }}
             - --worker-url=http://{{ required "worker.address is set by ./setup --mode lite" .Values.worker.address }}:{{ .Values.worker.port }}
             - --worker-token-file=/var/run/secrets/amp/worker/token
@@ -67,6 +66,7 @@ spec:
             # Repositories that callers handed over, until their run has ended.
             - {name: handover, mountPath: /var/lib/amp-sandbox/handover}
             - {name: tmp, mountPath: /tmp}
+            - {name: pii-token, mountPath: /var/run/secrets/amp/pii, readOnly: true}
             # A directory mount, not subPath, so a switched upstream reaches the service.
             - {name: upstream, mountPath: /etc/amp-upstream, readOnly: true}
             {{- if eq .Values.backend "container" }}
@@ -93,6 +93,15 @@ spec:
           {{- end }}
         - name: tmp
           emptyDir: {sizeLimit: 64Mi}
+        # With it, the service collects its runs' logs from the PII service (ADR-0017), and
+        # nothing else: neither the API server nor another service takes this audience.
+        - name: pii-token
+          projected:
+            sources:
+              - serviceAccountToken:
+                  audience: {{ .Values.piiService.audience }}
+                  expirationSeconds: 3600
+                  path: token
         # The active upstream's name, from the key proxy's release (its chart's
         # upstream-configmap.yaml). Optional: without it the service says it cannot tell.
         - name: upstream

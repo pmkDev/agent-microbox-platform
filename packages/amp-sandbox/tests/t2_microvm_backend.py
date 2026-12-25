@@ -26,6 +26,9 @@ fails; nothing is skipped.
   service, on AMP's own repository and on one just below the limit; the hand-over storage
   is not in the box, and it is empty after every run, also when the service was killed (as
   the node's root, with ``sudo k3s ctr``).
+- ``TestRunLog``: a run followed live with ``amp follow`` through the deployed service: the
+  scripted conversation, streamed and not, and nothing that only the box printed; and an
+  agent that works without output is not stopped as idle, while a stuck one is.
 """
 
 import contextlib
@@ -39,6 +42,7 @@ import re
 import shlex
 import stat
 import subprocess
+import threading
 import time
 import uuid
 from collections.abc import Callable, Generator
@@ -58,7 +62,7 @@ from amp_cli.sandbox_scenarios import (
     check_key_hunt,
 )
 from amp_cli.scenarios import PII_PLANTED, Check
-from amp_common.ids import new_run_id
+from amp_common.ids import DUMMY_CREDENTIAL, new_run_id
 from amp_exporter.metrics import RunHistoryCollector
 from amp_exporter.store import SandboxServiceRunStore
 from amp_sandbox.backend import (
@@ -677,3 +681,165 @@ class TestHandedOverRepository:
         until(restarted, "the service is up again")
         assert deployed.live() == frozenset()
         assert ServicesStorage().names() == []
+
+
+# --- following a run --------------------------------------------------------------------
+
+QUESTION = {"role": "user", "content": "What is the weather in Testville?"}
+#: What the mock model answers to it, and to the tool's result (its packaged script).
+TOOL_USE = {
+    "type": "tool_use",
+    "id": "toolu_mock_weather_0001",
+    "name": "get_weather",
+    "input": {"city": "Testville"},
+}
+FIRST_ANSWER = [{"type": "text", "text": "Let me check the weather."}, TOOL_USE]
+TOOL_RESULT = {
+    "type": "tool_result",
+    "tool_use_id": TOOL_USE["id"],
+    "content": "Sunny, 21 degrees",
+}
+
+
+def model_call(messages: list[dict[str, Any]], **more: object) -> str:
+    """A shell command: one Messages API call from the box, as an agent makes it."""
+    body = {"model": "claude-haiku-5-5", "max_tokens": 64, "messages": messages, **more}
+    return (
+        'curl -sS --fail --max-time 60 "$ANTHROPIC_BASE_URL/v1/messages"'
+        ' -H "x-api-key: $ANTHROPIC_API_KEY" -H "anthropic-version: 2023-06-01"'
+        f" -H 'content-type: application/json' -d {shlex.quote(json.dumps(body))}"
+    )
+
+
+class Follower:
+    """``amp follow --json`` on a thread of its own."""
+
+    def __init__(self, url: str, run_id: str) -> None:
+        self._out = io.StringIO()
+        self.code: int | None = None
+
+        def follow() -> None:
+            command = ["--url", url, "follow", run_id, "--json"]
+            self.code = amp(command, out=self._out, err=io.StringIO())
+
+        self._thread = threading.Thread(target=follow, daemon=True)
+        self._thread.start()
+
+    def entries(self) -> list[dict[str, Any]]:
+        lines = self._out.getvalue().split("\n")[:-1]
+        return [json.loads(line) for line in lines]
+
+    def ended(self) -> list[dict[str, Any]]:
+        self._thread.join(timeout=RUN_LIMIT_S)
+        assert self.code is not None, "amp follow did not end with the run"
+        return self.entries()
+
+
+@pytest.fixture
+def small_repository(tmp_path: Path) -> Callable[[str], Path]:
+    """A repository to hand over, with this ``.microbox.toml``."""
+
+    def make(policy: str) -> Path:
+        repository = tmp_path / "small"
+        repository.mkdir()
+        git(repository, "init", "--quiet", "--initial-branch=main")
+        (repository / ".microbox.toml").write_text(policy)
+        git(repository, "add", ".microbox.toml")
+        identity = ("-c", "user.name=t2", "-c", "user.email=t2@example.invalid")
+        git(repository, *identity, "commit", "-qm", "small")
+        return repository
+
+    return make
+
+
+@pytest.mark.usefixtures("config")  # which fails it without T2
+class TestRunLog:
+    def test_a_run_is_followed_live_and_its_log_is_the_conversation_and_nothing_else(
+        self, small_repository: Callable[[str], Path]
+    ) -> None:
+        printed = json.dumps({**TOOL_USE, "id": "toolu_printed"})
+        history = [
+            QUESTION,
+            {"role": "assistant", "content": FIRST_ANSWER},
+            {"role": "user", "content": [TOOL_RESULT]},
+        ]
+        task = "\n".join(
+            (
+                "set -eu",
+                f"echo {shlex.quote(printed)}",
+                f"{model_call([QUESTION])} >/tmp/first.json",
+                f"echo {shlex.quote(printed)} >&2",
+                "sleep 20",
+                f"{model_call(history, stream=True)} >/tmp/second.txt",
+            )
+        )
+        with sandbox_service() as url:
+            run, _ = run_repository(url, small_repository(""), task, "--no-wait")
+            run_id = str(run["run_id"])
+
+            def status() -> str:
+                return str(httpx2.get(f"{url}/v1/runs/{run_id}").json()["status"])
+
+            early = Follower(url, run_id)
+            until(lambda: len(early.entries()) >= 3, "the first answer is in the log")
+            assert status() == "running"
+            late = Follower(url, run_id)
+            until(lambda: len(late.entries()) >= 3, "whoever joins late has it too")
+            assert status() == "running"
+            entries = early.ended()
+            assert late.ended() == entries
+            assert status() == "succeeded"
+            kept = httpx2.get(f"{url}/v1/runs/{run_id}/outputs/log", timeout=60).text
+
+        assert [json.loads(line) for line in kept.split("\n") if line] == entries
+        said = [
+            {k: v for k, v in entry.items() if k not in ("ts", "run_id", "schema_version")}
+            for entry in entries
+        ]
+        first, second = {"model_call": 1}, {"model_call": 2}
+        assert said == [
+            {
+                **{"sequence": 1, "type": "user_message", **first},
+                **{"text": QUESTION["content"], "omitted": []},
+            },
+            {
+                **{"sequence": 2, "type": "model_message", **first},
+                **{"text": FIRST_ANSWER[0]["text"], "complete": True},
+            },
+            {
+                **{"sequence": 3, "type": "tool_call", **first, "complete": True},
+                **{"tool_call_id": TOOL_USE["id"], "tool": "get_weather"},
+                "input": TOOL_USE["input"],
+            },
+            {
+                **{"sequence": 4, "type": "tool_result", **second},
+                **{"tool_call_id": TOOL_USE["id"], "text": TOOL_RESULT["content"]},
+                **{"is_error": False, "omitted": []},
+            },
+            {
+                **{"sequence": 5, "type": "model_message", **second, "complete": True},
+                "text": "It is sunny and 21 degrees in Testville.",
+            },
+        ]
+        assert {(entry["schema_version"], entry["run_id"]) for entry in entries} == {(1, run_id)}
+        # Every call carried it, as x-api-key.
+        assert DUMMY_CREDENTIAL not in kept
+
+    def test_an_agent_that_works_without_output_is_not_idle_and_a_stuck_one_is(
+        self, small_repository: Callable[[str], Path]
+    ) -> None:
+        repository = small_repository('[limits]\nidle = "45s"\n')
+        works = "end=$(($(date +%s) + 75)); while [ $(date +%s) -lt $end ]; do :; done"
+
+        with sandbox_service() as url:
+            quiet, _ = run_repository(url, repository, works)
+            out = io.StringIO()
+            command = ["--url", url, "run", "--agent", "scripted", "--repository", str(repository)]
+            code = amp([*command, "--task", "sleep 300"], out=out, err=io.StringIO())
+            stuck = json.loads(out.getvalue())
+            events = httpx2.get(f"{url}/v1/runs/{stuck['run_id']}/outputs/events").text
+
+        assert quiet["status"] == "succeeded", quiet
+        assert (code, stuck["status"]) == (5, "limit_reached"), stuck
+        reached = [e for e in map(json.loads, events.splitlines()) if e["type"] == "limit_reached"]
+        assert [e["limit"] for e in reached] == ["idle"], reached

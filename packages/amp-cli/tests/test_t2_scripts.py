@@ -270,12 +270,12 @@ def _observation(question: str, answer: str = "65.000 Euro") -> dict[str, object
 
 
 def _check_trace(
-    tmp_path: Path, observations: Sequence[Mapping[str, object]]
+    tmp_path: Path, observations: Sequence[Mapping[str, object]], *options: str
 ) -> subprocess.CompletedProcess[str]:
     body = tmp_path / "langfuse.json"
     body.write_text(json.dumps({"data": list(observations)}))
     return subprocess.run(  # noqa: S603
-        [sys.executable, str(T2 / "check-trace.py"), str(body), "Prognosemodelle",
+        [sys.executable, str(T2 / "check-trace.py"), *options, str(body), "Prognosemodelle",
          "Erika", "Mustermann"],
         capture_output=True, text=True, check=False,
     )  # fmt: skip
@@ -291,6 +291,13 @@ def test_a_trace_that_holds_pseudonyms_only_passes(tmp_path: Path) -> None:
     done = _check_trace(tmp_path, [MODEL_CALL, _observation(PSEUDONYMOUS)])
 
     assert done.returncode == 0, done.stderr
+
+
+def test_the_observations_that_must_hold_the_words_can_be_named(tmp_path: Path) -> None:
+    of_a_run = {**MODEL_CALL, "name": "model-call"}
+
+    assert _check_trace(tmp_path, [of_a_run], "--in", "model-call").returncode == 0
+    assert _check_trace(tmp_path, [MODEL_CALL], "--in", "model-call").returncode == 3
 
 
 @pytest.mark.parametrize(

@@ -26,8 +26,12 @@ from amp_pii_service.auth import Caller, StaticVerifier
 DUMMY_KEY = DUMMY_CREDENTIAL
 FORWARDER_TOKEN = "dummy-forwarder-token-0000"  # noqa: S105 - a dummy test token
 RAG_AGENT_TOKEN = "dummy-rag-agent-token-0000"  # noqa: S105 - a dummy test token
+SANDBOX_SERVICE_TOKEN = "dummy-sandbox-service-token-0000"  # noqa: S105 - a dummy test token
 FORWARDER = Caller(principal="system:serviceaccount:amp-runs:forwarder", kind="forwarder")
 RAG_AGENT = Caller(principal="system:serviceaccount:amp:rag-agent", kind="rag-agent")
+SANDBOX_SERVICE = Caller(
+    principal="system:serviceaccount:amp:amp-sandbox-service", kind="sandbox-service"
+)
 API_VERSION = "2023-06-01"
 _STARTUP_SECONDS = 30.0
 
@@ -36,8 +40,14 @@ ServePii = Callable[..., AbstractContextManager[str]]
 
 
 def static_verifier() -> StaticVerifier:
-    """A verifier that knows the forwarder's and the RAG agent's dummy tokens."""
-    return StaticVerifier({FORWARDER_TOKEN: FORWARDER, RAG_AGENT_TOKEN: RAG_AGENT})
+    """A verifier that knows every caller's dummy token."""
+    return StaticVerifier(
+        {
+            FORWARDER_TOKEN: FORWARDER,
+            RAG_AGENT_TOKEN: RAG_AGENT,
+            SANDBOX_SERVICE_TOKEN: SANDBOX_SERVICE,
+        }
+    )
 
 
 def forwarder_headers(run_id: str) -> dict[str, str]:
@@ -59,6 +69,11 @@ def rag_agent_headers(session: str, visitor: str | None = None) -> dict[str, str
     if visitor is not None:
         headers["x-amp-visitor"] = visitor
     return headers
+
+
+def sandbox_service_headers() -> dict[str, str]:
+    """What the sandbox service sends when it collects a run's log: its token."""
+    return {"authorization": f"Bearer {SANDBOX_SERVICE_TOKEN}"}
 
 
 @dataclass

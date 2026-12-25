@@ -43,18 +43,33 @@ spec:
             {{- range .Values.ragAgentAccounts }}
             - --rag-agent-account={{ . }}
             {{- end }}
+            {{- range .Values.sandboxServiceAccounts }}
+            - --sandbox-service-account={{ . }}
+            {{- end }}
             {{- if .Values.worker.enabled }}
             # The lite-mode Worker's token, from the environment, never the command line.
             - --worker-token-env=AMP_PII_WORKER_TOKEN
             - --worker-kind=forwarder
             {{- end }}
-          {{- if .Values.worker.enabled }}
+          {{- if or .Values.worker.enabled .Values.langfuse.enabled }}
           env:
+            {{- if .Values.worker.enabled }}
             - name: AMP_PII_WORKER_TOKEN
               valueFrom:
                 secretKeyRef:
                   name: {{ .Values.worker.tokenSecret }}
                   key: token
+            {{- end }}
+            {{- if .Values.langfuse.enabled }}
+            - name: LANGFUSE_BASE_URL
+              value: {{ .Values.langfuse.baseUrl | quote }}
+            - name: LANGFUSE_PUBLIC_KEY
+              valueFrom:
+                secretKeyRef: {name: {{ .Values.langfuse.keysSecret }}, key: public-key}
+            - name: LANGFUSE_SECRET_KEY
+              valueFrom:
+                secretKeyRef: {name: {{ .Values.langfuse.keysSecret }}, key: secret-key}
+            {{- end }}
           {{- end }}
           ports:
             - {name: http, containerPort: {{ .Values.port }}}

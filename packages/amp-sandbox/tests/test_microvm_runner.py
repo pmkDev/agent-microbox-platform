@@ -44,7 +44,7 @@ with open(log, "a") as calls:
 if args[:2] == ["stop", "--all"]:
     print(json.dumps({"schema_version": 1, "stopped": ["box-1"], "failed": []}))
     sys.exit(0)
-task = args[args.index("--task") + 1]
+task = args[args.index("--task") + 1].split("/bin/sh -c ")[-1]  # what the caller gave
 events_dir = args[args.index("--events-dir") + 1]
 run_id = "20261220T120000Z-00000000000000aa"
 events = os.path.join(events_dir, run_id + ".jsonl")
@@ -322,6 +322,66 @@ def test_the_agent_gets_the_dummy_key_and_the_forwarder_and_the_task_unchanged(
     )
 
     assert done.stdout == f"{MODEL_KEY} {MODEL_BASE_URL} its\n"
+
+
+def in_the_box(command: str, *, seconds: float = 20) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(  # noqa: S603 - the command the runner gives microbox
+        ["/bin/sh", "-c", command],
+        capture_output=True,
+        text=True,
+        timeout=seconds,
+        check=False,
+        env={"PATH": os.environ["PATH"]},
+    )
+
+
+@pytest.mark.parametrize("exit_code", [0, 3])
+def test_the_command_ends_with_the_task_and_as_it_did(exit_code: int) -> None:
+    started = time.monotonic()
+    done = in_the_box(agent_command(f"exit {exit_code}", every_s=30))
+
+    assert (done.returncode, done.stdout, done.stderr) == (exit_code, "", "")
+    assert time.monotonic() - started < 10, "it waited for what runs next to the task"
+
+
+def test_an_agent_that_works_without_output_counts_as_active() -> None:
+    quiet = "end=$(($(date +%s) + 2)); while [ $(date +%s) -lt $end ]; do :; done"
+
+    assert set(in_the_box(agent_command(quiet, every_s=0.2)).stdout) == {"."}
+
+
+def test_only_a_process_that_does_something_counts_as_activity(tmp_path: Path) -> None:
+    """Against a /proc of this test's own, because this machine's is never quiet."""
+
+    def process(pid: int, user_ticks: int) -> None:
+        (tmp_path / str(pid)).mkdir(exist_ok=True)
+        fields = f"S 1 {pid} {pid} 0 -1 4194304 88 0 0 0 {user_ticks} 7 0 0 20 0 1 0 100"
+        (tmp_path / str(pid) / "stat").write_text(f"{pid} (a) *) {fields}\n")
+
+    process(11, 5)
+    process(12, 5)
+    stuck = in_the_box(agent_command("sleep 1", every_s=0.1, proc=str(tmp_path)))
+    (tmp_path / "12" / "next").write_text(
+        (tmp_path / "12" / "stat").read_text().replace("5 7", "6 7")
+    )
+    works = in_the_box(
+        agent_command(
+            f"sleep 0.5; mv {tmp_path}/12/next {tmp_path}/12/stat; sleep 0.5",
+            every_s=0.1,
+            proc=str(tmp_path),
+        )
+    )
+    ended = in_the_box(
+        agent_command(
+            f"sleep 0.5; mv {tmp_path}/12 {tmp_path}/gone; sleep 0.5",
+            every_s=0.1,
+            proc=str(tmp_path),
+        )
+    )
+
+    assert (stuck.stdout, stuck.stderr) == ("", "")
+    assert (works.stdout, works.stderr) == (".", "")
+    assert (ended.stdout, ended.stderr) == (".", "")
 
 
 def test_relabel_keeps_microbox_id_and_drops_what_is_not_a_record() -> None:

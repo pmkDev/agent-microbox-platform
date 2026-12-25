@@ -10,6 +10,7 @@ from collections.abc import Callable
 
 import fakeredis
 import pytest
+from amp_pii_service import mapping
 from amp_pii_service.mapping import InMemoryMappingStore, MappingStore, RedisMappingStore
 from amp_pii_service.pseudonyms import PATTERN
 
@@ -104,5 +105,24 @@ def test_every_use_renews_the_ttl(make_store: MakeStore) -> None:
             assert await store.reidentify("s", [first["Jonas Weber"]]) == {
                 first["Jonas Weber"]: "Jonas Weber"
             }
+
+    asyncio.run(scenario())
+
+
+def test_a_session_has_room_for_so_many_values(
+    make_store: MakeStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The store is everybody's: who fills it stops every model call."""
+    monkeypatch.setattr(mapping, "MAX_SESSION_BYTES", 10_000, raising=False)
+    store = make_store(60)
+
+    async def scenario() -> None:
+        known = await store.pseudonymize("s", {"Jonas Weber": "PERSON"})
+        with pytest.raises(mapping.MappingFullError):
+            await store.pseudonymize("s", {f"person {n}": "PERSON" for n in range(100)})
+        # Nothing of it was kept, and what was there still works.
+        assert await store.pseudonymize("s", {"Jonas Weber": "PERSON"}) == known
+        assert len(await store.pseudonymize("s", {"Anna Becker": "PERSON"})) == 2
+        await store.pseudonymize("another", {f"person {n}": "PERSON" for n in range(20)})
 
     asyncio.run(scenario())

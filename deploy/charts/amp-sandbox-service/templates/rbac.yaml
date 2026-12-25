@@ -1,14 +1,15 @@
-{{- if eq .Values.backend "microvm" }}
-# The microVM backend's identity: it creates one Job per run in the run namespace, with an
-# immutable ConfigMap for the run's input, reads the run pod's status and its containers'
-# logs (the runner's result), and deletes all of them. Nothing else, nowhere else.
+# The service's identity: the PII service knows it by its token (values, piiService).
 apiVersion: v1
 kind: ServiceAccount
 metadata:
   name: {{ .Release.Name }}
   labels: {{- include "amp-sandbox-service.labels" . | nindent 4 }}
 automountServiceAccountToken: false
+{{- if eq .Values.backend "microvm" }}
 ---
+# The microVM backend: it creates one Job per run in the run namespace, with an immutable
+# ConfigMap for the run's input, reads the run pod's status and its containers' logs (the
+# runner's result), and deletes all of them. Nothing else, nowhere else.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:

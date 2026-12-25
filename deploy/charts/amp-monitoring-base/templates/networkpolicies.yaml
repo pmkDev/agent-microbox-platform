@@ -171,8 +171,8 @@ spec:
       ports:
         - {port: {{ .Values.alertmanager.port }}, protocol: TCP}
 ---
-# Langfuse's web server takes traces from the RAG agent (and the UI through a
-# port-forward); web and worker reach their four stores and nothing else.
+# Langfuse's web server takes traces from the RAG agent and the PII service (and the UI
+# through a port-forward); web and worker reach their four stores and nothing else.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -186,6 +186,8 @@ spec:
     - from:
         - {{- toYaml $platform | nindent 10 }}
           podSelector: {{- toYaml .Values.platform.ragAgent.podSelector | nindent 12 }}
+        - {{- toYaml $platform | nindent 10 }}
+          podSelector: {{- toYaml .Values.platform.piiService.podSelector | nindent 12 }}
       ports:
         - {port: {{ .Values.langfuse.webPort }}, protocol: TCP}
 {{- range $component := list "web" "worker" }}

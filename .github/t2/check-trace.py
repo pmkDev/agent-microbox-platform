@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """T2: Langfuse's trace of a question with planted personal data holds pseudonyms only.
 
-    check-trace.py <observations.json> <words of the question> <planted word>...
+    check-trace.py [--in NAME,...] <observations.json> <words of the question> <planted word>...
 
 The file is Langfuse's answer to ``/api/public/v2/observations`` with inputs, outputs and
-metadata. The words tell the question's trace from others. A planted word is searched in
-every observation, in any case, so half a name is a leak too.
+metadata. The words tell the question's trace from others, and ``--in`` names the
+observations that must hold them: by default those of a question to the RAG agent. A planted
+word is searched in every observation, in any case, so half a name is a leak too.
 
 Exit codes: 0 the question's trace is there, with a pseudonym, and no planted word is
 anywhere; 4 a planted word is there in clear text; 3 neither, or not an answer of
@@ -35,7 +36,12 @@ def _observations(path: str) -> list[dict[str, Any]]:
 
 
 def main() -> int:
-    path, question, *planted = sys.argv[1:]
+    arguments = sys.argv[1:]
+    holding = HOLD_THE_QUESTION
+    if arguments[0] == "--in":
+        holding = set(arguments[1].split(","))
+        arguments = arguments[2:]
+    path, question, *planted = arguments
     if not planted:
         sys.exit("check-trace.py: no planted word to look for")
     texts = [
@@ -46,7 +52,7 @@ def main() -> int:
         print(f"the trace holds clear text: {', '.join(leaked)}", file=sys.stderr)
         return CLEAR_TEXT
     clean = {name for name, text in texts if question in text and "[[PERSON_" in text}
-    return CLEAN if clean >= HOLD_THE_QUESTION else NOT_YET
+    return CLEAN if clean >= holding else NOT_YET
 
 
 if __name__ == "__main__":

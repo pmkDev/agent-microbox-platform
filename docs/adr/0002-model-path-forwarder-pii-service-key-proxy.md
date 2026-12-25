@@ -37,3 +37,7 @@ The RAG agent must trace its calls in Langfuse with only pseudonymized text (spe
 - The PII service has one endpoint besides the Messages API paths: `POST /amp/v1/pseudonymize`. It takes texts (`{"texts": [...]}`, at most 64 strings of at most 100,000 characters) and returns them pseudonymized with the session's pseudonyms, plus counts per entity type, so the trace holds exactly what the model received.
 - It is internal and for the RAG agent only: the same authentication (a service-account token checked by TokenReview), session and limits as a model call; a forwarder gets `403 permission_error`. It never reaches the key proxy, it returns no mapping and no clear value, and its detections count in the same metrics.
 - It is not a second path to the model: nothing it receives goes upstream. What it adds is a way for the RAG agent to learn the pseudonyms of values it already holds, in its own session; a forwarder, whose agent runs in a box, cannot use it.
+
+## Amendment 2026-12-25: `/amp/v1/run-log`
+
+The PII service has a second endpoint of its own: the sandbox service fetches there what a run's model traffic said ([ADR-0017](0017-run-log-from-the-model-traffic.md)). It hands out clear text, so only the sandbox service's account may call it, and that account may call nothing else.
