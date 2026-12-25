@@ -55,7 +55,7 @@ def test_a_kill_switch_run_waits_for_no_other_run(context: dict[str, str]) -> No
 
 
 @pytest.mark.parametrize("context", [PUSH, DEPLOY])
-def test_deploys_run_one_at_a_time_and_none_is_cancelled_by_the_group(
+def test_deploys_run_one_at_a_time_and_the_group_drops_none(
     context: dict[str, str],
 ) -> None:
     jobs = _jobs(context)
@@ -64,6 +64,9 @@ def test_deploys_run_one_at_a_time_and_none_is_cancelled_by_the_group(
     assert jobs["deploy"]["concurrency"] == {
         "group": "live-demo",
         "cancel-in-progress": False,
+        # Else the group keeps one pending deploy, and an old one of which only the failed
+        # jobs are re-run, past `supersede`, would take a newer one's place.
+        "queue": "max",
     }
     # Replacing an older deploy cannot wait for the group the older one may hold.
     assert "concurrency" not in jobs["supersede"]
@@ -90,11 +93,37 @@ def test_only_the_job_without_secrets_can_cancel_runs() -> None:
     assert used == ["actions/checkout"]
 
 
-def test_a_started_deploy_looks_for_a_newer_one_before_it_does_anything_else() -> None:
-    checkout, look = _workflow()["jobs"]["deploy"]["steps"][:2]
+def test_a_deploy_replaces_older_ones_first_and_looks_for_a_newer_one_once_started() -> None:
+    jobs = _workflow()["jobs"]
+    [_, cancel] = jobs["supersede"]["steps"]
+    checkout, look = jobs["deploy"]["steps"][:2]
 
+    # The whole steps: with `continue-on-error` or an `if`, or without the token, neither
+    # would do its work.
+    assert cancel == {
+        "name": "Cancel older deploys that have not started",
+        "env": {"GH_TOKEN": "${{ github.token }}"},
+        "run": ".github/live-demo/deploy_queue.py supersede",
+    }
     assert checkout["uses"].startswith("actions/checkout@")
-    assert look["run"] == ".github/live-demo/deploy_queue.py check"
+    assert look == {
+        "name": "Stop if a newer deploy replaces this one",
+        "env": {"GH_TOKEN": "${{ github.token }}"},
+        "run": ".github/live-demo/deploy_queue.py check",
+    }
+
+
+def test_the_deploy_job_has_the_name_the_script_looks_for() -> None:
+    # GitHub's API gives a job's `name`, or its key without one. Under another name a
+    # deploy under way would look as if it had not started, and be cancelled.
+    assert "name" not in _workflow()["jobs"]["deploy"]
+
+
+def test_a_change_to_the_script_alone_runs_the_workflow_on_main() -> None:
+    # YAML 1.1 reads the key `on` as true.
+    triggers: Any = {str(key): value for key, value in _workflow().items()}["True"]
+
+    assert ".github/live-demo/**" in triggers["push"]["paths"]
 
 
 def test_a_run_started_by_hand_is_named_after_its_action() -> None:
@@ -104,7 +133,7 @@ def test_a_run_started_by_hand_is_named_after_its_action() -> None:
 
 
 #: A stand-in for gh: GitHub's runs are the file $STATE. A cancelled run ends at once,
-#: unless it is `stuck`; every cancelled run is noted.
+#: unless it is `stuck`; every cancelled run is noted. A page of runs holds 100.
 GH = """
 import json, os, re, sys
 path = os.environ["STATE"]
@@ -112,13 +141,20 @@ state = json.load(open(path))
 arguments = sys.argv[1:]
 assert arguments.pop(0) == "api"
 post = arguments[:2] == ["--method", "POST"]
-[url] = arguments[2:] if post else arguments
+if post:
+    arguments = arguments[2:]
+paginate = arguments[:1] == ["--paginate"]
+if paginate:
+    arguments = arguments[1:]
+url, *lines = arguments
 prefix = "repos/pmkDev/agent-microbox-platform/actions/"
 assert url.startswith(prefix), url
 url = url[len(prefix):]
 if url.startswith("workflows/live-demo.yml/runs?"):
-    assert not post
-    print(json.dumps({"workflow_runs": state["runs"]}))
+    assert not post and "per_page=100" in url
+    assert lines == ["--jq", ".workflow_runs[]"]
+    for run in state["runs"] if paginate else state["runs"][:100]:
+        print(json.dumps(run))
 elif found := re.fullmatch(r"runs/(\\d+)/jobs", url):
     assert not post
     [run] = [run for run in state["runs"] if run["id"] == int(found[1])]
@@ -175,10 +211,11 @@ def _queue(
     gh.parent.mkdir()
     gh.write_text(f"#!{sys.executable}\n{GH}", encoding="utf-8")
     gh.chmod(0o755)
+    # Started as the workflow does, by its own path; its python3 is this one.
     done = subprocess.run(  # noqa: S603
-        [sys.executable, str(SCRIPT), command],
+        [str(SCRIPT), command],
         env={
-            "PATH": f"{gh.parent}:/usr/bin:/bin",
+            "PATH": f"{gh.parent}:{Path(sys.executable).parent}:/usr/bin:/bin",
             "STATE": str(state),
             "GITHUB_REPOSITORY": REPOSITORY,
             "GITHUB_RUN_NUMBER": str(own),
@@ -206,6 +243,18 @@ def test_a_newer_deploy_replaces_an_older_one_that_has_not_started(
     runs = [_deploy(8, "in_progress", None), _deploy(7, status, deploy_job)]
 
     done, cancelled = _queue(tmp_path, "supersede", 8, runs)
+
+    assert done.returncode == 0, done.stderr
+    assert cancelled == [7]
+
+
+def test_an_old_deploy_behind_more_than_a_page_of_runs_is_replaced(tmp_path: Path) -> None:
+    done_since = [
+        _kill_switch(number, "kill-switch-on", "completed") for number in range(150, 7, -1)
+    ]
+    runs = [_deploy(151, "in_progress", None), *done_since, _deploy(7, "waiting", "waiting")]
+
+    done, cancelled = _queue(tmp_path, "supersede", 151, runs)
 
     assert done.returncode == 0, done.stderr
     assert cancelled == [7]
