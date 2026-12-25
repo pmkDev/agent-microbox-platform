@@ -15,7 +15,8 @@
 
 # - amp_microvm_handover: the hand-over storage's directory on this machine
 #   (deploy/charts/amp-sandbox-service/templates/handover.yaml). The sandbox service writes
-#   handed-over repositories there and deletes them; the run pods' group may only read.
+#   handed-over repositories there and deletes them; the run pods' group may only read,
+#   but for the directory that a package fetch gets for what it downloads (ADR-0020).
 
 AMP_HANDOVER_DIR=/var/lib/amp-handover
 AMP_HANDOVER_OWNER=65532:10001

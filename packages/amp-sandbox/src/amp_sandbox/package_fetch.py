@@ -42,6 +42,8 @@ _FILE_OVERHEAD = 3 * 1024
 #: How long all downloads of a run may take.
 MAX_FETCH_SECONDS = 600
 _TIMEOUT_S = 30.0
+#: Relays from IPv6, which nobody runs any more. Python counts it as public.
+_RELAYS_6TO4 = ipaddress.ip_network("192.88.99.0/24")
 _ATTEMPTS = 3
 _CHUNK = 256 * 1024
 
@@ -133,7 +135,7 @@ def connect_publicly(host: str, port: int, timeout_s: float) -> socket.socket:
     found = socket.getaddrinfo(host, port, socket.AF_INET, socket.SOCK_STREAM)
     for _, _, _, _, address in found:
         ip = ipaddress.ip_address(address[0])
-        if not ip.is_global or ip.is_multicast:
+        if not ip.is_global or ip.is_multicast or ip in _RELAYS_6TO4:
             raise PackageError(f"{host} leads to {ip}, which is no public address")
         try:
             return socket.create_connection((str(ip), port), timeout_s)

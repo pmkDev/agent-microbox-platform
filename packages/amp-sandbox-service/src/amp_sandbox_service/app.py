@@ -438,6 +438,8 @@ class _Runs:
             return refused.status, str(refused)
         except BackendError as error:
             return RunStatus.INTERNAL_ERROR, str(error)
+        except OSError as error:
+            return RunStatus.INTERNAL_ERROR, f"cannot fetch the packages: {error}"
 
     def _run(self, run: _Run) -> tuple[RunStatus, str | None]:
         """Run ``run`` in its sandbox and store its outputs; how it ended."""
