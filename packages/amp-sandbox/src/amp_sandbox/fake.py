@@ -7,7 +7,8 @@ child process with a scrubbed environment: the model key is the dummy, and every
 HTTP(S) proxy variable points at a deny-all proxy owned by the sandbox, which
 answers 403 and records a ``denial`` event, as microbox's runtime denies a host
 without an allow rule. ``collect`` returns ``git diff --binary`` against the base commit
-and an event file in agent-microbox's schema.
+and an event file in agent-microbox's schema. A check box is made the same way, without the
+model key, and runs the same script as in full mode.
 
 It is not a security boundary: the process runs on this host as this user, and a
 task that ignores the proxy variables is not stopped. It simulates the boundary's
@@ -34,6 +35,7 @@ from amp_sandbox.backend import (
     DUMMY_MODEL_KEY,
     EVENT_SCHEMA_VERSION,
     BackendError,
+    CheckResult,
     DenialCounts,
     ExecResult,
     RunOutputs,
@@ -44,6 +46,7 @@ from amp_sandbox.backend import (
     SandboxGoneError,
     SandboxId,
 )
+from amp_sandbox.checks import BoxedChecks, check_seconds
 from amp_sandbox.repository_config import (
     RepositoryConfig,
     RepositoryConfigError,
@@ -122,6 +125,8 @@ class _Sandbox:
     started: float
     events: list[dict[str, object]] = field(default_factory=lambda: [])
     config: RepositoryConfig = field(default_factory=RepositoryConfig)
+    #: Set in a check box.
+    checks: BoxedChecks | None = None
     exec_result: ExecResult | None = None
     lock: threading.Lock = field(default_factory=threading.Lock)
     process: subprocess.Popen[bytes] | None = None
@@ -194,11 +199,13 @@ class FakeBackend:
         try:
             self._check_out(box)
             box.config = self._config(box)
+            if request.patch is not None:
+                box.checks = self._put_checks(box, request.patch)
         except (BackendError, OSError):
             shutil.rmtree(root, ignore_errors=True)
             raise
         policy: dict[str, object] = {
-            "profiles": list(request.agent.profiles),
+            "profiles": ["offline"] if request.patch is not None else list(request.agent.profiles),
             "project_policy": {"commit": request.base_commit},
             "egress_allow": [],
             "tls_interception": False,
@@ -234,15 +241,19 @@ class FakeBackend:
         env = {
             "PATH": os.pathsep.join([*programs, os.environ.get("PATH", "/usr/bin:/bin")]),
             "HOME": str(home),
-            "ANTHROPIC_API_KEY": DUMMY_MODEL_KEY,
             **{name: proxy.url for name in _PROXY_VARIABLES},
         }
+        if box.checks is None:
+            command = ("/bin/sh", "-c", box.request.task)
+            env["ANTHROPIC_API_KEY"] = DUMMY_MODEL_KEY
+        else:
+            command = box.checks.script(check_seconds(self._wall_clock_limit_s))
         try:
             with box.lock:
                 if box.destroyed:
                     raise SandboxGoneError(f"sandbox {sandbox} was destroyed")
                 box.process = subprocess.Popen(  # noqa: S603 - the task runs in the sandbox
-                    ["/bin/sh", "-c", box.request.task],
+                    command,
                     cwd=box.workspace,
                     env=env,
                     start_new_session=True,
@@ -272,6 +283,7 @@ class FakeBackend:
         if result is None:
             raise BackendError(f"sandbox {sandbox} has not run its task")
         patch = b""
+        results: tuple[CheckResult, ...] = ()
         if result.limit_reached:
             status = RunStatus.LIMIT_REACHED
             error = f"wall-clock limit of {int(self._wall_clock_limit_s * 1000)} ms reached"
@@ -281,7 +293,11 @@ class FakeBackend:
         else:
             status, error = RunStatus.SUCCEEDED, None
             # Like microbox: a patch is collected only after the agent exited 0.
-            patch = self._diff(box)
+            if box.checks is None:
+                patch = self._diff(box)
+            else:
+                report = (box.workspace / box.checks.report).read_bytes()
+                results = box.checks.results(report)
         summary = RunSummary(
             run_id=box.request.run_id,
             status=status,
@@ -296,7 +312,13 @@ class FakeBackend:
         box.record("run_finished", **finished)
         with box.lock:
             events = b"".join(json.dumps(event).encode() + b"\n" for event in box.events)
-        return RunOutputs(patch=patch, events=events, summary=summary)
+        return RunOutputs(
+            patch=patch,
+            events=events,
+            summary=summary,
+            checks=box.config.checks,
+            check_results=results,
+        )
 
     def destroy(self, sandbox: SandboxId) -> None:
         with self._lock:
@@ -347,6 +369,14 @@ class FakeBackend:
                     f"toolchain `{toolchain}` is not available (available: {available})",
                 )
         return config
+
+    def _put_checks(self, box: _Sandbox, patch: bytes) -> BoxedChecks:
+        """Make ``box`` a check box: the start commit with ``patch``, and its checks."""
+        file = box.root / "agent.patch"
+        file.write_bytes(patch)
+        checks = BoxedChecks(box.config.checks)
+        checks.commit(box.git_dir, box.workspace, box.request.base_commit, file, policy=b"")
+        return checks
 
     def _diff(self, box: _Sandbox) -> bytes:
         """``git diff --binary`` of everything in the workspace against the base commit."""

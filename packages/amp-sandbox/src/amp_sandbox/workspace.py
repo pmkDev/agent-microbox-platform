@@ -32,7 +32,7 @@ import tempfile
 import threading
 import time
 import urllib.parse
-from collections.abc import Generator, Iterator
+from collections.abc import Generator, Iterator, Mapping
 from pathlib import Path
 
 from amp_sandbox.backend import BackendError, RunRequest, SandboxGoneError
@@ -220,9 +220,9 @@ def read_start_file(
     max_seconds: float = MAX_READ_SECONDS,
     stopped: threading.Event | None = None,
 ) -> bytes | None:
-    """The file ``name`` at the root of ``commit``, from git's objects and never from a working
-    tree; None when the commit has none. Raises :class:`StartFileError` for a link, a directory
-    or a submodule, and for a file of more than ``max_bytes``."""
+    """The file ``name``, a path from the root of ``commit``, from git's objects and never from a
+    working tree; None when the commit has none. Raises :class:`StartFileError` for a link, a
+    directory or a submodule, and for a file of more than ``max_bytes``."""
     limit = _Limit(max_seconds, f"reading {name} of the start commit", stopped)
     entry = "--format=%(objectmode) %(objectsize) %(objectname)"
     # Reading the commit first: ls-tree says nothing of a path that is not there.
@@ -239,24 +239,61 @@ def read_start_file(
     return _output(git_dir, "cat-file", "blob", blob, limit=limit)
 
 
-def commit_with_file(git_dir: Path, work_tree: Path, commit: str, name: str, content: bytes) -> str:
-    """Commit ``commit`` with the file ``name`` at its root set to ``content``, in the checkout
-    that :func:`unpack_start_commit` made of it, and check it out. Returns the new commit, which
-    has no parent and exists in this repository only."""
-    limit = _Limit(MAX_UNPACK_SECONDS, "committing the start commit's policy")
-    (git_dir / "amp-file").write_bytes(content)
-    file = str((git_dir / "amp-file").absolute())
-    blob = _output(git_dir, "hash-object", "-w", "--no-filters", file, limit=limit)
-    entry = f"100644,{blob.decode('ascii').strip()},{name}"
-    _git(git_dir, "update-index", "--add", "--cacheinfo", entry, work_tree=work_tree, limit=limit)
+def commit_with_files(
+    git_dir: Path, work_tree: Path, commit: str, files: Mapping[str, bytes]
+) -> str:
+    """Commit ``commit`` with each of ``files``, paths from its root, set to its content, in the
+    checkout that :func:`unpack_start_commit` made of it, and check it out. Returns the new
+    commit, which has no parent and exists in this repository only."""
+    limit = _Limit(MAX_UNPACK_SECONDS, "committing AMP's files")
+    for name, content in files.items():
+        (git_dir / "amp-file").write_bytes(content)
+        file = str((git_dir / "amp-file").absolute())
+        blob = _output(git_dir, "hash-object", "-w", "--no-filters", file, limit=limit)
+        entry = f"100644,{blob.decode('ascii').strip()},{name}"
+        add = ("update-index", "--add", "--cacheinfo", entry)
+        _git(git_dir, *add, work_tree=work_tree, limit=limit)
+    return _commit_index(git_dir, work_tree, f"{commit} with AMP's {', '.join(files)}", limit)
+
+
+def commit_with_patch(git_dir: Path, work_tree: Path, commit: str, patch: Path) -> str:
+    """:func:`commit_with_files`, with an untrusted ``patch`` against ``commit`` instead. What
+    it makes of the commit has the limits of a start commit."""
+    limit = _Limit(MAX_UNPACK_SECONDS, "applying the patch")
+    try:
+        _git(git_dir, *_APPLY, str(patch.absolute()), work_tree=work_tree, limit=limit)
+    except GitError as error:
+        raise GitError(f"the patch does not apply: {error}") from None
+    tree = _output(git_dir, "write-tree", limit=limit).decode("ascii").strip()
+    _check_size(git_dir, tree, MAX_UNPACKED_BYTES, MAX_FILES, limit)
+    return _commit_index(git_dir, work_tree, f"{commit} with the agent's patch", limit)
+
+
+#: Applies a patch to the index alone, byte for byte. git refuses a path that leads out of the
+#: repository or into its data.
+_APPLY = ("apply", "--cached", "--whitespace=nowarn")
+
+
+def _commit_index(git_dir: Path, work_tree: Path, message: str, limit: _Limit) -> str:
     tree = _output(git_dir, "write-tree", limit=limit).decode("ascii").strip()
     identity = ("-c", "user.name=AMP", "-c", "user.email=amp@invalid")
-    message = f"{commit} with AMP's {name}"
     made = _output(git_dir, *identity, "commit-tree", tree, "-m", message, limit=limit)
     derived = made.decode("ascii").strip()
     checkout = ("checkout", "--quiet", "--force", "--detach", derived)
     _git(git_dir, *checkout, work_tree=work_tree, limit=limit)
     return derived
+
+
+def read_patched_file(
+    git_dir: Path, commit: str, patch: Path, name: str, *, max_bytes: int
+) -> bytes | None:
+    """The file ``name`` as the untrusted ``patch`` leaves it in ``commit``; nothing else of the
+    patch is looked at. Replaces the index of the repository."""
+    limit = _Limit(MAX_READ_SECONDS, f"reading {name} from the patch")
+    _git(git_dir, "read-tree", commit, limit=limit)
+    _git(git_dir, *_APPLY, f"--include={name}", str(patch.absolute()), limit=limit)
+    tree = _output(git_dir, "write-tree", limit=limit).decode("ascii").strip()
+    return read_start_file(git_dir, tree, name, max_bytes=max_bytes)
 
 
 def patch_applies(git_dir: Path, commit: str, patch: Path) -> bool:

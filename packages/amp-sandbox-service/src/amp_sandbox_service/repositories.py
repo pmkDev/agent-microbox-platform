@@ -162,8 +162,7 @@ class Repositories:
             self.remove(repository_id)
 
     def remove(self, repository_id: str) -> None:
-        """Delete the repository, if it is still here: the microVM backend moves the bundle
-        to its sandbox's directory, and deletes it there."""
+        """Delete the repository, if it is still here."""
         self._delete(self._directory / repository_id)
 
     def clear(self) -> None:

@@ -20,6 +20,9 @@ import pytest
 from amp_sandbox.backend import (
     AgentDefinition,
     BackendError,
+    Check,
+    CheckResult,
+    CheckStatus,
     PiiCounts,
     RunRequest,
     RunStatus,
@@ -291,6 +294,33 @@ def test_a_run_goes_through_a_job_its_input_and_the_runners_result(
     microvm.destroy(sandbox)  # idempotent
 
 
+def test_a_check_box_gets_the_patch_and_answers_with_the_checks_results(
+    backend: MakeBackend, storage: Path, request_: RunRequest
+) -> None:
+    test, lint = Check("test", "pytest"), Check("lint", "ruff check")
+    outcome = Outcome("run-1", runner_uid=10001)
+    outcome.finish("succeeded", 0, "", 9)
+    outcome.checks = (test, lint)
+    outcome.check_results = (
+        CheckResult(test, CheckStatus.FAILED, exit_code=1, duration_ms=5, output="no\n"),
+        CheckResult(lint, CheckStatus.TIMED_OUT, omitted_bytes=3, error="stopped"),
+    )
+    microvm = backend(FakeApi(ended_pod, f"{result_line(outcome.document())}\n"))
+
+    sandbox = microvm.start(dataclasses.replace(request_, patch=b"the agent's patch"))
+    placed = storage / sandbox / "agent.patch"
+    assert placed.read_bytes() == b"the agent's patch"
+    # For the run pods' group, and for nobody else.
+    assert placed.stat().st_mode & 0o777 == 0o640
+    microvm.exec(sandbox)
+    outputs = microvm.collect(sandbox)
+    microvm.destroy(sandbox)
+
+    assert outputs.checks == (test, lint)
+    assert outputs.check_results == outcome.check_results
+    assert not list(storage.iterdir())
+
+
 def forwarder_request(status: int, **fields: object) -> str:
     line = {"event": "request", "method": "POST", "path": "/v1/messages", "status": status}
     return json.dumps({**line, "upstream": "pii-service", "run_id": "run-1", **fields})
@@ -381,7 +411,7 @@ def handed_over(request: RunRequest, bundle: Path) -> RunRequest:
     return dataclasses.replace(request, workspace_repository=None, workspace_bundle=bundle)
 
 
-def test_a_handed_over_bundle_moves_into_the_storage(
+def test_a_handed_over_bundle_is_in_the_storage_once_and_stays_its_callers(
     backend: MakeBackend, storage: Path, request_: RunRequest, tmp_path: Path
 ) -> None:
     bundle = tmp_path / "handed-over.bundle"
@@ -389,9 +419,12 @@ def test_a_handed_over_bundle_moves_into_the_storage(
 
     sandbox = microvm.start(handed_over(request_, bundle))
 
-    assert not bundle.exists()
-    assert bundle_commit(storage / sandbox / "workspace.bundle") == request_.base_commit
+    placed = storage / sandbox / "workspace.bundle"
+    assert bundle_commit(placed) == request_.base_commit
+    assert placed.samefile(bundle)
     microvm.destroy(sandbox)
+    # The run's check box starts from it too.
+    assert bundle_commit(bundle) == request_.base_commit
 
 
 def test_a_workspace_above_the_limit_creates_nothing(

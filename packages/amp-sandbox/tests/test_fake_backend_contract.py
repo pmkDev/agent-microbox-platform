@@ -15,6 +15,7 @@ from amp_sandbox.testing.contract import (
 class TestFakeBackend(RepositoryConfigContract):
     # Its box is a directory: what is above the workspace in it, git's data included.
     box_root = ".."
+    checks_limit_s = 4.0
 
     @pytest.fixture
     def make_backend(self, tmp_path_factory: pytest.TempPathFactory) -> MakeBackend:

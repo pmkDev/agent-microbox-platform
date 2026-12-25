@@ -1,10 +1,13 @@
 """The repository config: ``.amp.toml`` at the root of a repository (ADR-0018).
 
-It names the toolchains the repository's agents need, in exact versions, and can raise the
-box's limits with a reason::
+It names the toolchains the repository's agents need, in exact versions, and the checks that
+the platform runs on an agent's patch, and can raise the box's limits with a reason::
 
     [toolchains]
     python = "3.13.18"
+
+    [checks]
+    test = "python3 -m unittest"
 
     [limits]
     memory_mib = { value = 8192, reason = "linking the workspace needs it" }
@@ -27,14 +30,21 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import cast
 
+from amp_sandbox.backend import Check
 from amp_sandbox.workspace import MAX_READ_SECONDS, StartFileError, read_start_file
 
 CONFIG_NAME = ".amp.toml"
 MAX_CONFIG_BYTES = 64 * 1024
+#: agent-microbox's project policy: the only place it takes a run's limits from.
+MICROBOX_POLICY = ".microbox.toml"
+MAX_POLICY_BYTES = 1024 * 1024
 #: What a message shows to someone who has no file yet.
 EXAMPLE = """\
 [toolchains]
 python = "3.13.18"
+
+[checks]
+test = "python3 -m unittest"
 """
 
 #: The limits of a box that a repository can set, with agent-microbox's defaults (its
@@ -45,7 +55,6 @@ DEFAULT_LIMITS: Mapping[str, int] = {"vcpus": 2, "memory_mib": 4096, "disk_mib":
 _RESERVED = {
     "packages": "it will list packages that may run their scripts online, each with a reason;"
     " until then no package does, so remove it",
-    "checks": "AMP does not run a repository's checks yet, so remove it",
     "limits.wall_clock": "a repository cannot set the time limit yet: every run has the"
     " platform's, so remove it",
 }
@@ -54,6 +63,10 @@ _RESERVED = {
 _NAME = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?")
 _VERSION = re.compile(r"(?!.*\.\.)[A-Za-z0-9](?:[A-Za-z0-9.+_-]{0,62}[A-Za-z0-9])?")
 _MAX_REASON = 500
+_CHECK_NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
+_MAX_CHECKS = 20
+#: A command goes into the box as one argument; a longer one belongs into a script.
+_MAX_COMMAND_BYTES = 4096
 #: TOML's own range. Python reads larger numbers, but cannot show every one of them.
 _MAX_INTEGER = 2**63 - 1
 
@@ -86,6 +99,7 @@ class BoxLimit:
 class RepositoryConfig:
     toolchains: tuple[Toolchain, ...] = ()
     limits: tuple[BoxLimit, ...] = ()
+    checks: tuple[Check, ...] = ()
 
 
 def read_repository_config(
@@ -123,13 +137,22 @@ def parse_repository_config(text: str) -> RepositoryConfig:
         document = tomllib.loads(text)
     except (ValueError, RecursionError) as error:  # a plain ValueError for an endless number
         raise RepositoryConfigError(f"not TOML: {error}") from error
-    _known(document, ("toolchains", "limits"))
+    return repository_config(document)
+
+
+def repository_config(document: Mapping[str, object]) -> RepositoryConfig:
+    """The config that a parsed file holds. Raises :class:`RepositoryConfigError`."""
+    _known(document, ("toolchains", "checks", "limits"))
     toolchains = _table(document, "toolchains")
+    checks = _table(document, "checks")
     limits = _table(document, "limits")
     _known(limits, tuple(DEFAULT_LIMITS), "limits.")
+    if len(checks) > _MAX_CHECKS:
+        raise RepositoryConfigError(f"`checks` has {len(checks)} entries; at most {_MAX_CHECKS}")
     return RepositoryConfig(
         toolchains=tuple(_toolchain(name, version) for name, version in toolchains.items()),
         limits=tuple(_limit(name, entry) for name, entry in limits.items()),
+        checks=tuple(_check(name, command) for name, command in checks.items()),
     )
 
 
@@ -181,6 +204,25 @@ def _toolchain(name: str, version: object) -> Toolchain:
             f' "3.13.18", not {_shown(version)}'
         )
     return Toolchain(name, version)
+
+
+def _check(name: str, command: object) -> Check:
+    if not _CHECK_NAME.fullmatch(name):
+        raise RepositoryConfigError(
+            f"`checks.{_shown(name)}` is no check's name: at most 64 lower-case letters, digits,"
+            " `-` and `_`"
+        )
+    if (
+        not isinstance(command, str)
+        or not command.strip()
+        or "\0" in command
+        or len(command.encode()) > _MAX_COMMAND_BYTES
+    ):
+        raise RepositoryConfigError(
+            f"`checks.{name}` must be one command in quotes, such as"
+            f' "python3 -m unittest", of at most {_MAX_COMMAND_BYTES} bytes'
+        )
+    return Check(name, command)
 
 
 def _limit(name: str, entry: object) -> BoxLimit:

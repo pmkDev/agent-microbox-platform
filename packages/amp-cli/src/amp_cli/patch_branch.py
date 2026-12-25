@@ -112,9 +112,9 @@ def patch_branch(
 
 
 def _checks(run: dict[str, Any]) -> _Checks:
-    """The run's check results. The platform runs no checks yet, so version 1 of the run
-    interface has no such field; it is read as the spec describes it: ``checks``, a list
-    with each check's ``name`` and ``result``. Whatever is not clearly passed has failed."""
+    """The run's check results. ``checks`` is a list with each check's ``name`` and
+    ``result``, empty when none ran, and missing in the answer of a service from before it ran
+    checks. Whatever is not clearly passed has failed."""
     checks: object = run.get("checks")
     if checks is None or checks == []:
         return _Checks("Checks: none ran on this patch", failed=False)

@@ -55,6 +55,8 @@ REQUEST = RunRequest(
     base_commit="30e65ce43cc44d196627f55174470980fe94634f",
     task="true",
 )
+#: The same run's check box.
+CHECK_REQUEST = dataclasses.replace(REQUEST, patch=b"diff --git a/x b/x\n")
 
 
 @pytest.fixture
@@ -62,8 +64,8 @@ def config() -> MicroVMConfig:
     return MicroVMConfig.from_toml(CONFIG_TOML)
 
 
-def pod_spec(config: MicroVMConfig) -> dict[str, Any]:
-    job = job_manifest(config, new_sandbox_id(), REQUEST, 60_000)
+def pod_spec(config: MicroVMConfig, request: RunRequest = REQUEST) -> dict[str, Any]:
+    job = job_manifest(config, new_sandbox_id(), request, 60_000)
     return cast(dict[str, Any], job)["spec"]["template"]["spec"]
 
 
@@ -97,10 +99,11 @@ def test_the_uid_rule_reads_each_agent_images_own_uid(config: MicroVMConfig) -> 
         dataclasses.replace(config, images=images, runner_uid=100000)
 
 
+@pytest.mark.parametrize("request_", [REQUEST, CHECK_REQUEST], ids=["run", "check"])
 def test_microbox_runs_as_the_runner_uid_and_no_container_runs_as_an_agent_uid(
-    config: MicroVMConfig,
+    config: MicroVMConfig, request_: RunRequest
 ) -> None:
-    spec = pod_spec(config)
+    spec = pod_spec(config, request_)
 
     assert effective_uid(spec, containers(spec)["microbox"]) == config.runner_uid
     agent_uids = {image.agent_uid for image in config.images.values()}
@@ -111,8 +114,11 @@ def test_microbox_runs_as_the_runner_uid_and_no_container_runs_as_an_agent_uid(
 # --- Pod Security (restricted) ----------------------------------------------------------
 
 
-def test_the_run_pod_meets_the_restricted_pod_security_standard(config: MicroVMConfig) -> None:
-    spec = pod_spec(config)
+@pytest.mark.parametrize("request_", [REQUEST, CHECK_REQUEST], ids=["run", "check"])
+def test_the_run_pod_meets_the_restricted_pod_security_standard(
+    config: MicroVMConfig, request_: RunRequest
+) -> None:
+    spec = pod_spec(config, request_)
 
     pod = spec["securityContext"]
     assert pod["runAsNonRoot"] is True
@@ -132,8 +138,11 @@ def test_the_run_pod_meets_the_restricted_pod_security_standard(config: MicroVMC
         assert "ports" not in container
 
 
-def test_only_microbox_gets_kvm_and_only_through_the_device_plugin(config: MicroVMConfig) -> None:
-    spec = pod_spec(config)
+@pytest.mark.parametrize("request_", [REQUEST, CHECK_REQUEST], ids=["run", "check"])
+def test_only_microbox_gets_kvm_and_only_through_the_device_plugin(
+    config: MicroVMConfig, request_: RunRequest
+) -> None:
+    spec = pod_spec(config, request_)
 
     for name, container in containers(spec).items():
         limits = container.get("resources", {}).get("limits", {})
@@ -143,10 +152,13 @@ def test_only_microbox_gets_kvm_and_only_through_the_device_plugin(config: Micro
     assert spec["securityContext"]["supplementalGroups"] == [993]
 
 
-def test_only_microbox_sees_a_workspace_and_only_its_own_runs(config: MicroVMConfig) -> None:
+@pytest.mark.parametrize("request_", [REQUEST, CHECK_REQUEST], ids=["run", "check"])
+def test_only_microbox_sees_a_workspace_and_only_its_own_runs(
+    config: MicroVMConfig, request_: RunRequest
+) -> None:
     """The hand-over storage holds other runs' repositories: a pod gets one directory of it."""
     sandbox = new_sandbox_id()
-    job = cast(dict[str, Any], job_manifest(config, sandbox, REQUEST, 60_000))
+    job = cast(dict[str, Any], job_manifest(config, sandbox, request_, 60_000))
     spec = job["spec"]["template"]["spec"]
 
     [claim] = [v for v in spec["volumes"] if "persistentVolumeClaim" in v]
@@ -192,6 +204,22 @@ def test_the_forwarder_is_a_sidecar_with_the_run_id_and_microbox_gets_its_ca(
     [ca] = [v for v in spec["volumes"] if v["name"] == "forwarder-ca"]
     # Only the CA certificate: the profile refuses a file with a private key.
     assert ca["configMap"]["items"] == [{"key": "ca.pem", "path": "ca.pem"}]
+
+
+def test_a_check_box_has_no_model_path(config: MicroVMConfig) -> None:
+    """Neither the forwarder, nor the identity the PII service asks for, nor the label that the
+    NetworkPolicies let reach it."""
+    job = cast(dict[str, Any], job_manifest(config, new_sandbox_id(), CHECK_REQUEST, 60_000))
+    pod = job["spec"]["template"]
+    spec = pod["spec"]
+
+    assert pod["metadata"]["labels"]["app.kubernetes.io/component"] == "check"
+    assert list(containers(spec)) == ["gate", "microbox"]
+    assert containers(spec)["microbox"]["command"] == ["amp-microvm-runner", "check"]
+    assert spec["serviceAccountName"] == "default"
+    assert spec["automountServiceAccountToken"] is False
+    assert {volume["name"] for volume in spec["volumes"]} == {"input", "workspace", "work"}
+    assert "forwarder" not in json.dumps(job)
 
 
 def test_nothing_of_the_run_starts_before_the_policy_gate(config: MicroVMConfig) -> None:

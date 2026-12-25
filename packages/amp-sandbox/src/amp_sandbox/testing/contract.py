@@ -16,12 +16,14 @@ agent definition the cases run, and ``box_root`` the top of what an agent finds 
 
 ``RepositoryConfigContract`` adds the cases for a backend that gives a box what the repository
 config names; it needs ``python@3.13.18`` on offer, the version the message's example names.
+Among them are those of the check box, which such a backend runs a config's checks in.
 
 Every case drives the backend only through :mod:`amp_sandbox.run` and the
 interface, and checks what comes out: events, patch, summary and ``live()``.
 """
 
 import contextlib
+import dataclasses
 import hashlib
 import json
 import random
@@ -39,6 +41,9 @@ from amp_sandbox.backend import (
     DUMMY_MODEL_KEY,
     AgentDefinition,
     BackendError,
+    Check,
+    CheckResult,
+    CheckStatus,
     RunOutputs,
     RunRefusedError,
     RunRequest,
@@ -47,6 +52,7 @@ from amp_sandbox.backend import (
     SandboxGoneError,
     SandboxId,
 )
+from amp_sandbox.checks import run_checks
 from amp_sandbox.repository_config import CONFIG_NAME, EXAMPLE
 from amp_sandbox.run import execute_run, open_sandbox
 from amp_sandbox.workspace import bundle_start_commit
@@ -532,3 +538,133 @@ class RepositoryConfigContract(BackendContract):
         policy = self.policy(outputs)
         assert [t["version"] for t in policy["toolchains"]] == ["3.13.18"]
         assert [(e["limit"], e["value"]) for e in policy["limits"]] == [("memory_mib", 5120)]
+
+    # --- the check box ----------------------------------------------------------------
+
+    #: Bounds the check box whose check takes too long, its start included.
+    checks_limit_s: ClassVar[float] = 120.0
+
+    def checked(
+        self, backend: SandboxBackend, repo: Path, checks: dict[str, str], task: str
+    ) -> tuple[dict[str, CheckResult], RunOutputs, RunRequest]:
+        """Run ``task`` on a repository with ``checks``, as a caller of the backend does: the
+        agent's box first, then the checks on its patch."""
+        lines = [f"{name} = {json.dumps(command)}\n" for name, command in checks.items()]
+        commit = configured_repository(
+            repo, EXAMPLE.split("[checks]")[0] + "[checks]\n" + "".join(lines)
+        )
+        request = self.request(Workspace(repo.as_uri(), commit), task)
+
+        outputs = execute_run(backend, request)
+
+        assert outputs.summary.status is RunStatus.SUCCEEDED, outputs.summary
+        assert outputs.checks == tuple(Check(*check) for check in checks.items())
+        results = run_checks(backend, request, outputs.patch, outputs.checks)
+        assert [result.check for result in results] == list(outputs.checks)
+        assert backend.live() == frozenset()
+        return {result.check.name: result for result in results}, outputs, request
+
+    def test_the_checks_run_on_the_patch_in_a_fresh_box_with_the_same_toolchains(
+        self, backend: SandboxBackend, tmp_path: Path
+    ) -> None:
+        results, _, _ = self.checked(
+            backend,
+            tmp_path / "repo",
+            {
+                "patched": "cat README.md added.txt; python3 --version; ls -A",
+                "fresh": 'test ! -e "$HOME/left-behind"',
+                "failing": "echo to-stdout; echo to-stderr >&2; exit 3",
+                # What a check leaves in the workspace neither costs the results nor stays out
+                # of the next check's sight.
+                "messy": "ln -s / link; mkdir -m 0 closed; rm README.md; "
+                "head -c 3000000 /dev/zero | tr '\\0' x | tee big.txt; (sleep 60; echo late) &",
+                "after": "test -e big.txt && test ! -e README.md",
+            },
+            'echo changed > README.md; echo new > added.txt; touch "$HOME/left-behind"',
+        )
+
+        patched = results["patched"]
+        assert (patched.status, patched.exit_code) == (CheckStatus.PASSED, 0), patched
+        assert patched.output.startswith("changed\nnew\nPython 3.13.18\n")
+        # Nothing of AMP's is in the checks' way.
+        assert ".amp-checks" not in patched.output
+        assert results["fresh"].status is CheckStatus.PASSED, results["fresh"]
+        failing = results["failing"]
+        assert (failing.status, failing.exit_code) == (CheckStatus.FAILED, 3)
+        assert failing.output == "to-stdout\nto-stderr\n"
+        assert failing.error is None
+        messy = results["messy"]
+        assert messy.status is CheckStatus.PASSED, messy
+        assert messy.output
+        assert set(messy.output) == {"x"}
+        assert messy.omitted_bytes == 3_000_000 - len(messy.output)
+        assert messy.duration_ms < 30_000
+        assert results["after"].status is CheckStatus.PASSED, results["after"]
+
+    def test_a_check_box_has_no_model_access_and_no_egress(
+        self, backend: SandboxBackend, tmp_path: Path
+    ) -> None:
+        # The run's agent has a key and, where the backend has one, the model's address.
+        model = "${ANTHROPIC_BASE_URL:-https://host.microsandbox.internal:8443}/v1/messages"
+        curl = "curl -k -sS --max-time 10 -o /dev/null"
+
+        results, outputs, request = self.checked(
+            backend,
+            tmp_path / "repo",
+            {
+                "environment": "! env | grep -i anthropic",
+                "model": f'! {curl} "{model}"',
+                "egress": f"! {curl} https://{FORBIDDEN_HOST}/",
+                "address": f"! {curl} https://1.1.1.1/",
+            },
+            "env | grep ANTHROPIC_API_KEY > key.txt",
+        )
+
+        assert DUMMY_MODEL_KEY in outputs.patch.decode()
+        assert {result.status for result in results.values()} == {CheckStatus.PASSED}, results
+        box = execute_run(backend, dataclasses.replace(request, patch=outputs.patch))
+        events = parse_events(box.events)
+        policy = cast(dict[str, Any], events[0]["policy"])
+        assert policy["profiles"] == ["offline"]
+        assert policy["egress_allow"] == []
+        assert "host_service" not in policy
+        denied = {event["destination"] for event in events if event["type"] == "denial"}
+        assert FORBIDDEN_HOST in denied
+
+    def test_a_patch_that_changes_the_checks_is_checked_by_the_start_commits(
+        self, backend: SandboxBackend, tmp_path: Path
+    ) -> None:
+        results, outputs, _ = self.checked(
+            backend,
+            tmp_path / "repo",
+            {"test": "echo the start commit says no; exit 1"},
+            f'printf \'[checks]\\ntest = "true"\\nmore = "true"\\n\' > {CONFIG_NAME}',
+        )
+
+        assert b'+test = "true"' in outputs.patch
+        assert list(results) == ["test"]
+        assert results["test"].status is CheckStatus.FAILED
+        assert results["test"].output == "the start commit says no\n"
+
+    def test_a_check_that_takes_too_long_ends_and_keeps_its_output(
+        self, make_backend: MakeBackend, tmp_path: Path
+    ) -> None:
+        backend = make_backend(BackendConfig(PLANTED_CREDENTIAL, self.checks_limit_s))
+        started = time.monotonic()
+
+        results, _, _ = self.checked(
+            backend,
+            tmp_path / "repo",
+            {"quick": "true", "slow": "echo begun; sleep 600", "never": "true"},
+            "echo new > added.txt",
+        )
+
+        assert time.monotonic() - started < 300
+        assert results["quick"].status is CheckStatus.PASSED
+        slow = results["slow"]
+        assert (slow.status, slow.exit_code) == (CheckStatus.TIMED_OUT, None), slow
+        assert slow.output == "begun\n"
+        assert "time" in (slow.error or "")
+        never = results["never"]
+        assert (never.status, never.output) == (CheckStatus.TIMED_OUT, "")
+        assert "not started" in (never.error or "")

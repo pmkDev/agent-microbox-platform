@@ -26,7 +26,7 @@ AMP is built on [agent-microbox](https://github.com/pmkDev/agent-microbox), whic
 flowchart LR
   subgraph machine["Your machine: Windows 11 with WSL2, or x86_64 Linux"]
     subgraph k3s["k3s, single node, installed by ./setup"]
-      subgraph runpod["Run pod: one Kubernetes Job per run, full mode"]
+      subgraph runpod["Run pod: a Kubernetes Job of its own, full mode"]
         box["agent in an agent-microbox microVM<br>holds only dummy-secret-0000"]
         fwd["forwarder<br>adds the run identity"]
         box -- "loopback, the box's only way out" --> fwd
@@ -61,7 +61,7 @@ flowchart LR
   monitoring --> slack
 ```
 
-- **Full mode** (KVM present): each run is a Kubernetes Job whose pod runs agent-microbox with the forwarder ([microVM backend](docs/microvm-backend.md)). Model calls pass the PII service and the key proxy; on your machine the credential is a dummy and the upstream is a deterministic mock model, or Ollama on your GPU, unless you switch on real Claude ([ADR-0002](docs/adr/0002-model-path-forwarder-pii-service-key-proxy.md), [ADR-0006](docs/adr/0006-no-real-credential-on-developer-machine.md)).
+- **Full mode** (KVM present): each run is a Kubernetes Job whose pod runs agent-microbox with the forwarder ([microVM backend](docs/microvm-backend.md)); the repository's [checks](docs/repository-config.md#checks) run in a second one. Model calls pass the PII service and the key proxy; on your machine the credential is a dummy and the upstream is a deterministic mock model, or Ollama on your GPU, unless you switch on real Claude ([ADR-0002](docs/adr/0002-model-path-forwarder-pii-service-key-proxy.md), [ADR-0006](docs/adr/0006-no-real-credential-on-developer-machine.md)).
 - **Lite mode** (no KVM): the same platform, but runs are containers through the Cloudflare Sandbox SDK under `wrangler dev`, and their model calls take the same path ([container backend](docs/container-backend.md), [ADR-0014](docs/adr/0014-lite-mode-worker-calls-the-pii-service.md)). **Containers share the host kernel and isolate less than microVMs.**
 
 ## What it shows, and the proof

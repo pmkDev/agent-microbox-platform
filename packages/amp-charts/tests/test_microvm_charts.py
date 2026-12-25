@@ -67,13 +67,15 @@ def test_claude_code_has_one_fixed_model(manifests: list[Manifest]) -> None:
     assert tomllib.loads(agents)["agents"]["claude-code"]["model"] == "claude-haiku-5-5"
 
 
-def run_pod(config: MicroVMConfig) -> Pod:
+def run_pod(config: MicroVMConfig, patch: bytes | None = None) -> Pod:
+    """A run's pod, or with ``patch`` the pod of its check box."""
     request = RunRequest(
         run_id="20261220T120000Z-0123456789abcdef",
         agent=AgentDefinition("scripted", "scripted", ("amp-forwarder",), "key-proxy"),
         workspace_repository="file:///opt/amp/scenario-workspace",
         base_commit="30e65ce43cc44d196627f55174470980fe94634f",
         task="true",
+        patch=patch,
     )
     job = cast(Manifest, job_manifest(config, new_sandbox_id(), request, 60_000))
     labels = cast(dict[str, str], job["spec"]["template"]["metadata"]["labels"])
@@ -192,6 +194,27 @@ def test_a_microvm_run_pod_reaches_the_pii_service_and_public_https_only(
     ]
     got = [(dst, port, policies.connects(pod, dst, port)) for dst, port, _ in expected]
     assert got == expected
+
+
+def test_the_pod_of_a_check_box_reaches_public_https_and_no_model_path(
+    manifests: list[Manifest], config: MicroVMConfig
+) -> None:
+    policies = Policies(manifests)
+    pods = workload_pods(manifests)
+    pod = run_pod(config, patch=b"the agent's patch")
+
+    # microbox fetches the agent image and its toolchains; the box itself is offline.
+    assert policies.connects(pod, OUTSIDE, 443)
+    for destination, port in [
+        (pods["amp-pii-service"], 8080),
+        (pods["amp-key-proxy"], 8080),
+        (pods["amp-mock-model"], 8080),
+        (pods["amp-sandbox-service"], 8080),
+        (OUTSIDE, 80),
+        (API, API_PORT),
+        (NODE, 443),
+    ]:
+        assert not policies.connects(pod, destination, port), (destination, port)
 
 
 def test_with_the_microvm_backend_the_sandbox_service_reaches_the_api_server_and_pii_service(

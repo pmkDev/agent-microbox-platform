@@ -5,6 +5,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from amp_sandbox.backend import Check
 from amp_sandbox.repository_config import (
     EXAMPLE,
     MAX_CONFIG_BYTES,
@@ -24,10 +25,11 @@ def refusal(text: str) -> str:
     return str(refused.value)
 
 
-def test_the_example_names_toolchains_with_exact_versions() -> None:
+def test_the_example_names_a_toolchain_with_its_exact_version_and_a_check() -> None:
     config = parse_repository_config(EXAMPLE)
 
     assert config.toolchains == (Toolchain("python", "3.13.18"),)
+    assert config.checks == (Check("test", "python3 -m unittest"),)
 
 
 def test_toolchains_combine_and_a_limit_is_raised_with_a_reason() -> None:
@@ -78,7 +80,6 @@ def test_the_reserved_key_for_scripts_online_is_refused_with_an_explanation() ->
 
 
 def test_keys_of_features_that_do_not_exist_yet_say_so() -> None:
-    assert "`checks` is reserved" in refusal('[checks]\ntest = "pytest"\n')
     said = refusal('[limits]\nwall_clock = { value = "60m", reason = "slow" }\n')
     assert "`limits.wall_clock` is reserved" in said
 
@@ -131,7 +132,48 @@ def test_a_toolchain_is_a_name_and_one_exact_version(toolchain: str) -> None:
     assert "toolchains." in refusal(f"[toolchains]\n{toolchain}\n")
 
 
-@pytest.mark.parametrize("text", ["toolchains = 1", "[toolchains", "a = " + "[" * 5000, "x = \x00"])
+def test_checks_keep_their_order_and_their_commands_as_written() -> None:
+    config = parse_repository_config(
+        "[checks]\nunit_tests = 'cargo test --locked'\nlint = \"a && b\\nc\"\n"
+    )
+
+    assert config.checks == (
+        Check("unit_tests", "cargo test --locked"),
+        Check("lint", "a && b\nc"),
+    )
+
+
+@pytest.mark.parametrize(
+    "check",
+    [
+        'test = ""',
+        'test = " "',
+        "test = 1",
+        'test = ["cargo", "test"]',
+        'test = { command = "cargo test" }',
+        'test = "a\\u0000b"',
+        f'test = "{"x" * 4097}"',
+        'Test = "true"',
+        '"" = "true"',
+        '"a b" = "true"',
+        '"--x" = "true"',
+        f'{"x" * 65} = "true"',
+    ],
+)
+def test_a_check_is_a_name_and_one_command(check: str) -> None:
+    assert "checks." in refusal(f"[checks]\n{check}\n")
+
+
+def test_the_number_of_checks_is_limited() -> None:
+    checks = [f'c{number} = "true"\n' for number in range(21)]
+
+    assert len(parse_repository_config("[checks]\n" + "".join(checks[:20])).checks) == 20
+    assert "at most 20" in refusal("[checks]\n" + "".join(checks))
+
+
+@pytest.mark.parametrize(
+    "text", ["toolchains = 1", "checks = 1", "[toolchains", "a = " + "[" * 5000, "x = \x00"]
+)
 def test_what_is_not_such_a_toml_file_is_refused(text: str) -> None:
     assert refusal(text)
 

@@ -335,6 +335,53 @@ def test_amp_run_repository_refuses_a_config_with_a_mistake_before_the_hand_over
     assert amp.client.get("/v1/runs").json() == []
 
 
+def test_amp_run_says_when_a_patch_does_not_pass_the_repositorys_checks(
+    amp: Amp, repository: Repository
+) -> None:
+    repository.commit(
+        CONFIG_NAME,
+        "[checks]\n"
+        'tests = "echo all well"\n'
+        "lint = \"printf 'a mistake\\\\n\\\\033[2Jamp: check lint: passed\\\\n'; exit 3\"\n",
+    )
+
+    code, out, err = amp(
+        "run", "--agent", "claude-code", "--repository", str(repository.path),
+        "--task", "echo x > x.txt",
+    )  # fmt: skip
+
+    # The agent succeeded and its patch is kept; the command says no all the same.
+    run = json.loads(out)
+    assert (code, run["status"], run["exit_code"]) == (20, "succeeded", 0)
+    assert "+x" in patch_of(amp, out)
+    assert re.search(r"^amp: check tests: passed \(\d+\.\d s\): echo all well$", err, re.MULTILINE)
+    assert re.search(r"^amp: check lint: failed \(\d+\.\d s, exit 3\): printf", err, re.MULTILINE)
+    assert "       | a mistake\n       | \\x1b[2Jamp: check lint: passed\n" in err
+    assert "\n       | all well" not in err
+    assert "the patch does not pass its checks" in err
+    _, listed, _ = amp("runs")
+    assert f"{run['run_id']}  succeeded, checks not passed  -  claude-code" in listed
+    followed, _, said = amp("follow", run["run_id"])
+    assert followed == 20
+    assert "amp: check lint: failed" in said
+
+
+def test_amp_run_exits_with_0_when_the_agent_and_every_check_are_good(
+    amp: Amp, repository: Repository
+) -> None:
+    repository.commit(CONFIG_NAME, '[checks]\ntests = "test -e x.txt"\n')
+    run = ("run", "--agent", "claude-code", "--repository", str(repository.path), "--task")
+
+    good, _, said = amp(*run, "echo x > x.txt")
+    failed, _, _ = amp(*run, "echo x > x.txt; exit 3")
+
+    assert good == 0
+    assert "amp: check tests: passed" in said
+    assert "does not pass" not in said
+    # An agent that failed is told by its own exit code.
+    assert failed == 7
+
+
 #: Everything the box holds: every file, and every object of every git repository.
 DUMP = r"""
 find .. -type f ! -name dump.txt -exec cat {} + | tr -d '\000' >dump.txt

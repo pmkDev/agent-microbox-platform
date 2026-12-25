@@ -23,6 +23,10 @@ Two commands, both in the runner image (``packages/amp-sandbox/Dockerfile.microv
     microbox and destroys the box with ``microbox stop --all``. It prints one result line on
     stdout (:data:`RESULT_MARKER`), which the backend reads from the container's log.
 
+``amp-microvm-runner check``
+    The main container of a run's check box: the same, for the start commit's checks on the
+    agent's patch (:mod:`amp_sandbox.check_runner`). There is no forwarder in its pod.
+
 The event file is microbox's, with one change: every record's ``run_id`` is AMP's run id,
 and microbox's own id moves to ``microbox_run_id`` (additive, the schema version stays).
 When the runner itself ends the run (its UID guard, a failed checkout, a refused repository
@@ -33,6 +37,7 @@ config, the wall-clock limit), it writes the records microbox would have written
 import argparse
 import base64
 import contextlib
+import dataclasses
 import json
 import os
 import shlex
@@ -51,10 +56,12 @@ from typing import cast
 
 from amp_common.ids import DUMMY_CREDENTIAL
 
-from amp_sandbox.backend import BackendError, RunStatus
+from amp_sandbox.backend import BackendError, Check, CheckResult, RunStatus
 from amp_sandbox.repository_config import (
     CONFIG_NAME,
     DEFAULT_LIMITS,
+    MAX_POLICY_BYTES,
+    MICROBOX_POLICY,
     BoxLimit,
     RepositoryConfig,
     RepositoryConfigError,
@@ -63,7 +70,7 @@ from amp_sandbox.repository_config import (
 )
 from amp_sandbox.workspace import (
     StartFileError,
-    commit_with_file,
+    commit_with_files,
     patch_applies,
     read_start_file,
     unpack_start_commit,
@@ -78,6 +85,8 @@ INPUT_DIR = Path("/var/run/amp/input")
 #: in it.
 WORKSPACE_DIR = Path("/var/run/amp/workspace")
 BUNDLE_NAME = "workspace.bundle"
+#: Next to the bundle, for a check box only: the agent's patch.
+PATCH_NAME = "agent.patch"
 #: The run pod's emptyDir: the microsandbox home, the checkout, microbox's state and
 #: outputs. Kubelet makes an emptyDir world-writable without the sticky bit, which msb
 #: refuses above its home ("permits path substitution") unless a directory of its own
@@ -95,9 +104,6 @@ FORWARDER_NAME = "host.microsandbox.internal"
 #: What the agent in the box sees: the dummy key, and the forwarder as its model API.
 MODEL_KEY = DUMMY_CREDENTIAL
 MODEL_BASE_URL = "https://host.microsandbox.internal:8443"
-#: microbox's project policy: the only place it takes a run's limits from.
-MICROBOX_POLICY = ".microbox.toml"
-_MAX_POLICY_BYTES = 1024 * 1024
 RECORDED_BY = "amp-microvm-runner"
 EVENT_SCHEMA_VERSION = 1
 
@@ -234,6 +240,9 @@ class Outcome:
     events: list[dict[str, object]] = field(default_factory=lambda: [])
     patch: bytes = b""
     microbox: dict[str, object] | None = None
+    #: What the repository config names; in a check box, how far each of them got.
+    checks: tuple[Check, ...] = ()
+    check_results: tuple[CheckResult, ...] = ()
     runner_uid: int = field(default_factory=os.getuid)
 
     def finish(self, status: str, exit_code: int, error: str, duration_ms: int) -> None:
@@ -291,6 +300,8 @@ class Outcome:
             "summary": summary,
             "events": "".join(json.dumps(e, separators=(",", ":")) + "\n" for e in self.events),
             "patch": base64.b64encode(self.patch).decode("ascii"),
+            "checks": [dataclasses.asdict(check) for check in self.checks],
+            "check_results": [dataclasses.asdict(result) for result in self.check_results],
             "runner": {"uid": self.runner_uid, "gid": os.getgid()},
             "confinement": confinement(),
             "microbox": self.microbox,
@@ -454,6 +465,7 @@ class Runner:
         try:
             self._prepare()
             self._configure()
+            self.outcome.checks = self.config.checks
         except RepositoryConfigError as error:
             refused = RunStatus.POLICY_REJECTED
             self.outcome.finish(refused.label, int(refused), str(error), self.elapsed_ms())
@@ -519,7 +531,7 @@ class Runner:
         # commit it starts from. So it gets a commit that is the start commit with that policy,
         # made here and gone with the pod.
         try:
-            policy = read_start_file(git_dir, start, MICROBOX_POLICY, max_bytes=_MAX_POLICY_BYTES)
+            policy = read_start_file(git_dir, start, MICROBOX_POLICY, max_bytes=MAX_POLICY_BYTES)
             text = (policy or b"").decode("utf-8")
             existing = tomllib.loads(text)
         except (StartFileError, ValueError, RecursionError) as e:
@@ -531,7 +543,9 @@ class Runner:
                 f"{MICROBOX_POLICY} sets limits too; keep them in one of the two files"
             )
         content = f"{text}\n{limits_policy(self.config.limits)}".encode()
-        self.microbox_base = commit_with_file(git_dir, self.repo, start, MICROBOX_POLICY, content)
+        self.microbox_base = commit_with_files(
+            git_dir, self.repo, start, {MICROBOX_POLICY: content}
+        )
 
     def _forwarder_listens(self) -> bool:
         """The forwarder answers: a TLS handshake as the runtime makes it, verified for the
@@ -554,14 +568,20 @@ class Runner:
                 return False
             time.sleep(0.5)
 
+    def _task(self) -> str:
+        return agent_command(self.run.task, model=self.run.model)
+
+    def _profiles(self) -> tuple[str, ...]:
+        return self.run.profiles
+
     def microbox_command(self) -> list[str]:
         command = [
             self.microbox,
             "run",
             "--task",
-            agent_command(self.run.task, model=self.run.model),
+            self._task(),
         ]
-        for profile in self.run.profiles:
+        for profile in self._profiles():
             command += ["--profile", profile]
         for toolchain in self.config.toolchains:
             command += ["--toolchain", str(toolchain)]
@@ -720,6 +740,7 @@ def main(argv: list[str] | None = None) -> None:
     run.add_argument("--input", type=Path, default=INPUT_DIR)
     run.add_argument("--bundle", type=Path, default=WORKSPACE_DIR / BUNDLE_NAME)
     run.add_argument("--work", type=Path, default=WORK_DIR)
+    commands.add_parser("check", help="run the start commit's checks on the agent's patch")
     args = parser.parse_args(argv)
     if args.command == "gate":
         if wait_for_policy(args.canary, timeout_s=args.timeout):
@@ -732,12 +753,20 @@ def main(argv: list[str] | None = None) -> None:
         with contextlib.suppress(OSError):
             Path("/dev/termination-log").write_text(message)
         raise SystemExit(message)
+    if args.command == "check":
+        from amp_sandbox.check_runner import CheckRunner  # which builds on this module
+
+        print(result_line(CheckRunner(_load(INPUT_DIR)).execute().document()), flush=True)
+        return
+    outcome = Runner(_load(args.input), bundle=args.bundle, work_dir=args.work).execute()
+    print(result_line(outcome.document()), flush=True)
+
+
+def _load(directory: Path) -> RunInput:
     try:
-        run_input = RunInput.load(args.input / "run.json")
+        return RunInput.load(directory / "run.json")
     except (OSError, ValueError, KeyError) as error:
         raise SystemExit(f"amp-microvm-runner: unusable run input: {error}") from error
-    outcome = Runner(run_input, bundle=args.bundle, work_dir=args.work).execute()
-    print(result_line(outcome.document()), flush=True)
 
 
 if __name__ == "__main__":
