@@ -270,7 +270,7 @@ A program belongs to a tool call
 
 It is `uncertain` when two tool calls were open at once, when more than one program can have asked (such as an agent with an MCP server or another helper running, or one started by a script of its own or by `npx`), when another one asked than the one that started it (such as a shell script that calls the model with `curl` and then acts on the answer itself), when its parent is unknown, when it started within a second before or after a tool call, and, for rule 2, after any `gap` or when the box's clock and the platform's differ.
 
-The recording is complete when the log has no `gap` with the source `process_starts`. Lite mode has no process recorder: there the log ends with one that says so, and so does the log of a run that ended before its box started.
+The recording is complete when the log has no `gap` with the source `process_starts`. Lite mode has no process recorder: there the log ends with one that says so, and so does the log of a run that ended before its box started, or whose box was destroyed: because it was [stopped](#stopping-a-run) or killed, or had reached its time limit.
 
 ## Errors
 

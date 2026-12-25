@@ -1042,7 +1042,16 @@ class TestTimeLimitAndStop:
         with sandbox_service() as url:
             run, _ = run_repository(url, small_repository(""), task, "--no-wait")
             path = f"{url}/v1/runs/{run['run_id']}"
-            until(lambda: "tool_call" in httpx2.get(f"{path}/log").text, "the agent works")
+
+            def log(of: str) -> list[dict[str, Any]]:
+                text = httpx2.get(f"{path}/{of}").text
+                return [json.loads(line) for line in text.split("\n") if line]
+
+            def works(entries: list[dict[str, Any]]) -> bool:
+                asked = any(entry["type"] == "tool_call" for entry in entries)
+                return asked and any(entry.get("argv") == ["sleep", "900"] for entry in entries)
+
+            until(lambda: works(log("log")), "the agent works")
             assert len(deployed.live()) == 1
             began = time.monotonic()
             out = io.StringIO()
@@ -1054,8 +1063,11 @@ class TestTimeLimitAndStop:
             assert deployed.live() == frozenset()
             assert ServicesStorage().names() == []
             assert httpx2.get(path).json()["status"] == "stopped"
-            assert "tool_call" in httpx2.get(f"{path}/outputs/log").text
+            kept = log("outputs/log")
             events = parse_events(httpx2.get(f"{path}/outputs/events").content)
+        assert works(kept)
+        # Its box was destroyed with the process recorder in it, and the log says so.
+        assert (kept[-1]["type"], kept[-1]["source"]) == ("gap", "process_starts"), kept[-1]
         types = [event["type"] for event in events]
         # The second is microbox's own record, from before the stop.
         assert (types[0], types[1], types[-1]) == ("run_started", "image_verified", "run_finished")

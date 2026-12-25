@@ -284,8 +284,8 @@ class _Run:
         return self.submission.repository_id
 
     @property
-    def stopped(self) -> bool:
-        """Whether it is to end, whoever wants that."""
+    def is_to_end(self) -> bool:
+        """Whether somebody wants that, by a stop or a kill."""
         return self.request.stopped.is_set()
 
     def view(self) -> dict[str, object]:
@@ -488,10 +488,10 @@ class _Runs:
         ended because it was stopped has no error."""
         outputs: RunOutputs | None = None
         try:
-            if not run.stopped:
+            if not run.is_to_end:
                 outputs = execute_run(self._backend, run.request)
         except SandboxGoneError as error:
-            return RunStatus.INTERNAL_ERROR, None if run.stopped else str(error)
+            return RunStatus.INTERNAL_ERROR, None if run.is_to_end else str(error)
         except RunRefusedError as refused:
             return refused.status, str(refused)
         except BackendError as error:
@@ -503,13 +503,13 @@ class _Runs:
         try:
             self._store_outputs(run, outputs)
             # An agent that failed has no patch, and one without a change nothing to check.
-            if outputs.patch and outputs.checks and not run.stopped:
+            if outputs.patch and outputs.checks and not run.is_to_end:
                 self._store_checks(
                     run, run_checks(self._backend, run.request, outputs.patch, outputs.checks)
                 )
         except (OSError, ValueError) as error:
             return RunStatus.INTERNAL_ERROR, f"cannot store outputs: {error}"
-        return outputs.summary.status, None if run.stopped else outputs.summary.error
+        return outputs.summary.status, None if run.is_to_end else outputs.summary.error
 
     def _store_outputs(self, run: _Run, outputs: RunOutputs) -> None:
         prefix = f"runs/{run.request.run_id}"
@@ -587,7 +587,7 @@ def _ended(run: _Run, status: RunStatus, error: str | None) -> tuple[str, int, s
     and ``error``."""
     if run.killed:
         return KILLED, int(RunStatus.INTERNAL_ERROR), "stopped by amp kill"
-    if run.stopped:
+    if run.is_to_end:
         but = f", but: {error}" if error else ""
         return STOPPED, int(RunStatus.INTERNAL_ERROR), f"stopped by request{but}"
     return status.label, int(status), error
