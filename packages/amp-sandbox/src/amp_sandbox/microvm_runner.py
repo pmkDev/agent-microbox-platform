@@ -356,6 +356,9 @@ while :; do
 done"""
 #: Well below the idle limit's default of 5 minutes.
 ACTIVITY_EVERY_S = 20
+#: How :func:`agent_command` starts the task's shell, and nothing else: by this the run log
+#: tells the agent's programs from the platform's (amp_sandbox_service.processes).
+TASK_SHELL = ("/bin/sh", "-c")
 
 
 def agent_command(
@@ -375,7 +378,7 @@ def agent_command(
     return (
         f"(\n{_ACTIVITY.format(every_s=every_s, proc=proc)}\n) </dev/null &\n"
         f"ANTHROPIC_API_KEY={MODEL_KEY} ANTHROPIC_BASE_URL={MODEL_BASE_URL}{models}"
-        f" /bin/sh -c {shlex.quote(task)}\n"
+        f" {shlex.join([*TASK_SHELL, task])}\n"
         "status=$?; kill $! 2>/dev/null; exit $status"
     )
 

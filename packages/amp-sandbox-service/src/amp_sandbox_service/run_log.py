@@ -197,9 +197,9 @@ class _Collector:
     """Fetches one run's model traffic and process starts into its log until the run has
     ended."""
 
-    def __init__(self, source: ModelTraffic, log: RunLog, run_id: str, task: str) -> None:
+    def __init__(self, source: ModelTraffic, log: RunLog, run_id: str) -> None:
         self._source, self._log, self._run_id = source, log, run_id
-        self._tree = ProcessTree(task)
+        self._tree = ProcessTree()
         self._recording = "none"
         self._ended = threading.Event()
         self._stream: str | None = None
@@ -292,7 +292,7 @@ class _Collector:
 
 
 @contextmanager
-def collecting(source: ModelTraffic | None, log: RunLog, run_id: str, task: str) -> Generator[None]:
+def collecting(source: ModelTraffic | None, log: RunLog, run_id: str) -> Generator[None]:
     """Collect ``run_id``'s model traffic and process starts into ``log`` while the block
     runs, and what is left of them after. Raises what kept the log from being stored."""
     if source is None:
@@ -300,7 +300,7 @@ def collecting(source: ModelTraffic | None, log: RunLog, run_id: str, task: str)
         log.gap(PROCESS_STARTS, _RECORDING_GAPS["none"])
         yield
         return
-    collector = _Collector(source, log, run_id, task)
+    collector = _Collector(source, log, run_id)
     collector.start()
     try:
         yield

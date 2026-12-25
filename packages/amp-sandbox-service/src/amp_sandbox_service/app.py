@@ -389,7 +389,7 @@ class _Runs:
             log = RunLog(self._store, run.request.run_id)
             with self._lock:
                 run.log = log
-            with collecting(self._model_traffic, log, run.request.run_id, run.request.task):
+            with collecting(self._model_traffic, log, run.request.run_id):
                 ended = self._run(run)
         except Exception as error:
             return RunStatus.INTERNAL_ERROR, f"cannot store the run log: {error}"

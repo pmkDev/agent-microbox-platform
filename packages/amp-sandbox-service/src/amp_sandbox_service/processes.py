@@ -26,6 +26,8 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
+from amp_sandbox.microvm_runner import TASK_SHELL
+
 Entry = Mapping[str, Any]
 
 #: How much earlier than it was a start can seem to be: the box's clock moves in steps of
@@ -66,9 +68,7 @@ class _Call:
 class ProcessTree:
     """One run's. Give it every entry in the log's order."""
 
-    def __init__(self, task: str) -> None:
-        #: How the box starts the task (amp_sandbox.microvm_runner, agent_command).
-        self._task = ["/bin/sh", "-c", task]
+    def __init__(self) -> None:
         #: By the number of each start, those that replaced one included.
         self._processes: dict[int, _Process] = {}
         #: Those that can ask the model now.
@@ -149,8 +149,9 @@ class ProcessTree:
         elif parent is None:
             process = _Process("agent", None, True, started, None)
         elif parent.part == "platform":
-            # The loop next to the agent (agent_command) is a child of what starts it, too.
-            is_task = parent.parent is None and entry["argv"] == self._task
+            # The loop next to the agent (agent_command) is a child of what starts it, too. The
+            # task itself is not compared: it can be reported with something replaced in it.
+            is_task = parent.parent is None and tuple(entry["argv"][:2]) == TASK_SHELL
             part = "agent" if is_task else "platform"
             process = _Process(part, None, False, started, parent, task_shell=is_task)
         elif parent.tool_call is not None or parent.uncertain:
