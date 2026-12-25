@@ -31,6 +31,8 @@ class Traffic:
 
     def __init__(self) -> None:
         self.entries: list[dict[str, Any]] = []
+        #: Held while a test says what one read has to bring as a whole.
+        self.at_once = threading.RLock()
         self._programs = 0
 
     def says(self, kind: str, **fields: Any) -> None:
@@ -70,7 +72,8 @@ class Traffic:
         return self.starts(run, "agent", at=-7)
 
     def read(self, run_id: str, stream: str | None, after: int) -> Page:
-        return Page("one", after, self.entries[after:], 0, "ended")
+        with self.at_once:
+            return Page("one", after, self.entries[after:], 0, "ended")
 
     def forget(self, run_id: str) -> None:
         pass
@@ -313,11 +316,12 @@ def test_amp_follow_shows_a_program_while_it_runs_and_its_end_later(
 
 
 def test_a_command_line_cannot_act_on_the_terminal_or_flood_it(run: Run, traffic: Traffic) -> None:
-    agent = traffic.boot(run.task)
-    traffic.asks("toolu_1", "x")
-    evil = traffic.starts(agent, "sh", "\x1b[2J\n    9  2026 model message", "x" * 100_000)
-    for _ in range(3000):
-        evil = traffic.starts(evil, "sh")
+    with traffic.at_once:
+        agent = traffic.boot(run.task)
+        traffic.asks("toolu_1", "x")
+        evil = traffic.starts(agent, "sh", "\x1b[2J\n    9  2026 model message", "x" * 100_000)
+        for _ in range(3000):
+            evil = traffic.starts(evil, "sh")
     run.end()
     following = Following(run)
     following.ended()
