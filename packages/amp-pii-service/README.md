@@ -70,7 +70,7 @@ Why this format:
 
 ## Mapping
 
-Redis (`--store redis`, the default), inside the service's network boundary. A session is two hashes, `amp:pii:<sha256 of the session>:fwd` and `:rev`, written in a WATCH/MULTI transaction so concurrent requests agree on pseudonyms. The TTL (`--ttl-seconds`, default 24 h) is renewed on every use; a session idle for longer is forgotten. `--redis-url` must not carry a password (in the URL's user info or as `?password=`): the service refuses to start with one, because command-line arguments show in the process list. A password, if Redis gets one, goes in a file named by `--redis-password-file`. `--store memory` keeps one replica's mapping in process memory, for development. The mapping is never logged and never returned.
+Redis (`--store redis`, the default), inside the service's network boundary. A session is two hashes, `amp:pii:<sha256 of the session>:fwd` and `:rev`, written in a WATCH/MULTI transaction so concurrent requests agree on pseudonyms. The TTL (`--ttl-seconds`, default 24 h) is renewed on every use; a session idle for longer is forgotten. A session has room for 16 MiB, some 50,000 values, so that no agent fills Redis with values it makes up; a request that needs more gets `403 permission_error`. `--redis-url` must not carry a password (in the URL's user info or as `?password=`): the service refuses to start with one, because command-line arguments show in the process list. A password, if Redis gets one, goes in a file named by `--redis-password-file`. `--store memory` keeps one replica's mapping in process memory, for development. The mapping is never logged and never returned.
 
 ## Detection
 
@@ -102,7 +102,7 @@ Metrics on `--metrics-port` (default 9090), in their own registry:
 | Metric | Labels |
 |---|---|
 | `amp_pii_detections_total` | `entity_type`, `language` |
-| `amp_pii_refusals_total` | `reason`: `unauthenticated`, `no_session`, `limit_key`, `limit_session`, `limit_visitor`, `unsupported_content`, `open_requests`, `run_log_full` |
+| `amp_pii_refusals_total` | `reason`: `unauthenticated`, `no_session`, `limit_key`, `limit_session`, `limit_visitor`, `unsupported_content`, `open_requests`, `mapping_full`, `run_log_full` |
 
 ## Tests
 

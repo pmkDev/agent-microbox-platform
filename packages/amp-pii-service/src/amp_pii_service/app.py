@@ -50,7 +50,7 @@ from starlette.types import Receive, Scope, Send
 from amp_pii_service.auth import Caller, Verifier
 from amp_pii_service.detection import Detector, Finding
 from amp_pii_service.lines import lines_of
-from amp_pii_service.mapping import MappingStore
+from amp_pii_service.mapping import MappingFullError, MappingStore
 from amp_pii_service.messages import UnsupportedContentError
 from amp_pii_service.pseudonymize import pseudonymize_request, reidentify_response
 from amp_pii_service.pseudonyms import PATTERN
@@ -396,6 +396,9 @@ def create_app(
         except UnsupportedContentError as problem:
             metrics.refusals.labels(reason="unsupported_content").inc()
             return await refuse(400, "invalid_request_error", str(problem))
+        except MappingFullError as problem:
+            metrics.refusals.labels(reason="mapping_full").inc()
+            return await refuse(403, "permission_error", str(problem))
         count(findings, log_fields)
         if recorder is not None:
             await recorder.request(body, pseudonymized)
@@ -517,7 +520,11 @@ def create_app(
                 f'the body must be {{"texts": [...]}} with at most {MAX_TEXTS} strings '
                 f"of at most {MAX_TEXT_LENGTH} characters",
             )
-        result, findings = await pseudonymize_all(cast(list[str], texts), key)
+        try:
+            result, findings = await pseudonymize_all(cast(list[str], texts), key)
+        except MappingFullError as problem:
+            metrics.refusals.labels(reason="mapping_full").inc()
+            return _error(403, "permission_error", str(problem))
         count(findings, request.state.log_fields)
         counts: dict[str, int] = {}
         for text in result:
