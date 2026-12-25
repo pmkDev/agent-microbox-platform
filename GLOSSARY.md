@@ -5,7 +5,7 @@ Terms from agent-microbox (box, runtime, agent, profile, project policy, placeho
 | Term | Meaning | Avoid |
 |---|---|---|
 | **AMP** | Agent Microbox Platform, this repository and the platform it sets up. | |
-| **Run** | One task executed by one agent in one sandbox, started through the sandbox service. Identified by a run id. | job (except the Kubernetes object) |
+| **Run** | One task executed by one agent in one sandbox, started through the sandbox service, with a second sandbox (the check box) when the repository names checks. Identified by a run id. | job (except the Kubernetes object) |
 | **Run interface** | The versioned HTTP interface of the sandbox service (`/v1`, [docs/run-interface.md](docs/run-interface.md)), through which everything outside AMP starts and reads runs. | sandbox service API |
 | **Run log** | The ordered record of what the agent and the model told each other in a run: messages, tool calls and their results, taken from the model traffic and never from what the agent prints ([docs/run-interface.md](docs/run-interface.md#the-run-log)). Followed with `amp follow`. | transcript; events (agent-microbox's event file) |
 | **Sandbox backend** | An implementation of the `SandboxBackend` interface (start, exec, collect, destroy): microVM through agent-microbox, or container through the Cloudflare Sandbox SDK. | |
@@ -21,7 +21,7 @@ Terms from agent-microbox (box, runtime, agent, profile, project policy, placeho
 | **Check box** | The second sandbox of a run, in which its checks run: the start commit with the patch, the same toolchains, no model and no egress ([ADR-0019](docs/adr/0019-checks-in-a-second-sandbox.md)). | test box |
 | **Toolchain** | A language's tools in one exact version, which agent-microbox copies into the box from a signed bundle. The repository config names it. | SDK, runtime (taken by agent-microbox) |
 | **Hand-over storage** | Where a repository that a caller handed over waits for its run: in full mode a directory of the node that the sandbox service writes and each run pod sees only its own part of. Never visible in a box. | upload directory, cache |
-| **Run pod** | The pod of a run's Kubernetes Job in full mode (namespace `amp-runs`): the policy gate, the forwarder and microbox with `/dev/kvm`. One per run, gone after it. | run container |
+| **Run pod** | The pod of a run's Kubernetes Job in full mode (namespace `amp-runs`): the policy gate, the forwarder and microbox with `/dev/kvm`. One per run, gone after it. A check box has a Job and pod of its own, without forwarder. | run container |
 | **Policy gate** | A run pod's first init container: it lets the run start only once the pod's NetworkPolicy is enforced (an address every run pod is denied no longer answers). | |
 | **PII service** | Pseudonymizes model requests and re-identifies responses. Holds the pseudonym mapping, which never leaves it. | PII gateway |
 | **Pseudonym** | What the PII service puts in place of a detected value, `[[<ENTITY_TYPE>_<tag>]]`, e.g. `[[PERSON_k7m2qx]]`. Stable within a session, different across sessions. | placeholder (taken by agent-microbox) |

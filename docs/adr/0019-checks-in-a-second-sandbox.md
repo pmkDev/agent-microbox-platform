@@ -1,6 +1,6 @@
 # ADR-0019: A repository's checks run in a second sandbox, from the start commit's commands, and report through their patch
 
-- Status: proposed (that checks run in a second box without model and egress, from the start commit's command, and report as a file in the box's patch is the spec's; how it is built was decided with ticket [#54](https://github.com/pmkDev/agent-microbox-platform/issues/54))
+- Status: accepted (maintainer decision, 2026-12-25, for the merge of [#107](https://github.com/pmkDev/agent-microbox-platform/pull/107); that checks run in a second box without model and egress, from the start commit's command, and report as a file in the box's patch is the spec's; how it is built was decided with ticket [#54](https://github.com/pmkDev/agent-microbox-platform/issues/54))
 - Date: 2026-12-25
 - Spec: [Checks](../spec/repository-runs.md#checks-1); builds on [ADR-0004](0004-kvm-pod-non-agent-uid.md), [ADR-0012](0012-microvm-run-pods-fetch-their-image.md), [ADR-0015](0015-versioned-run-interface.md), [ADR-0018](0018-repository-config.md) and agent-microbox's INV-11, INV-31 and INV-32
 

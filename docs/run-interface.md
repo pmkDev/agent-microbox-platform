@@ -139,7 +139,7 @@ The example runs against the [scenario workspace](../GLOSSARY.md), at its pinned
 | `status` | One of the [statuses](#statuses). |
 | `exit_code` | The status as agent-microbox's exit code, `null` while the run is `running`. |
 | `error` | Why the run did not succeed, a sentence for people; `null` when there is nothing to say. |
-| `checks` | What the repository's own [checks](#checks) came to, in the order of the repository config. An empty array while the run is `running`, and when none ran. |
+| `checks` | What the repository's own [checks](#checks) came to, in the order of the repository config. An empty array until they have ended, which is shortly before the run's `status` changes, and when none ran. |
 | `outputs` | For each of `patch`, `events`, `summary`, `log`, `checks` and `metadata`, `null` when the run has not kept it (yet), otherwise where AMP stores it. That place is AMP's own: a caller only asks whether it is `null` and fetches the [output](#outputs) by its name. |
 
 ### Statuses

@@ -41,7 +41,7 @@ Packages are not installed: the box has no internet, so a build that needs packa
 - **In a fresh box.** The agent's box is gone. The second one has the start commit with the patch, the same toolchains and the same size.
 - **Without model and network.** A check reaches no model and no host, and has no key, whatever the agent could reach. Hosts, secrets and hooks of a [`.microbox.toml`](#next-to-microboxtoml) do not apply to it.
 - **The start commit's commands.** An agent that changes `[checks]` changes nothing about its own run. It can still change the tests that a command runs, and code under test can fake its own result: read the patch.
-- **One after the other, in one box.** A check sees what the one before it left in the workspace. Processes it leaves running are ended.
+- **One after the other, in one box.** A check sees what the one before it left in the workspace. Processes it leaves running are ended, except one that has left the check's process group (`setsid`): that one can disturb the checks after it, or turn every result into `error`.
 - **With one time limit for all of them**, the platform's for a run (30 minutes unless the operator sets another), of which up to three minutes are kept for the box itself. The check that runs when the time is used up is stopped and has `timed_out`, with what it printed so far; those after it do not start.
 
 A patch that does not pass is kept. The results are in [the run](run-interface.md#checks), and [`amp run`](sandbox-service.md#amp) prints them, with the last 100 lines of a check that did not pass, and exits with 20.
