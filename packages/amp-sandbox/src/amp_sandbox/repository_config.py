@@ -45,7 +45,8 @@ MAX_POLICY_BYTES = 1024 * 1024
 #: microbox's own toolchains it gets. Every other key is refused, also one that only a later
 #: microbox knows.
 _POLICY_KEYS = ("limits", "toolchains")
-#: Why the others that microbox v0.2.0 knows are refused.
+#: Why the others that microbox v0.2.0 takes from a repository are refused. (It knows
+#: `host_service` too, but refuses that in a repository itself; here it is an unknown key.)
 _POLICY_REFUSED = {
     "hooks": "its commands would run outside the box; one to run on an agent's patch belongs"
     f" into `[checks]` of {CONFIG_NAME}",

@@ -46,12 +46,12 @@ Rejected:
 
 ## Amendment 2026-12-25: a repository has no hooks and opens no hosts
 
-Maintainer decision of 2026-12-25, ticket [#106](https://github.com/pmkDev/agent-microbox-platform/issues/106).
+- Status: accepted (maintainer decision, 2026-12-25, ticket [#106](https://github.com/pmkDev/agent-microbox-platform/issues/106): first `[hooks]` and `egress.allow`, then, with [#111](https://github.com/pmkDev/agent-microbox-platform/pull/111), everything else below)
 
 A repository can hold `.microbox.toml`, and until now the microVM backend honoured all of it. Its `[hooks]` are commands that microbox runs in the run pod, outside the box. Its `egress.allow` opens hosts to the agent. So the start commit alone decided both, also in a repository of somebody else. That contradicts what this ADR says of a repository: it must not have a say in its own isolation.
 
-- **`[hooks]` and `egress.allow` are refused** (the maintainer's decision). A run whose start commit names one of them ends as `policy_rejected` before microbox starts. The message names the key and the reason.
-- **So is every other key but `[limits]` and `[toolchains]`** (decided with the ticket). `profiles` can select a profile that opens hosts. `secrets` binds a value from outside the box to hosts. `egress.exclude` only narrows, but no profile AMP uses has a host to take away. A key that a later microbox adds is refused until somebody has decided about it.
+- **`[hooks]` and `egress.allow` are refused.** A run whose start commit names one of them ends as `policy_rejected` before microbox starts. The message names the key and the reason.
+- **So is every other key but `[limits]` and `[toolchains]`.** `profiles` can select a profile that opens hosts. `secrets` binds a value from outside the box to hosts. `egress.exclude` only narrows, but no profile AMP uses has a host to take away. A key that a later microbox adds is refused until somebody has decided about it.
 - **A key is refused for being there**, also when it is empty or would change nothing. That needs no judgement of its content.
 - **It holds for every repository**, handed over with `amp run --repository` or named with `--workspace`. Whoever starts a run can name any address there, so the second kind is no more trusted than the first.
 - **A file that AMP cannot read is refused.** microbox reads it too, with another parser, for TOML 1.1. Python's reads TOML 1.0. What only microbox understands could hold hooks that AMP does not see.
