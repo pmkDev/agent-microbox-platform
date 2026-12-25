@@ -99,7 +99,9 @@ async fn an_unknown_protocol_is_refused_and_registers_nobody() {
             "{body}"
         );
     }
-    let long = format!(r#"{{"protocol":1,"long":"{}"}}"#, "x".repeat(64 * 1024));
+    // Just above the limit of 4 KiB: the forwarder does not read on, and a client that is
+    // still writing then loses its connection before it reads the answer.
+    let long = format!(r#"{{"protocol":1,"long":"{}"}}"#, "x".repeat(4 * 1024));
     assert_eq!(post(&forwarder, REGISTER, None, &long).await.status, 413);
 
     register(&forwarder).await;
