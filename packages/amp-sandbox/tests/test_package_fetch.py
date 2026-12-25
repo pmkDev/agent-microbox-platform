@@ -92,7 +92,15 @@ def test_a_host_that_is_no_registry_is_not_asked(registry: Registry, tmp_path: P
 
 @pytest.mark.parametrize(
     "address",
-    ["10.43.0.1", "127.0.0.1", "169.254.169.254", "192.168.1.1", "100.64.0.1", "0.0.0.0"],  # noqa: S104 - not bound
+    [
+        "192.88.99.1",
+        "10.43.0.1",
+        "127.0.0.1",
+        "169.254.169.254",
+        "192.168.1.1",
+        "100.64.0.1",
+        "0.0.0.0",  # noqa: S104 - not bound
+    ],
 )
 def test_a_registry_name_that_leads_into_a_private_network_is_not_connected_to(
     address: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

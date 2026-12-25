@@ -206,6 +206,24 @@ def test_both_boxes_of_a_run_get_the_packages_that_were_fetched_once(
     ]
 
 
+class FullDisk(FakeBackend):
+    def fetch_packages(self, request: RunRequest) -> PackagesId | None:
+        raise OSError("no space left")
+
+
+@pytest.mark.parametrize(
+    "backend",
+    [FullDisk(model_credential="dummy-planted-credential-0000", wall_clock_limit_s=30)],
+)
+def test_a_fetch_without_room_is_not_reported_as_a_fault_of_the_run_log(
+    client: TestClient, start_run: StartRun
+) -> None:
+    run = ended(client, start_run('test = "true"', "true"))
+
+    assert run["status"] == "internal_error"
+    assert run["error"] == "cannot fetch the packages: no space left"
+
+
 @pytest.mark.parametrize("backend", [Fetching(refuse=True)])
 def test_a_refused_package_ends_the_run_before_any_box(
     client: TestClient, backend: Fetching, start_run: StartRun
