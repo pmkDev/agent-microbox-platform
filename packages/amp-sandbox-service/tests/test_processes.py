@@ -107,7 +107,7 @@ Placed = dict[int, tuple[str | None, bool]]
 def placed(agents_file: Path, body: dict[str, object], tmp_path: Path) -> Callable[..., Placed]:
     """Each program's tool call and whether that is uncertain, from the log of a run."""
 
-    def run(script: Script) -> Placed:
+    def run(script: Script, *, task: str = TASK) -> Placed:
         app = create_app(
             agents_file=agents_file,
             backend=FakeBackend(model_credential="dummy-secret-0000", wall_clock_limit_s=30),
@@ -115,7 +115,7 @@ def placed(agents_file: Path, body: dict[str, object], tmp_path: Path) -> Callab
             run_log=script,
         )
         with TestClient(app, base_url="http://127.0.0.1") as client:
-            run_id = client.post("/v1/runs", json={**body, "task": TASK}).json()["run_id"]
+            run_id = client.post("/v1/runs", json={**body, "task": task}).json()["run_id"]
             while client.get(f"/v1/runs/{run_id}").json()["status"] == "running":
                 time.sleep(0.02)
             log = client.get(f"/v1/runs/{run_id}/outputs/log").text
@@ -152,6 +152,31 @@ def test_a_tool_call_has_every_program_that_its_script_started(
         **dict.fromkeys((shell, npm, node), ("one", False)),
         second: ("two", False),
     }
+
+
+@pytest.mark.parametrize(
+    ("task", "reported"),
+    [
+        ("agent sk-ant-dummy-0000", "agent [REDACTED]"),
+        ("agent microbox-placeholder-0", "agent microbox_placeholder_0"),
+    ],
+)
+def test_a_task_that_is_not_reported_as_it_was_given_has_its_tool_calls(
+    task: str, reported: str, placed: Callable[..., Placed]
+) -> None:
+    """The PII service replaces what is shaped like an Anthropic key, and the process recorder
+    writes a secret's placeholder in another way (its protocol, ``argv``)."""
+    script = Script()
+    root = script.starts(0, 0, "/bin/sh", "-c", agent_command(reported))
+    loop = script.starts(5, root, "sh", "-c", "echo $PPID")
+    script.ends(6, loop)
+    shell = script.starts(10, root, "/bin/sh", "-c", reported)
+    agent = script.starts(20, shell, "agent")
+    script.asks(5000, "one")
+    tool = script.starts(5010, agent, "ls")
+
+    found = placed(script, task=task)
+    assert (found[loop], found[agent], found[tool]) == (NONE, NONE, ("one", False))
 
 
 def test_what_a_tool_call_left_running_stays_its_own(placed: Callable[..., Placed]) -> None:
