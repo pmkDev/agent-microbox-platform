@@ -166,7 +166,7 @@ Stored when the run has ended. An output the run does not have is `null` in the 
 
 | Output | Content type | Content |
 |---|---|---|
-| `patch` | `text/x-diff` | `git diff --binary` against the base commit. Not there when nothing changed or none was collected. |
+| `patch` | `text/x-diff` | `git diff --binary` against the base commit. Not there when nothing changed or none was collected. `amp branch` puts it on a new local branch ([sandbox service](sandbox-service.md#amp)). |
 | `events` | `application/jsonl` | The event file, in agent-microbox's [event schema](https://github.com/pmkDev/agent-microbox/blob/main/docs/configuration.md#events), `schema_version` 1. |
 | `summary` | `application/json` | The run summary, the facts of agent-microbox's `run_finished` event, `schema_version` 1. |
 | `log` | `application/jsonl` | The whole [run log](#the-run-log), `schema_version` 1. Of every run that got as far as its sandbox, also of one that failed or was killed. |

@@ -1,6 +1,6 @@
 # ADR-0017: The run log is made from the model traffic, by the PII service and the sandbox service
 
-- Status: proposed (the source and the two forms are the spec's; the idle rule is narrower than the spec had it, which was corrected; which service records and who fetches from whom was decided with ticket [#56](https://github.com/pmkDev/agent-microbox-platform/issues/56))
+- Status: accepted (maintainer decision, 2026-12-25, with the merge of [#97](https://github.com/pmkDev/agent-microbox-platform/pull/97); the source and the two forms are the spec's; the idle rule is narrower than the spec had it, which was corrected; which service records and who fetches from whom was decided with ticket [#56](https://github.com/pmkDev/agent-microbox-platform/issues/56))
 - Date: 2026-12-25
 - Spec: [Run log](../spec/repository-runs.md#run-log), [Following and ending a run](../spec/repository-runs.md#following-and-ending-a-run); builds on [ADR-0002](0002-model-path-forwarder-pii-service-key-proxy.md), [ADR-0014](0014-lite-mode-worker-calls-the-pii-service.md) and [ADR-0015](0015-versioned-run-interface.md)
 
