@@ -284,11 +284,39 @@ def relabel(event_file: bytes, run_id: str) -> list[dict[str, object]]:
     return records
 
 
-def agent_command(task: str) -> str:
-    """The command microbox runs in the box: the task, with the dummy key and the forwarder."""
+#: Runs next to the task and prints a dot when one of the agent user's processes has started,
+#: ended or used the CPU since the last look. microbox stops a box whose agent prints nothing
+#: for the length of its idle limit, and drops what is printed; so an agent that works
+#: quietly goes on, and one that is stuck is still stopped (INV-40). It leaves itself and its
+#: own ``sleep`` out. In /proc/<pid>/stat the CPU times are the 12th and 13th field after the
+#: command's name, which stands in parentheses and can itself hold some.
+_ACTIVITY = """\
+self=$(exec sh -c 'echo $PPID')
+last=
+while :; do
+  now=.
+  for process in {proc}/[0-9]*; do
+    [ -O "$process" ] && [ "${{process##*/}}" != "$self" ] || continue
+    {{ read -r stat <"$process/stat"; }} 2>/dev/null || continue
+    set -f; set -- ${{stat##*) }}; set +f
+    [ "$2" = "$self" ] || now="$now ${{process##*/}}:${{12}}:${{13}}"
+  done
+  [ -z "$last" ] || [ "$now" = "$last" ] || printf .
+  last=$now
+  sleep {every_s} >/dev/null 2>&1
+done"""
+#: Well below the idle limit's default of 5 minutes.
+ACTIVITY_EVERY_S = 20
+
+
+def agent_command(task: str, *, every_s: float = ACTIVITY_EVERY_S, proc: str = "/proc") -> str:
+    """The command microbox runs in the box: the task, with the dummy key and the forwarder,
+    and :data:`_ACTIVITY` next to it. It exits as the task does."""
     return (
+        f"(\n{_ACTIVITY.format(every_s=every_s, proc=proc)}\n) </dev/null &\n"
         f"ANTHROPIC_API_KEY={MODEL_KEY} ANTHROPIC_BASE_URL={MODEL_BASE_URL}"
-        f" exec /bin/sh -c {shlex.quote(task)}"
+        f" /bin/sh -c {shlex.quote(task)}\n"
+        "status=$?; kill $! 2>/dev/null; exit $status"
     )
 
 
