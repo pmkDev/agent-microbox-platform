@@ -126,6 +126,7 @@ class FakeApi(KubernetesApi):
         self.config_maps: dict[str, dict[str, Any]] = {}
         self.pods: dict[str, dict[str, Any]] = {}
         self.calls: list[tuple[str, str]] = []
+        self.largest_log = 0
         self.lock = threading.Lock()
 
     def call(
@@ -173,10 +174,11 @@ class FakeApi(KubernetesApi):
             return _json(200, job) if job else _json(404, {"message": "not found"})
         if method == "GET" and path.startswith(f"{pods}/") and path.endswith("/log"):
             container = query["container"]
-            return Answer(
-                200,
-                (self.microbox_log if container == "microbox" else self.forwarder_log).encode(),
-            )
+            log = (self.microbox_log if container == "microbox" else self.forwarder_log).encode()
+            lines = log.splitlines(keepends=True)[-int(query.get("tailLines", len(log))) :]
+            log = b"".join(lines)[: int(query.get("limitBytes", len(log)))]
+            self.largest_log = max(self.largest_log, len(log))
+            return Answer(200, log)
         if method == "DELETE" and path.startswith(f"{jobs}/"):
             return _json(200 if self.jobs.pop(path.rsplit("/", 1)[1], None) else 404, {})
         if method == "DELETE" and path == pods:
@@ -693,6 +695,27 @@ def test_a_fetch_without_a_result_is_an_error_and_leaves_nothing(
 
     assert not api.jobs
     assert not list(storage.iterdir())
+
+
+def test_a_fetch_that_was_taken_over_cannot_fill_the_services_memory_with_its_log(
+    backend: MakeBackend, storage: Path, request_: RunRequest
+) -> None:
+    def ended(name: str) -> dict[str, Any]:
+        state = {"terminated": {"exitCode": 0}}
+        return {"status": {"containerStatuses": [{"name": "fetch", "state": state}]}}
+
+    noise = "noise\n" * 1_000_000
+    result = result_line({"uid": 10001, "error": None, "packages": 1})
+    request = with_lockfile(request_, "0" * 64)
+
+    api = FakeApi(ended, "", forwarder_log=noise + result)
+    assert backend(api).fetch_packages(request) is not None
+    assert api.largest_log <= 128 * 1024
+
+    api = FakeApi(ended, "", forwarder_log="x" * 5_000_000)
+    with pytest.raises(BackendError, match="without a result"):
+        backend(api).fetch_packages(request)
+    assert api.largest_log <= 128 * 1024
 
 
 def test_a_stopped_run_ends_its_fetch_and_leaves_nothing(

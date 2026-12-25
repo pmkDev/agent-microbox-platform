@@ -14,6 +14,7 @@ from amp_sandbox.repository_config import (
     RepositoryConfigError,
     Toolchain,
     parse_repository_config,
+    read_lockfiles,
     read_microbox_policy,
     read_repository_config,
 )
@@ -303,6 +304,23 @@ def test_the_callers_git_configuration_does_not_matter(
     monkeypatch.setenv("GIT_DIR", str(other / ".git"))
 
     assert read_repository_config(repo / ".git", commit) is not None
+
+
+def test_the_lockfiles_have_one_limit_together(repo: Path) -> None:
+    """One blob under many names costs a repository nothing, and the reader each time."""
+    paths = [f"{number}/package-lock.json" for number in range(16)]
+    for path in paths:
+        (repo / path).parent.mkdir()
+        (repo / path).write_text(" " * 100)
+    commit = commit_all(repo, "lockfiles")
+
+    def read(count: int) -> dict[str, bytes]:
+        config = RepositoryConfig(lockfiles=tuple(paths[:count]))
+        return read_lockfiles(repo / ".git", commit, config, max_bytes=1000)
+
+    assert len(read(10)) == 10
+    with pytest.raises(RepositoryConfigError, match=r"`lockfiles`.* together .*1000 bytes"):
+        read(16)
 
 
 # --- agent-microbox's own project policy --------------------------------------------------
