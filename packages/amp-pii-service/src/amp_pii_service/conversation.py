@@ -20,7 +20,7 @@ kind in ``omitted``.
 import hashlib
 import json
 from collections.abc import Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, cast
 
 from amp_pii_service.lines import LineSplitter
@@ -36,6 +36,9 @@ class Item:
     fingerprint: str
     #: Of the last turn of a request, after everything the model said: new input.
     latest: bool = False
+    #: The entry's text, or a tool call's input, holds JSON as it was sent, and not (only)
+    #: what somebody wrote: nobody has scanned it, and no detector is made to read it.
+    as_json: bool = False
 
 
 def _json(value: Any) -> str:
@@ -62,10 +65,12 @@ def _blocks(content: Any) -> list[Any]:
 # --- the request --------------------------------------------------------------------------
 
 
-def _text_of(blocks: Iterable[Any]) -> tuple[str, list[str]]:
-    """The text of input blocks, and the kinds of those that hold something else."""
+def _text_of(blocks: Iterable[Any]) -> tuple[str, list[str], bool]:
+    """The text of input blocks, the kinds of those that hold something else, and whether a
+    block of an unknown kind is in the text as its JSON."""
     texts: list[str] = []
     omitted: list[str] = []
+    as_json = False
     for raw in blocks:
         block = cast(dict[str, Any], raw) if isinstance(raw, dict) else {}
         kind = block.get("type")
@@ -82,15 +87,16 @@ def _text_of(blocks: Iterable[Any]) -> tuple[str, list[str]]:
             texts += [text for text in named if isinstance(text, str)]
         elif raw is not None:
             texts.append(_json(_plain(raw)))
-    return "\n".join(texts), omitted
+            as_json = True
+    return "\n".join(texts), omitted, as_json
 
 
 def _input(kind: str, blocks: Iterable[Any], **more: Any) -> Item:
-    text, omitted = _text_of(blocks)
+    text, omitted, as_json = _text_of(blocks)
     entry = {"type": kind, **more, "text": text, "omitted": omitted}
     # The media itself counts, so that another image is another entry.
     media = [_plain(block) for block in blocks] if omitted else None
-    return Item(entry, _fingerprint(entry, media))
+    return Item(entry, _fingerprint(entry, media), as_json=as_json)
 
 
 def _input_item(kind: str, block: Any) -> Item:
@@ -121,15 +127,12 @@ def request_items(body: dict[str, Any]) -> list[Item]:
             for block in blocks:
                 said = _model_item(block)
                 altered = {"type": "altered_history", "text": _json(_plain(block))}
-                items.append(Item(altered, said.fingerprint))
+                items.append(Item(altered, said.fingerprint, as_json=True))
             latest = len(items)
         else:
             kind = "system_prompt" if message.get("role") == "system" else "user_message"
             items += [_input_item(kind, block) for block in blocks]
-    return [
-        Item(item.entry, item.fingerprint, latest=index >= latest)
-        for index, item in enumerate(items)
-    ]
+    return [replace(item, latest=index >= latest) for index, item in enumerate(items)]
 
 
 def conversation_fingerprint(items: Iterable[Item]) -> str:
@@ -143,18 +146,22 @@ def conversation_fingerprint(items: Iterable[Item]) -> str:
 def _model_item(block: Any, *, complete: bool = True) -> Item:
     """The entry for a content block the model sent."""
     fields = cast(dict[str, Any], block) if isinstance(block, dict) else {}
-    kind = fields.get("type")
+    kind, as_json = fields.get("type"), False
     if kind == "tool_use":
         call = {"tool_call_id": fields.get("id"), "tool": fields.get("name")}
-        entry = {"type": "tool_call", **call, "input": fields.get("input"), "complete": complete}
-        return Item(entry, _fingerprint("tool_use", *call.values(), fields.get("input")))
+        given = fields.get("input")
+        entry = {"type": "tool_call", **call, "input": given, "complete": complete}
+        said = _fingerprint("tool_use", *call.values(), given)
+        # A string is an input that broke off, or that is no JSON.
+        return Item(entry, said, as_json=isinstance(given, str))
     if kind == "text" and isinstance(fields.get("text"), str):
         name, text = "model_message", fields["text"]
     elif kind == "thinking" and isinstance(fields.get("thinking"), str):
         name, text = "model_thinking", fields["thinking"]
     else:
-        name, text = "model_message", _json(_plain(block))
-    return Item({"type": name, "text": text, "complete": complete}, _fingerprint(name, text))
+        name, text, as_json = "model_message", _json(_plain(block)), True
+    entry = {"type": name, "text": text, "complete": complete}
+    return Item(entry, _fingerprint(name, text), as_json=as_json)
 
 
 def error_entry(status: int, body: Any) -> Entry:
@@ -239,7 +246,7 @@ class StreamedAnswer:
         for block in self._blocks.values():
             block.torn = True
         entry = {"type": "model_message", "text": payload, "complete": False}
-        return Item(entry, _fingerprint("unreadable", payload))
+        return Item(entry, _fingerprint("unreadable", payload), as_json=True)
 
     def _event(self, event: dict[str, Any]) -> list[Item | Entry]:
         kind, index = event.get("type"), event.get("index")

@@ -22,7 +22,7 @@ platform's is, and anything in them shaped like an Anthropic key is redacted.
 
 import json
 import re
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from typing import Any, cast
 
@@ -39,7 +39,7 @@ from amp_pii_service.conversation import (
     request_items,
 )
 from amp_pii_service.run_log_store import ENTRY_OVERHEAD, Line, RunLogFullError, RunLogStore
-from amp_pii_service.traces import CallTrace
+from amp_pii_service.traces import CallTrace, told
 
 #: The room a call reserves for its answer, before it is made. A longer answer reserves more
 #: when it comes to it.
@@ -89,13 +89,13 @@ class CallRecorder:
         await self._reserve(ENTRY_OVERHEAD + sum(line.size for line in lines) + ANSWER_BYTES)
         stored = await self._append(lines, conversation)
         # Pseudonymizing changes texts and never adds or removes a block.
-        told = request_items(pseudonymized)
-        self._trace.input = [told[i].entry for i, kept in zip(new, stored, strict=True) if kept]
+        seen = request_items(pseudonymized)
+        self._trace.input = [told(seen[i]) for i, kept in zip(new, stored, strict=True) if kept]
 
     async def message(self, body: dict[str, Any], raw: dict[str, Any]) -> None:
         """Record an answer that is one JSON message: as the agent gets it, and ``raw``."""
         await self._answered(message_items(body))
-        self._trace.output += _entries(message_items(raw))
+        self._trace.output += map(told, message_items(raw))
         self._trace.model = raw.get("model")
         usage = raw.get("usage")
         self._trace.usage = cast(dict[str, object], usage) if isinstance(usage, dict) else {}
@@ -106,7 +106,7 @@ class CallRecorder:
 
     def raw_line(self, line: str) -> None:
         """Take in a line of the answer's events as the model sent it, for the trace."""
-        self._trace.output += _entries(self._raw.feed(line + "\n"))
+        self._trace.output += map(told, self._raw.feed(line + "\n"))
 
     async def error(self, status: int, body: object, raw: object = None) -> None:
         """Record that the call got an error instead of a message."""
@@ -121,7 +121,7 @@ class CallRecorder:
         self._trace.output.append(entry)
 
     async def end(self) -> None:
-        self._trace.output += _entries(self._raw.cut_off())
+        self._trace.output += map(told, self._raw.cut_off())
         if self._raw.model is not None:
             self._trace.model, self._trace.usage = self._raw.model, self._raw.usage
         try:
@@ -170,10 +170,6 @@ class CallRecorder:
                 separators=(",", ":"),
             )
         )
-
-
-def _entries(items: Iterable[Item | Entry]) -> list[Entry]:
-    return [item.entry if isinstance(item, Item) else item for item in items]
 
 
 def _storable(text: str) -> str:

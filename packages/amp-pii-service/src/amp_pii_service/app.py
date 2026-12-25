@@ -57,7 +57,7 @@ from amp_pii_service.pseudonyms import PATTERN
 from amp_pii_service.run_log import CallRecorder
 from amp_pii_service.run_log_store import Full, InMemoryRunLogStore, RunLogFullError, RunLogStore
 from amp_pii_service.streaming import StreamMode, reidentify_stream
-from amp_pii_service.traces import CallTrace, RunTracer
+from amp_pii_service.traces import CallTrace, RunTracer, TraceMapping
 
 MESSAGES = "/v1/messages"
 COUNT_TOKENS = "/v1/messages/count_tokens"
@@ -275,7 +275,7 @@ def create_app(
         observation = run_tracer.start(run_id, model_call)
 
         async def mask(texts: Sequence[str]) -> list[str]:
-            return (await pseudonymize_all(texts, key))[0]
+            return (await pseudonymize_all(texts, key, TraceMapping(store)))[0]
 
         async def send(call: CallTrace, end_ns: int) -> None:
             try:
@@ -290,11 +290,13 @@ def create_app(
 
         return ended
 
-    async def pseudonymize_all(texts: Sequence[str], key: str) -> tuple[list[str], list[Finding]]:
+    async def pseudonymize_all(
+        texts: Sequence[str], key: str, mapping: MappingStore = store
+    ) -> tuple[list[str], list[Finding]]:
         wrapped = {
             "messages": [{"role": "user", "content": [{"type": "text", "text": t} for t in texts]}]
         }
-        pseudonymized, findings = await pseudonymize_request(wrapped, key, detector, store)
+        pseudonymized, findings = await pseudonymize_request(wrapped, key, detector, mapping)
         return [block["text"] for block in pseudonymized["messages"][0]["content"]], findings
 
     open_bytes = _OpenBytes()
