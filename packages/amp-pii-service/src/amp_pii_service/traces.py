@@ -33,7 +33,8 @@ _KEY = re.compile(ANTHROPIC_KEY_SHAPE)
 #: The fields of an entry that hold what the agent or the model wrote.
 _SAID = ("text", "tool_call_id", "tool", "input")
 _LEFT_OUT = "(only in the run log)"
-_MODEL = re.compile(r"[A-Za-z0-9._:/@-]{1,100}")
+#: What a model can be called.
+MODEL_NAME = re.compile(r"[A-Za-z0-9._:/@-]{1,100}")
 #: Texts in pseudonymized form.
 Mask = Callable[[Sequence[str]], Awaitable[list[str]]]
 
@@ -96,7 +97,7 @@ class CallTrace:
         return CallTrace(
             input=shown(self.input, asked),
             output=shown(self.output, said),
-            model=model if isinstance(model, str) and _MODEL.fullmatch(model) else None,
+            model=model if isinstance(model, str) and MODEL_NAME.fullmatch(model) else None,
             usage=self.usage,
         )
 

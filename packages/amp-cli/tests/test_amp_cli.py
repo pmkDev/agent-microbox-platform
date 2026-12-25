@@ -714,3 +714,23 @@ def test_the_pii_round_trip_runs_where_the_sandbox_service_cannot_be_asked(tmp_p
 
     assert "model upstream: unknown" in shown
     assert platform.asked[0].startswith("POST")
+
+
+def test_amp_state_prints_what_a_run_ran_with(amp: Amp, workspace: list[str]) -> None:
+    _, out, _ = amp("run", "--agent", "claude-code", *workspace, "--task", "true", "--no-wait")
+    run_id = json.loads(out)["run_id"]
+
+    code, out, err = amp("state", run_id)
+
+    assert (code, err) == (0, "")
+    record = json.loads(out)
+    assert record["run_id"] == run_id
+    assert record["state"]["agent_definition"]["value"]["name"] == "claude-code"
+
+
+@pytest.mark.parametrize("run_id", ["20261225T000000Z-0000000000000000", "../upstream"])
+def test_amp_state_says_when_there_is_no_such_run(amp: Amp, run_id: str) -> None:
+    code, out, err = amp("state", run_id)
+
+    assert (code, out) == (2, "")
+    assert err

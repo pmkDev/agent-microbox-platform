@@ -13,6 +13,7 @@
     amp [--url URL] run coding-task --agent claude-code [...]
     amp [--url URL] runs
     amp [--url URL] follow RUN_ID [--json]
+    amp [--url URL] state RUN_ID
     amp [--url URL] branch RUN_ID [--repository PATH] [--branch NAME] [--accept-failed-checks]
     amp [--url URL] kill [--release] [--kubectl CMD]
     amp eval <dataset> [options]
@@ -40,6 +41,9 @@ write a repository config when that commit has none (:mod:`amp_cli.config_notice
 comes until the run ends, and then exits as ``amp run`` does. Below a tool call stand the
 programs it started (:mod:`amp_cli.programs`). ``--json`` prints the entries as they are, one
 JSON object per line. Interrupting it does not end the run.
+
+``amp state`` prints what a run ran with, its factory state (:mod:`amp_cli.factory_state`), as
+JSON: ``diff`` of two runs' shows what differed.
 
 ``amp branch`` puts a run's patch as one commit on a new branch of a repository of this
 machine, on top of the run's start commit (:mod:`amp_cli.patch_branch`), and prints the
@@ -90,6 +94,7 @@ from amp_cli.alerts import AlertmanagerError, alert_test, new_test_id
 from amp_cli.check_results import passed, show_checks
 from amp_cli.config_notice import check_repository_config
 from amp_cli.evidence import main as evidence_main
+from amp_cli.factory_state import show_state
 from amp_cli.follow import entries_until_the_end, harmless
 from amp_cli.handover import find_start_commit, hand_over
 from amp_cli.local_git import LocalRepositoryError
@@ -206,6 +211,8 @@ def _parser() -> argparse.ArgumentParser:
     follow.add_argument(
         "--json", action="store_true", help="print every entry whole, one JSON object per line"
     )
+    state = commands.add_parser("state", help="show what a run ran with: its factory state")
+    state.add_argument("run_id", metavar="RUN_ID", help="the run's id, as amp runs lists it")
     add_branch_arguments(
         commands.add_parser("branch", help="put a run's patch on a new local branch, to review it")
     )
@@ -296,6 +303,11 @@ def main(
             return _follow(http, args, out, err)
         if args.command == "branch":
             return patch_branch(http, args, _accepted, out, err)
+        if args.command == "state":
+            run_id = cast(str, args.run_id)
+            if RUN_ID.fullmatch(run_id) is None:
+                raise _RefusedError(f"{run_id!r} is not a run id: see amp runs")
+            return show_state(http, run_id, _accepted, out)
         return _kill(http, args, out, err)
     except (
         _RefusedError,

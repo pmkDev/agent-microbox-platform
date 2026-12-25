@@ -231,6 +231,8 @@ def test_the_runner_runs_microbox_with_the_run_and_relabels_its_events(
     assert [e["type"] for e in events] == ["run_started", "denial", "run_finished"]
     assert {e["run_id"] for e in events} == {"contract-run"}
     assert {e["microbox_run_id"] for e in events} == {"20261220T120000Z-00000000000000aa"}
+    # The commit of the checkout the box got, for the run's factory state.
+    assert events[0]["start_commit"] == commit
     summary = summary_of(document)
     assert (summary["status"], summary["exit_code"], summary["run_id"]) == (
         "succeeded",

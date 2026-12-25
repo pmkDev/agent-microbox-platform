@@ -140,7 +140,7 @@ The example runs against the [scenario workspace](../GLOSSARY.md), at its pinned
 | `exit_code` | The status as agent-microbox's exit code, `null` while the run is `running`. |
 | `error` | Why the run did not succeed, a sentence for people; `null` when there is nothing to say. |
 | `checks` | What the repository's own [checks](#checks) came to, in the order of the repository config. An empty array until they have ended, which is shortly before the run's `status` changes, and when none ran. |
-| `outputs` | For each of `patch`, `events`, `summary`, `log`, `checks` and `metadata`, `null` when the run has not kept it (yet), otherwise where AMP stores it. That place is AMP's own: a caller only asks whether it is `null` and fetches the [output](#outputs) by its name. |
+| `outputs` | For each of `patch`, `events`, `summary`, `log`, `checks`, `factory_state` and `metadata`, `null` when the run has not kept it (yet), otherwise where AMP stores it. That place is AMP's own: a caller only asks whether it is `null` and fetches the [output](#outputs) by its name. |
 
 ### Statuses
 
@@ -198,9 +198,37 @@ Stored when the run has ended; `patch`, `events` and `summary` are there as soon
 | `events` | `application/jsonl` | The event file, in agent-microbox's [event schema](https://github.com/pmkDev/agent-microbox/blob/main/docs/configuration.md#events), `schema_version` 1. |
 | `summary` | `application/json` | The run summary, the facts of agent-microbox's `run_finished` event, `schema_version` 1. |
 | `log` | `application/jsonl` | The whole [run log](#the-run-log), `schema_version` 1. Of every run that got as far as its sandbox, also of one that failed or was killed. |
+| `factory_state` | `application/json` | What the run ran with: its [factory state](#factory-state), `schema_version` 1. Of every run, from the moment it is accepted, and also after a restart of the service. |
 | `checks` | `application/jsonl` | One entry for each of the run's [checks](#checks), with the fields it has there and `schema_version` (1), `run_id`, `output` (what the command printed on stdout and stderr, as text: its end, when it is long) and `omitted_bytes` (how much is missing before that). Only when checks ran. |
 
 `metadata` is AMP's own record for the exporter and is not served; what a caller needs of it is in the run.
+
+## Factory state
+
+The factory state is what determined how a run behaved, so that two runs can be compared. `GET /v1/runs/<run id>/outputs/factory_state` answers it, and `amp state <run id>` prints it, for every run: also one that was refused, failed, ran into its time limit or was killed. It is kept over a restart of the service, which forgets the run itself.
+
+| Field | Meaning |
+|---|---|
+| `schema_version` | 1. |
+| `run_id` | The run's: the one fact of this run alone. |
+| `state` | What the run ran with. Two runs with the same setup have the same `state`, and a change to one part of the setup changes that part of it. |
+
+Each part of `state` is an object with `value`. Where the value was not observed, `value` is `null` and `unknown` says why. A configured value never stands in for one that was not observed, and no reason names anything of the single run.
+
+### What `state` holds
+
+| In `state` | `value` | Where it comes from |
+|---|---|---|
+| `amp_commit` | The commit of AMP's configuration. | `./setup` names the commit of the checkout it builds and installs AMP from. Unknown when that checkout had uncommitted changes to what is installed, or AMP was installed otherwise. |
+| `microbox_version` | The version of agent-microbox. | What the binary that ran the run says of itself. |
+| `agent_image` | The image of the box, by digest. | The image agent-microbox verified for the run and boots its box from. |
+| `toolchains` | A list of `name`, `version` and `bundle` (by digest), sorted; empty when the run had none. | The bundles agent-microbox verified and copied into the box. |
+| `models` | The names of the models that answered, sorted; empty when none did. | The [answers](#the-run-log) in the run's model traffic. Unknown when that was not recorded completely. A model that answers with the name it was asked for, as the mock model does, shows that name. |
+| `agent_definition` | `name`, `image`, `profiles`, `secret_source` and `model`. | The deployed definition the run was given. Its `image` and `model` are what was asked for: what was used is in `agent_image` and `models`. |
+| `skills` | Always unknown for now. | AMP gives an agent no skills of its own, and does not see which ones it loads. A repository's skills are part of the start commit, an image's of the agent image. |
+| `start_commit` | The commit the box's workspace started from. | The commit that was checked out for the box. |
+
+In lite mode there is no microbox and nothing shows which image a container runs, so `microbox_version` and `agent_image` are unknown. A run that ends before its box reports, such as a killed one, has unknown values for what only the box knows. The check box of a run is not part of its factory state: it gets the same image and toolchains from the same release.
 
 ## The run log
 
@@ -222,9 +250,9 @@ Every entry has `schema_version` (1), `run_id`, `sequence` (1, 2, 3 and so on, w
 |---|---|---|
 | `system_prompt` | `text`, `omitted` | Instructions the agent gave the model. |
 | `user_message` | `text`, `omitted` | What the agent told the model as the user: the task, and whatever else is not a tool's result. |
-| `model_message` | `text`, `complete` | What the model said. |
-| `model_thinking` | `text`, `complete` | What the model thought, where the API shows it. |
-| `tool_call` | `tool_call_id`, `tool`, `input`, `complete` | A tool call the model asked for: the tool's name, and its input as JSON. Whether and how the agent carried it out is not known here. |
+| `model_message` | `text`, `complete`, `model` | What the model said. |
+| `model_thinking` | `text`, `complete`, `model` | What the model thought, where the API shows it. |
+| `tool_call` | `tool_call_id`, `tool`, `input`, `complete`, `model` | A tool call the model asked for: the tool's name, and its input as JSON. Whether and how the agent carried it out is not known here. |
 | `tool_result` | `tool_call_id`, `text`, `is_error`, `omitted` | What the agent told the model the tool call gave. |
 | `altered_history` | `text` | Something the agent told the model it had said, and of which the platform has no record: a block of the Messages API, as JSON. |
 | `model_error` | `status`, `text` | A model call that got an error instead of an answer: the HTTP status and the message. The status is 200 when an answer broke off. |
@@ -232,6 +260,7 @@ Every entry has `schema_version` (1), `run_id`, `sequence` (1, 2, 3 and so on, w
 | `process_exit` | `process`, `exit_code`, `signal`, `ended_at` | The end of its process: `exit_code`, or the `signal` that ended it. Both are `null` when the kernel did not say how, in practice after a kill. |
 | `gap` | `source`, `text` | Entries are missing here, or can be, and why; at the end of the log, also from an earlier model call that did not end. `source` says of what: `model_traffic` or `process_starts`. |
 
+- **`model`** is the name of the model that answered, as its answer gives it; it is left out when the answer named none.
 - **Text is whole.** Nothing is cut. A block of a kind that has no text is in `text` as its JSON; an image or another document that is not text is not in the log, and `omitted` names its kind.
 - **`complete`** is `false` when the agent got only a part, because the answer broke off or the agent hung up. The `input` of a tool call is then a string: the JSON as far as it came. An event of a streamed answer that cannot be read is a `model_message` of its own, as it came, and a block it falls into is not complete either.
 - **Each thing once.** An agent sends the whole conversation with every model call. The log has only what is new in it, and a request that is sent again unchanged adds nothing.

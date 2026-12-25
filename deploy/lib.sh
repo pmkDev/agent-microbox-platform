@@ -121,6 +121,18 @@ amp_upstream_field() {
     --output "jsonpath={.data.$1}"
 }
 
+# The commit of this checkout, which each run records as AMP's configuration (docs/run-interface.md,
+# Factory state): with "+changes" when what AMP is built and installed from differs from it,
+# empty when git does not say, as outside a git checkout.
+amp_source_commit() {
+  local commit changes
+  commit=$(git -C "$AMP_ROOT" rev-parse --verify --quiet HEAD) || return 0
+  changes=$(git -C "$AMP_ROOT" status --porcelain --untracked-files=all -- setup deploy workers \
+    crates packages Cargo.toml Cargo.lock pyproject.toml uv.lock .python-version) || return 0
+  [ -z "$changes" ] || commit+=+changes
+  printf '%s\n' "$commit"
+}
+
 # amp_json_field <name>: that field of each flat JSON object on stdin, one per line,
 # whatever the order of the fields; a string without its quotes. For values without a quote,
 # a comma or a brace in them: the token refresher's log lines and the probe below.

@@ -71,6 +71,7 @@ from amp_sandbox.repository_config import (
 )
 from amp_sandbox.workspace import (
     commit_with_files,
+    head_commit,
     patch_applies,
     unpack_start_commit,
 )
@@ -446,6 +447,8 @@ class Runner:
         self.config = RepositoryConfig()
         #: The commit microbox starts from: the start commit, or it with the config's limits.
         self.microbox_base = run.base_commit
+        #: The commit of the checkout, once there is one.
+        self.start_commit: str | None = None
         self.outcome = Outcome(run.run_id, runner_uid=self.uid)
         self.started = time.monotonic()
 
@@ -520,6 +523,7 @@ class Runner:
         unpack_start_commit(
             self.bundle, self.run.base_commit, git_dir=self.repo / ".git", work_tree=self.repo
         )
+        self.start_commit = head_commit(self.repo / ".git")
 
     def _configure(self) -> None:
         """Read what the start commit says about its run, before anything of it has started.
@@ -637,9 +641,13 @@ class Runner:
         )
 
     def _relabel(self, event_file: bytes) -> list[dict[str, object]]:
-        """:func:`relabel`; and the policy's commit is the run's start commit, with the one
-        AMP made of it for microbox as ``microbox_commit``."""
+        """:func:`relabel`; ``run_started`` says which commit was checked out for the box, as
+        ``start_commit``; and the policy's commit is the run's start commit, with the one AMP
+        made of it for microbox as ``microbox_commit``."""
         records = relabel(event_file, self.run.run_id)
+        for record in records:
+            if record.get("type") == "run_started":
+                record["start_commit"] = self.start_commit
         if self.microbox_base != self.run.base_commit:
             for record in records:
                 policy = record.get("policy")

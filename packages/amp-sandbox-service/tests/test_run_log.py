@@ -210,6 +210,16 @@ def test_what_is_said_just_before_a_run_ends_is_in_its_log_when_it_has_ended(
         assert said(p.log(run_id))[-1] == (3, "model_message", "Done.")
 
 
+def test_the_run_s_factory_state_names_the_models_that_answered(platform: Serve) -> None:
+    with platform([text("Done.")]) as running:
+        run_id = running.start()
+        Agent(running.pii, run=run_id).call(text("Do it."))
+        running.end(run_id)
+        record = running.client.get(f"/v1/runs/{run_id}/outputs/factory_state").json()
+
+    assert record["state"]["models"] == {"value": ["claude-haiku-5-5"]}
+
+
 def test_a_killed_run_keeps_its_log(platform: Serve) -> None:
     with platform([text("Done.")]) as p:
         run_id = p.start()

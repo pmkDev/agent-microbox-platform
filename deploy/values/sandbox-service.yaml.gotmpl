@@ -2,6 +2,7 @@
 # lite mode (the Worker on the node, deploy/lite.sh), the microVM backend in full mode,
 # the fake one otherwise.
 backend: {{ .Values.sandbox.backend | quote }}
+ampCommit: {{ .Values.ampCommit | default "" | quote }}
 worker:
   address: {{ .Values.sandbox.workerAddress | quote }}
   tokenDigest: {{ .Values.sandbox.workerTokenDigest | default "" | quote }}
