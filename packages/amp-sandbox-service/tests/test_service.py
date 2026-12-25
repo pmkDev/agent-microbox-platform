@@ -6,17 +6,19 @@ import json
 import socket
 import subprocess
 import sys
+import threading
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
-from typing import cast
+from typing import ClassVar, cast
 
 import httpx2
 import pytest
 from amp_exporter.metrics import RunHistoryCollector
 from amp_exporter.store import SandboxServiceRunStore
-from amp_sandbox.backend import BackendError, PiiCounts, RunOutputs, SandboxId
+from amp_sandbox.backend import BackendError, PiiCounts, RunOutputs, RunRequest, SandboxId
 from amp_sandbox.fake import FakeBackend
+from amp_sandbox.kubernetes import KubernetesError
 from amp_sandbox.testing.contract import commit_all, configured_repository
 from amp_sandbox_service.agents import ConfigError, load_agent_definitions
 from amp_sandbox_service.app import create_app
@@ -526,6 +528,77 @@ def test_a_kill_after_a_stop_that_goes_on_ends_the_run_as_killed(
         run = wait_for(client, run_id)
 
     assert (run["status"], run["error"]) == ("killed", "stopped by amp kill")
+
+
+def test_a_kill_also_destroys_a_sandbox_that_was_just_being_created(
+    agents_file: Path, workspace: tuple[str, str]
+) -> None:
+    class Late(FakeBackend):
+        """Its first sandbox comes up right after the kill has asked which there are, and does
+        not end when it is stopped."""
+
+        asked = threading.Event()
+
+        def start(self, request: RunRequest) -> SandboxId:
+            assert self.asked.wait(10)
+            return super().start(request)
+
+        def stop(self, sandbox: SandboxId) -> None:
+            pass
+
+        def live(self) -> frozenset[SandboxId]:
+            found = super().live()
+            if armed.is_set() and not self.asked.is_set():
+                self.asked.set()
+                deadline = time.monotonic() + 10
+                while not super().live() and time.monotonic() < deadline:
+                    time.sleep(0.02)
+                time.sleep(0.5)  # and its task has begun
+            return found
+
+    armed = threading.Event()  # not by the service, which asks when it starts
+    backend = Late(model_credential="dummy-planted-credential-0000", wall_clock_limit_s=30)
+    app = create_app(agents_file=agents_file, backend=backend, store=InMemoryObjectStore())
+    with TestClient(app, base_url="http://127.0.0.1") as client:
+        armed.set()
+        run_id = client.post("/v1/runs", json=run_body(workspace, "sleep 60")).json()["run_id"]
+
+        killed = client.post("/v1/kill").json()
+
+        assert backend.live() == frozenset()
+        assert killed == {"killed_runs": [run_id], "destroyed_sandboxes": 1}
+        assert wait_for(client, run_id, timeout=5)["status"] == "killed"
+
+
+def test_a_run_is_stopped_although_its_backend_fails_in_a_way_nobody_expected(
+    agents_file: Path, workspace: tuple[str, str]
+) -> None:
+    class Broken(FakeBackend):
+        """What asks it first gets an answer that is none of the backend's own errors."""
+
+        broken: ClassVar[set[str]] = {"stop", "destroy"}
+
+        def stop(self, sandbox: SandboxId) -> None:
+            self.fail_once("stop")
+            super().stop(sandbox)
+
+        def destroy(self, sandbox: SandboxId) -> None:
+            self.fail_once("destroy")
+            super().destroy(sandbox)
+
+        def fail_once(self, step: str) -> None:
+            if step in self.broken:
+                self.broken.remove(step)
+                raise KubernetesError("the API server answered 200 without JSON")
+
+    backend = Broken(model_credential="dummy-planted-credential-0000", wall_clock_limit_s=30)
+    app = create_app(agents_file=agents_file, backend=backend, store=InMemoryObjectStore())
+    with TestClient(app, base_url="http://127.0.0.1") as client:
+        [run_id] = started(client, backend, run_body(workspace, "sleep 60"))
+        client.post(f"/v1/runs/{run_id}/stop")
+
+        assert wait_for(client, run_id, timeout=10)["status"] == "stopped"
+        assert backend.live() == frozenset()
 
 
 @pytest.mark.parametrize("limit", [1, 3600])
