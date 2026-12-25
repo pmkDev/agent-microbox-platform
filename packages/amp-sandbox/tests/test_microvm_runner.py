@@ -14,7 +14,8 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Generator
+import tomllib
+from collections.abc import Callable, Generator
 from pathlib import Path
 from typing import cast
 
@@ -32,11 +33,11 @@ from amp_sandbox.microvm_runner import (
     result_line,
     wait_for_policy,
 )
-from amp_sandbox.testing.contract import make_repeating_repository
+from amp_sandbox.testing.contract import commit_all, make_repeating_repository
 from amp_sandbox.workspace import bundle_start_commit
 
 FAKE_MICROBOX = r"""
-import json, os, sys, time
+import json, os, subprocess, sys, time
 args = sys.argv[1:]
 log = os.environ["HOME"] + "/../microbox-calls.jsonl"
 with open(log, "a") as calls:
@@ -52,7 +53,17 @@ def record(event_type, **fields):
     with open(events, "a") as out:
         record = {"schema_version": 1, "run_id": run_id, "ts": "2026-12-20T12:00:00.000Z"}
         out.write(json.dumps({**record, "type": event_type, **fields}) + "\n")
-record("run_started", policy={"profiles": ["amp-forwarder"]})
+base = args[args.index("--base") + 1]
+policy = {"profiles": ["amp-forwarder"], "project_policy": {"commit": base}}
+record("run_started", policy=policy)
+toolchains = [args[i + 1] for i, arg in enumerate(args) if arg == "--toolchain"]
+if "python@3.13.1" in toolchains:
+    error = "toolchain `python@3.13.1` is not available in this build (available: python@3.13.18)"
+    record("run_finished", status="toolchain_rejected", exit_code=11, error=error, duration_ms=1,
+           denials={"dns": 0, "tcp": 0, "secret_violation": 0})
+    print(json.dumps({"schema_version": 1, "run_id": run_id, "status": "toolchain_rejected",
+                      "exit_code": 11, "events_file": events, "patch_file": None, "error": error}))
+    sys.exit(11)
 if "sleep" in task:
     time.sleep(60)
 if "fail" in task:
@@ -69,7 +80,11 @@ record("run_finished", status="succeeded", exit_code=0, duration_ms=5,
        denials={"dns": 1, "tcp": 0, "secret_violation": 0})
 patch = os.path.join(events_dir, run_id + ".patch")
 with open(patch, "w") as out:
-    out.write("diff --git a/x b/x\n")
+    out.write("diff --git a/x b/x\nnew file mode 100644\nindex 0000000..e69de29\n")
+    if "change the policy" in task:
+        subprocess.run(["git", "rm", "--quiet", ".microbox.toml"], check=True)
+        out.flush()
+        subprocess.run(["git", "diff", "--cached", "--binary", base], stdout=out, check=True)
 print(json.dumps({"schema_version": 1, "run_id": run_id, "status": "succeeded",
                   "exit_code": 0, "events_file": events, "patch_file": patch, "error": None}))
 """
@@ -156,6 +171,7 @@ def make_runner(
         profiles=("amp-forwarder",),
         agent_uid=agent_uid,
         wall_clock_limit_ms=wall_clock_limit_ms,
+        max_limits={"vcpus": 8, "memory_mib": 8192, "disk_mib": 17408},
     )
     return Runner(
         run,
@@ -223,6 +239,137 @@ def test_the_runner_runs_microbox_with_the_run_and_relabels_its_events(
     )
     assert document["patch"] != ""
     assert cast(dict[str, object], document["runner"])["uid"] == RUNNER_UID
+
+
+# --- the repository config -----------------------------------------------------------------
+
+
+@pytest.fixture
+def configured(tmp_path: Path) -> Callable[..., tuple[Path, str]]:
+    """The bundle of a repository's start commit with these files, and that commit."""
+
+    def make(**files: str) -> tuple[Path, str]:
+        repo = tmp_path / "configured"
+        repo.mkdir()
+        git(repo, "init", "--quiet", "--initial-branch=main")
+        (repo / "README.md").write_text("hello\n")
+        for name, content in files.items():
+            (repo / f".{name}.toml").write_text(content)
+        commit = commit_all(repo, "configured")
+        # What is there now is not what the run starts from.
+        (repo / ".amp.toml").write_text("not = [toml")
+        file = tmp_path / "configured.bundle"
+        bundle_start_commit(repo / ".git" / "objects", commit, file)
+        return file, commit
+
+    return make
+
+
+Configured = Callable[..., tuple[Path, str]]
+
+
+def test_microbox_gets_the_toolchains_the_start_commit_names(
+    tmp_path: Path, configured: Configured, microbox: Path, forwarder: tuple[str, int]
+) -> None:
+    bundle = configured(amp='[toolchains]\npython = "3.13.18"\nrust = "1.97.0"\n')
+
+    make_runner(tmp_path, bundle, microbox, forwarder).execute()
+
+    [call] = calls(tmp_path)
+    named = [call[i + 1] for i, argument in enumerate(call) if argument == "--toolchain"]
+    assert named == ["python@3.13.18", "rust@1.97.0"]
+    # Nothing but limits needs another commit than the start commit.
+    assert call[call.index("--base") + 1] == bundle[1]
+
+
+def test_microboxs_refusal_of_a_version_is_the_runs(
+    tmp_path: Path, configured: Configured, microbox: Path, forwarder: tuple[str, int]
+) -> None:
+    bundle = configured(amp='[toolchains]\npython = "3.13.1"\n')
+
+    summary = summary_of(make_runner(tmp_path, bundle, microbox, forwarder).execute().document())
+
+    assert (summary["status"], summary["exit_code"]) == ("toolchain_rejected", 11)
+    assert "available: python@3.13.18" in str(summary["error"])
+
+
+@pytest.mark.parametrize(
+    ("files", "said"),
+    [
+        ({"amp": "checks = 1\n"}, "`checks` is reserved"),
+        (
+            {"amp": '[limits]\nmemory_mib = { value = 8193, reason = "r" }\n'},
+            "at most 8192",
+        ),
+        (
+            {"amp": "[limits]\nvcpus = 1\n", "microbox": "[limits]\nvcpus = 1\n"},
+            ".microbox.toml sets limits",
+        ),
+        ({"amp": "[limits]\nvcpus = 1\n", "microbox": "[limits\n"}, ".microbox.toml"),
+    ],
+)
+def test_a_refused_config_ends_the_run_before_microbox(
+    tmp_path: Path,
+    configured: Configured,
+    microbox: Path,
+    forwarder: tuple[str, int],
+    files: dict[str, str],
+    said: str,
+) -> None:
+    document = make_runner(tmp_path, configured(**files), microbox, forwarder).execute().document()
+
+    assert calls(tmp_path) == []
+    summary = summary_of(document)
+    assert (summary["status"], summary["exit_code"]) == ("policy_rejected", 4)
+    assert said in str(summary["error"])
+    [finished] = [json.loads(line) for line in str(document["events"]).splitlines()]
+    assert finished["recorded_by"] == RECORDED_BY
+
+
+@pytest.mark.parametrize("existing", [None, 'profiles = ["offline"]\n[egress]\nallow = []\n'])
+def test_limits_reach_microbox_as_its_project_policy_and_the_patch_fits_the_start_commit(
+    tmp_path: Path,
+    configured: Configured,
+    microbox: Path,
+    forwarder: tuple[str, int],
+    existing: str | None,
+) -> None:
+    reason = 'the "linker"\\ needs it\x7f é'
+    amp = f"[limits]\nvcpus = 1\nmemory_mib = {{ value = 8192, reason = {json.dumps(reason)} }}\n"
+    files = {"amp": amp.replace("\x7f", "\\u007f")}
+    file, commit = configured(**files, **({"microbox": existing} if existing else {}))
+
+    document = make_runner(tmp_path, (file, commit), microbox, forwarder).execute().document()
+
+    [call] = calls(tmp_path)
+    base = call[call.index("--base") + 1]
+    repo = tmp_path / "work" / "repo"
+    assert base != commit
+    assert git(repo, "diff", "--name-only", commit, base).split() == [".microbox.toml"]
+    policy = tomllib.loads(git(repo, "show", f"{base}:.microbox.toml"))
+    assert policy.pop("limits") == {"vcpus": 1, "memory_mib": {"value": 8192, "reason": reason}}
+    assert policy == (tomllib.loads(existing) if existing else {})
+    # The run is on record with the commit it started from.
+    started = json.loads(str(document["events"]).splitlines()[0])
+    assert started["policy"]["project_policy"] == {"commit": commit, "microbox_commit": base}
+    assert summary_of(document)["status"] == "succeeded"
+    assert document["patch"] != ""
+
+
+def test_a_patch_of_the_policy_amp_added_is_rejected(
+    tmp_path: Path, configured: Configured, microbox: Path, forwarder: tuple[str, int]
+) -> None:
+    bundle = configured(amp="[limits]\nvcpus = 1\n")
+    runner = make_runner(tmp_path, bundle, microbox, forwarder, task="change the policy")
+
+    document = runner.execute().document()
+
+    summary = summary_of(document)
+    assert (summary["status"], summary["exit_code"]) == ("patch_rejected", 6)
+    assert ".microbox.toml" in str(summary["error"])
+    assert document["patch"] == ""
+    events = [json.loads(line) for line in str(document["events"]).splitlines()]
+    assert [e["type"] for e in events].count("run_finished") == 1
 
 
 def test_a_failed_agent_keeps_no_patch(
@@ -322,6 +469,30 @@ def test_the_agent_gets_the_dummy_key_and_the_forwarder_and_the_task_unchanged(
     )
 
     assert done.stdout == f"{MODEL_KEY} {MODEL_BASE_URL} its\n"
+
+
+def test_the_agent_gets_the_one_model_of_its_definition(tmp_path: Path) -> None:
+    command = agent_command("env", model="claude-haiku-5-5")
+
+    done = subprocess.run(  # noqa: S603 - the command the runner gives microbox
+        ["/bin/sh", "-c", command],
+        capture_output=True,
+        text=True,
+        check=True,
+        env={"PATH": os.environ["PATH"]},
+    )
+
+    models = [line.split("=", 1) for line in done.stdout.splitlines() if "MODEL" in line]
+    # Whatever name Claude Code asks for a model by, it is this one.
+    assert {name for name, _ in models} >= {
+        "ANTHROPIC_MODEL",
+        "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+        "ANTHROPIC_DEFAULT_SONNET_MODEL",
+        "ANTHROPIC_DEFAULT_OPUS_MODEL",
+        "ANTHROPIC_DEFAULT_FABLE_MODEL",
+    }
+    assert {model for _, model in models} == {"claude-haiku-5-5"}
+    assert "MODEL=" not in agent_command("env")
 
 
 def in_the_box(command: str, *, seconds: float = 20) -> subprocess.CompletedProcess[str]:

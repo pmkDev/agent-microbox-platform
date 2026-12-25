@@ -149,12 +149,15 @@ The example runs against the [scenario workspace](../GLOSSARY.md), at its pinned
 | `running` | `null` | Accepted, and not over yet. |
 | `succeeded` | 0 | The agent ended with 0. |
 | `internal_error` | 1 | The platform failed, not the agent: `error` says where. |
-| `policy_rejected` | 4 | agent-microbox refused the run's policy; no box started. |
+| `policy_rejected` | 4 | The run's rules were refused, no box started: the [repository config](repository-config.md), by AMP, or agent-microbox's own policy. `error` names the key. |
 | `limit_reached` | 5 | The run reached a limit, for example its time. |
 | `patch_rejected` | 6 | The agent ended, but agent-microbox refused its patch. |
 | `agent_failed` | 7 | The agent ended with another code than 0. |
+| `hook_blocked` | 8 | A hook of the repository's agent-microbox policy stopped the run before its box started. |
 | `image_rejected` | 9 | The agent image failed its signature or digest check; no box started. |
-| `login_state_found` | 10 | An agent's login state was in the workspace or the image; the agent did not run. |
+| `login_state_found` | 10 | An agent's login state was in the workspace, the image or the prepared packages; the agent did not run. |
+| `toolchain_rejected` | 11 | A toolchain the repository config names is not offered in that version (`error` lists what is), or its signature or digest was wrong; no box started. |
+| `packages_rejected` | 12 | agent-microbox refused the prepared packages; no box started. AMP prepares none yet. |
 | `killed` | 1 | Ended by `POST /v1/kill` (`amp kill`). |
 
 ### Outputs

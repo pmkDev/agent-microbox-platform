@@ -6,6 +6,8 @@ manifest asks is T2's (``t2_microvm_backend.py``).
 """
 
 import dataclasses
+import json
+from pathlib import Path
 from typing import Any, cast
 
 import pytest
@@ -21,6 +23,7 @@ from amp_sandbox.microvm import (
     run_input,
     stuck_container,
 )
+from amp_sandbox.microvm_runner import RunInput
 
 CONFIG_TOML = """
 namespace = "amp-runs"
@@ -224,6 +227,29 @@ def test_the_agent_image_decides_the_microbox_image_and_the_agent_uid(
     assert document["microbox_image"] == "microbox-base"
     assert document["agent_uid"] == 1000
     assert document["profiles"] == ["amp-forwarder"]
+
+
+def test_the_run_pods_size_decides_what_a_repository_can_raise_its_limits_to(
+    config: MicroVMConfig,
+) -> None:
+    larger = dataclasses.replace(config, memory_limit="10Gi", work_size_limit="24576Mi")
+
+    # The box's default size is always there.
+    assert config.max_limits == {"vcpus": 8, "memory_mib": 4096, "disk_mib": 5120}
+    assert larger.max_limits == {"vcpus": 8, "memory_mib": 8192, "disk_mib": 17408}
+    assert run_input(larger, REQUEST, 60_000)["max_limits"] == larger.max_limits
+
+
+def test_the_runner_reads_what_the_backend_writes(config: MicroVMConfig, tmp_path: Path) -> None:
+    agent = dataclasses.replace(AGENT, model="claude-haiku-5-5")
+    request = dataclasses.replace(REQUEST, agent=agent)
+    file = tmp_path / "run.json"
+    file.write_text(json.dumps(run_input(config, request, 60_000)))
+
+    run = RunInput.load(file)
+
+    assert (run.model, run.max_limits) == ("claude-haiku-5-5", config.max_limits)
+    assert (run.run_id, run.base_commit) == (REQUEST.run_id, REQUEST.base_commit)
 
 
 def test_an_agent_image_without_a_microbox_image_is_refused(config: MicroVMConfig) -> None:

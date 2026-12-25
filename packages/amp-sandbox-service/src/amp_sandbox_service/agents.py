@@ -7,10 +7,12 @@ The file stands in for the Helm-rendered ConfigMap. It is TOML::
     profiles = ["amp-host-service"]
     secret_source = "key-proxy"
 
-Every key is required and no other key is allowed: a file that does not match
-stops the service at startup rather than running agents with a guessed definition.
+Every key is required and no other key is allowed, except ``model``: the one model an agent
+that takes a model works with. A file that does not match stops the service at startup rather
+than running agents with a guessed definition.
 """
 
+import re
 import tomllib
 from collections.abc import Mapping
 from pathlib import Path
@@ -19,6 +21,8 @@ from typing import cast
 from amp_sandbox.backend import AgentDefinition
 
 _FIELDS = frozenset({"image", "profiles", "secret_source"})
+# A model id, or an Ollama tag.
+_MODEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}")
 
 
 class ConfigError(Exception):
@@ -40,8 +44,13 @@ def _definition(path: Path, name: str, entry: object) -> AgentDefinition:
     if not isinstance(entry, dict):
         raise ConfigError(f"{path}: agents.{name} must be a table")
     fields = cast(dict[str, object], entry)
-    if frozenset(fields) != _FIELDS:
-        raise ConfigError(f"{path}: agents.{name} must have exactly {sorted(_FIELDS)}")
+    if frozenset(fields) - {"model"} != _FIELDS:
+        raise ConfigError(
+            f"{path}: agents.{name} must have exactly {sorted(_FIELDS)}, and may have model"
+        )
+    model = fields.get("model")
+    if model is not None and not (isinstance(model, str) and _MODEL.fullmatch(model)):
+        raise ConfigError(f"{path}: agents.{name}.model must be the name of a model")
     image, profiles, secret_source = fields["image"], fields["profiles"], fields["secret_source"]
     if not isinstance(image, str) or not image:
         raise ConfigError(f"{path}: agents.{name}.image must be a non-empty string")
@@ -57,4 +66,5 @@ def _definition(path: Path, name: str, entry: object) -> AgentDefinition:
         image=image,
         profiles=tuple(cast(list[str], names)),
         secret_source=secret_source,
+        model=model,
     )

@@ -14,6 +14,9 @@ see it. ``wall_clock_limit_s`` bounds each run. The ``workspace`` fixture builds
 local git repository; a backend that cannot reach local paths overrides it. ``agent`` is the
 agent definition the cases run, and ``box_root`` the top of what an agent finds in its box.
 
+``RepositoryConfigContract`` adds the cases for a backend that gives a box what the repository
+config names; it needs ``python@3.13.18`` on offer, the version the message's example names.
+
 Every case drives the backend only through :mod:`amp_sandbox.run` and the
 interface, and checks what comes out: events, patch, summary and ``live()``.
 """
@@ -28,7 +31,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import ClassVar
+from typing import Any, ClassVar, cast
 
 import pytest
 
@@ -37,12 +40,14 @@ from amp_sandbox.backend import (
     AgentDefinition,
     BackendError,
     RunOutputs,
+    RunRefusedError,
     RunRequest,
     RunStatus,
     SandboxBackend,
     SandboxGoneError,
     SandboxId,
 )
+from amp_sandbox.repository_config import CONFIG_NAME, EXAMPLE
 from amp_sandbox.run import execute_run, open_sandbox
 from amp_sandbox.workspace import bundle_start_commit
 
@@ -135,6 +140,15 @@ def make_endless_repository(repo: Path) -> str:
         tree = git(repo, "hash-object", "-w", "-t", "tree", "level").strip()
     identity = ("-c", "user.name=contract", "-c", "user.email=contract@example.invalid")
     return git(repo, *identity, "commit-tree", tree, "-m", "endless").strip()
+
+
+def configured_repository(repo: Path, config: str) -> str:
+    """A repository whose one commit has the repository config ``config``. Returns the commit."""
+    repo.mkdir()
+    git(repo, "init", "--quiet", "--initial-branch=main")
+    (repo / "README.md").write_text("hello\n")
+    (repo / CONFIG_NAME).write_text(config)
+    return commit_all(repo, "configured")
 
 
 def parse_events(events: bytes) -> list[dict[str, object]]:
@@ -416,3 +430,105 @@ class BackendContract:
         assert backend.live() == frozenset()
         with pytest.raises(SandboxGoneError):
             backend.collect(sandbox)
+
+
+class RepositoryConfigContract(BackendContract):
+    """The cases of a backend that reads the repository config (``.amp.toml``)."""
+
+    def outcome(
+        self, backend: SandboxBackend, repo: Path, config: str, task: str
+    ) -> tuple[RunStatus, str, RunOutputs | None]:
+        """How a run on a repository with ``config`` ends, whether the backend refuses it at
+        start or the run ends without its agent."""
+        commit = configured_repository(repo, config)
+        try:
+            outputs = self.hand_over(backend, repo, commit, task)
+        except RunRefusedError as refused:
+            return refused.status, str(refused), None
+        return outputs.summary.status, outputs.summary.error or "", outputs
+
+    def policy(self, outputs: RunOutputs | None) -> dict[str, Any]:
+        assert outputs is not None
+        return cast(dict[str, Any], parse_events(outputs.events)[0]["policy"])
+
+    def test_the_agent_works_with_exactly_the_version_the_config_names(
+        self, backend: SandboxBackend, tmp_path: Path
+    ) -> None:
+        # EXAMPLE is what the message to a repository without the file shows.
+        task = "python3 --version > version.txt; command -v python3 >> version.txt"
+
+        status, error, outputs = self.outcome(backend, tmp_path / "repo", EXAMPLE, task)
+
+        assert status is RunStatus.SUCCEEDED, error
+        assert outputs is not None
+        assert "+Python 3.13.18" in outputs.patch.decode().splitlines()
+        [toolchain] = self.policy(outputs)["toolchains"]
+        assert (toolchain["name"], toolchain["version"]) == ("python", "3.13.18")
+
+    def test_a_version_that_is_not_offered_ends_the_run_and_lists_what_is(
+        self, backend: SandboxBackend, tmp_path: Path
+    ) -> None:
+        config = '[toolchains]\npython = "3.13.1"\n'
+
+        status, error, outputs = self.outcome(backend, tmp_path / "repo", config, "echo > ran")
+
+        assert status is RunStatus.TOOLCHAIN_REJECTED, error
+        assert "python@3.13.1`" in error
+        assert "available: " in error
+        assert "python@3.13.18" in error.split("available: ", 1)[1]
+        assert outputs is None or outputs.patch == b""
+        assert backend.live() == frozenset()
+
+    @pytest.mark.parametrize(
+        ("config", "said"),
+        [
+            pytest.param('image = "mine"\n', "unknown key `image`", id="unknown"),
+            pytest.param("[packages]\nonline_scripts = []\n", "is reserved", id="reserved"),
+            pytest.param("[limits]\nmemory_mib = 5120\n", "needs a reason", id="no-reason"),
+            pytest.param("[toolchains\n", "not TOML", id="malformed"),
+        ],
+    )
+    def test_a_config_that_is_refused_ends_the_run_before_its_agent(
+        self, backend: SandboxBackend, tmp_path: Path, config: str, said: str
+    ) -> None:
+        status, error, outputs = self.outcome(backend, tmp_path / "repo", config, "echo > ran")
+
+        assert status is RunStatus.POLICY_REJECTED, error
+        assert said in error
+        assert outputs is None or outputs.patch == b""
+        assert backend.live() == frozenset()
+
+    def test_a_limit_with_a_reason_is_in_force_and_on_record(
+        self, backend: SandboxBackend, tmp_path: Path
+    ) -> None:
+        config = '[limits]\nmemory_mib = { value = 5120, reason = "the \\"linker\\" needs it" }\n'
+
+        status, error, outputs = self.outcome(backend, tmp_path / "repo", config, "echo > ran")
+
+        assert status is RunStatus.SUCCEEDED, error
+        [limit] = self.policy(outputs)["limits"]
+        assert (limit["limit"], limit["value"]) == ("memory_mib", 5120)
+        assert limit["reason"] == 'the "linker" needs it'
+
+    def test_an_agent_that_changes_the_config_changes_nothing_about_its_own_run(
+        self, backend: SandboxBackend, tmp_path: Path
+    ) -> None:
+        config = EXAMPLE + '[limits]\nmemory_mib = { value = 5120, reason = "r" }\n'
+        # Another version, no limit, a key that is refused: whatever reads it now would show it.
+        task = (
+            "python3 --version > version.txt; "
+            f'printf \'image = "mine"\\n[toolchains]\\npython = "3.12.0"\\n\' > {CONFIG_NAME}; '
+            "python3 --version >> version.txt"
+        )
+
+        status, error, outputs = self.outcome(backend, tmp_path / "repo", config, task)
+
+        assert status is RunStatus.SUCCEEDED, error
+        assert outputs is not None
+        added = [line for line in outputs.patch.decode().splitlines() if line.startswith("+")]
+        assert added.count("+Python 3.13.18") == 2
+        # The change itself is work like any other: a person decides on it with the patch.
+        assert '+image = "mine"' in added
+        policy = self.policy(outputs)
+        assert [t["version"] for t in policy["toolchains"]] == ["3.13.18"]
+        assert [(e["limit"], e["value"]) for e in policy["limits"]] == [("memory_mib", 5120)]
