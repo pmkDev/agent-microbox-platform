@@ -25,8 +25,11 @@ MAX_LINE_LENGTH = 400
 Accepted = Callable[[httpx2.Response], httpx2.Response]
 
 
-def entries_until_the_end(http: httpx2.Client, run_id: str, accepted: Accepted) -> Iterator[Entry]:
-    """The run's entries from the first on, as they come, until the run has ended."""
+def entries_until_the_end(
+    http: httpx2.Client, run_id: str, accepted: Accepted
+) -> Iterator[Entry | None]:
+    """The run's entries from the first on, as they come, until the run has ended. None each
+    time there is no further one yet."""
     following = 1
     while True:
         # The status first: when it is final, the log that is read after it is complete.
@@ -42,6 +45,7 @@ def entries_until_the_end(http: httpx2.Client, run_id: str, accepted: Accepted) 
             following = int(entries[-1]["sequence"]) + 1
         if run["status"] != "running":
             return
+        yield None
         time.sleep(POLL_INTERVAL_S)
 
 
@@ -60,11 +64,11 @@ def show(entry: Entry, out: TextIO) -> None:
     if entry.get("omitted"):
         notes.append(f"without {', '.join(map(str, entry['omitted']))}")
     head = " ".join([str(entry.get("ts")), kind.replace("_", " "), *notes])
-    print(f"{entry.get('sequence'):>5}  {_harmless(head, breaks=False)}", file=out)
+    print(f"{entry.get('sequence'):>5}  {harmless(head, breaks=False)}", file=out)
     text = entry.get("text")
     if kind == "tool_call":
         text = _tool_input(entry.get("input"))
-    lines = _harmless(str(text or "")).split("\n") if text else []
+    lines = harmless(str(text or "")).split("\n") if text else []
     for line in lines[:MAX_LINES]:
         cut = "..." if len(line) > MAX_LINE_LENGTH else ""
         print(f"       {line[:MAX_LINE_LENGTH]}{cut}", file=out)
@@ -83,7 +87,7 @@ def _tool_input(value: object) -> str:
     )
 
 
-def _harmless(text: str, *, breaks: bool = True) -> str:
+def harmless(text: str, *, breaks: bool = True) -> str:
     """``text`` with everything but printable characters (and line breaks) as escapes."""
     text = text.replace("\t", "    ") if breaks else text
     return "".join(

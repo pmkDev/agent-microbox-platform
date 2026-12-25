@@ -81,8 +81,9 @@ from amp_sandbox.scenario_workspace import SCENARIO_BASE_COMMIT, SCENARIO_WORKSP
 from amp_cli.alerts import AlertmanagerError, alert_test, new_test_id
 from amp_cli.config_notice import check_repository_config
 from amp_cli.evidence import main as evidence_main
-from amp_cli.follow import entries_until_the_end, show
+from amp_cli.follow import entries_until_the_end
 from amp_cli.handover import LocalRepositoryError, find_start_commit, hand_over
+from amp_cli.programs import RunView
 from amp_cli.run_interface import RUN_INTERFACE
 from amp_cli.sandbox_scenarios import (
     SANDBOX_SCENARIOS,
@@ -480,13 +481,15 @@ def _follow(http: httpx2.Client, args: argparse.Namespace, out: TextIO, err: Tex
     run_id = cast(str, args.run_id)
     if RUN_ID.fullmatch(run_id) is None:
         raise _RefusedError(f"{run_id!r} is not a run id: see amp runs")
+    view = RunView(out)
     try:
         for entry in entries_until_the_end(http, run_id, _accepted):
-            if args.json:
+            if not args.json:
+                view.take(entry)
+            elif entry is not None:
                 # ASCII: what an entry says cannot act on the terminal here either.
                 print(json.dumps(entry), file=out, flush=True)
-            else:
-                show(entry, out)
+        view.end()
     except KeyboardInterrupt:
         print(f"amp: stopped following; the run {run_id} goes on", file=err)
         return _EXIT_INTERRUPTED
