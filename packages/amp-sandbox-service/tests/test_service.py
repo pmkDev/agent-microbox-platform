@@ -17,7 +17,7 @@ from amp_exporter.metrics import RunHistoryCollector
 from amp_exporter.store import SandboxServiceRunStore
 from amp_sandbox.backend import BackendError, PiiCounts, RunOutputs, SandboxId
 from amp_sandbox.fake import FakeBackend
-from amp_sandbox.testing.contract import commit_all
+from amp_sandbox.testing.contract import commit_all, configured_repository
 from amp_sandbox_service.agents import ConfigError, load_agent_definitions
 from amp_sandbox_service.app import create_app
 from amp_sandbox_service.server import main as server_main
@@ -621,6 +621,35 @@ def test_the_exporter_counts_stored_runs_under_agent_microbox_statuses(
             )
 
     assert exported_runs_by_status(store_dir) == {"succeeded": 1, "agent_failed": 1}
+
+
+@pytest.mark.parametrize("end", ["stop", "kill"])
+def test_the_exporter_counts_a_run_ended_during_its_checks_as_the_service_shows_it(
+    tmp_path: Path, agents_file: Path, backend: FakeBackend, end: str
+) -> None:
+    # What the agent left says `succeeded`, and is stored before the checks run.
+    repository = tmp_path / "repository"
+    commit = configured_repository(repository, '[checks]\nslow = "sleep 60"\n')
+    body = run_body((repository.as_uri(), commit), "echo done > done.txt")
+    store_dir = tmp_path / "store"
+    app = create_app(
+        agents_file=agents_file, backend=backend, store=FilesystemObjectStore(store_dir)
+    )
+    with TestClient(app, base_url="http://127.0.0.1") as client:
+        run_id = client.post("/v1/runs", json=body).json()["run_id"]
+        path = f"/v1/runs/{run_id}"
+        deadline = time.monotonic() + 20
+        while client.get(path).json()["outputs"]["patch"] is None or not backend.live():
+            assert time.monotonic() < deadline, "the checks never began"
+            time.sleep(0.02)
+        meanwhile = exported_runs_by_status(store_dir)
+        client.post(f"{path}/stop" if end == "stop" else "/v1/kill")
+        run = wait_for(client, run_id)
+
+        assert exported_runs_by_status(store_dir) == {run["status"]: 1}
+    assert run["status"] == {"stop": "stopped", "kill": "killed"}[end]
+    # Counted once it has ended: a counter never takes back what it said.
+    assert meanwhile == {}
 
 
 class PiiCountingBackend(FakeBackend):
