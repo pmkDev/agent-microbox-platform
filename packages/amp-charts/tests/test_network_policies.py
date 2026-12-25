@@ -114,7 +114,7 @@ def test_a_run_pod_reaches_the_pii_service_only(render: Render) -> None:
     check(policies, RUNS_STRANGER, [(pods["amp-pii-service"], 8080, False)])
 
 
-def test_the_pii_service_reaches_the_key_proxy_its_redis_and_the_api_server(
+def test_the_pii_service_reaches_the_key_proxy_its_redis_the_api_server_and_langfuse(
     render: Render,
 ) -> None:
     policies, pods = render()
@@ -125,7 +125,28 @@ def test_the_pii_service_reaches_the_key_proxy_its_redis_and_the_api_server(
             (pods["amp-key-proxy"], 8080, True),
             (PII_REDIS, 6379, True),
             (API, API_PORT, True),
+            (LANGFUSE_WEB, 3000, True),
+            (LF_POSTGRES, 5432, False),
+            (pods["amp-sandbox-service"], 8080, False),
             (pods["amp-mock-model"], 8080, False),
+            (OUTSIDE, 443, False),
+        ],
+    )
+
+
+def test_the_sandbox_service_reaches_the_pii_service_only(render: Render) -> None:
+    """With the fake backend. What a real one needs on top is with that backend's charts."""
+    policies, pods = render()
+    check(
+        policies,
+        pods["amp-sandbox-service"],
+        [
+            (pods["amp-pii-service"], 8080, True),
+            (pods["amp-pii-service"], 9090, False),
+            (PII_REDIS, 6379, False),
+            (pods["amp-key-proxy"], 8080, False),
+            (LANGFUSE_WEB, 3000, False),
+            (API, API_PORT, False),
             (OUTSIDE, 443, False),
         ],
     )
@@ -179,9 +200,10 @@ def test_the_rag_agent_reaches_the_pii_service_its_postgres_and_langfuse(render:
     )
 
 
-def test_without_monitoring_the_rag_agent_does_not_reach_langfuse(render: Render) -> None:
+def test_without_monitoring_nothing_reaches_langfuse(render: Render) -> None:
     policies, pods = render(monitoring={"enabled": False})
     assert not policies.connects(pods["amp-rag-agent"], LANGFUSE_WEB, 3000)
+    assert not policies.connects(pods["amp-pii-service"], LANGFUSE_WEB, 3000)
     assert policies.connects(pods["amp-rag-agent"], pods["amp-pii-service"], 8080)
 
 

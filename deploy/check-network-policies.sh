@@ -7,7 +7,11 @@
 #   microVM run pod       -> PII service, and HTTPS to public addresses for microbox's
 #                            image fetch and signature check (full mode, ADR-0012); not
 #                            plain HTTP out, not the API server, nothing else in the cluster
-#   PII service           -> key proxy, its Redis, the API server; not the mock, not out
+#   PII service           -> key proxy, its Redis, the API server (and Langfuse's web server
+#                            with monitoring); not the mock, not the sandbox service, not out
+#   sandbox service       -> the PII service, for the runs' logs, and what its backend needs
+#                            (the API server in full mode); not the PII service's Redis, not
+#                            the key proxy, not out
 #   key proxy             -> its upstream (the mock, Ollama on the host, or with real Claude
 #                            HTTPS to public addresses) only
 #   RAG agent             -> the PII service and its Postgres (and Langfuse's web server
@@ -91,6 +95,12 @@ pii_metrics=amp-pii-service.amp.svc:9090
 exporter_metrics=amp-exporter.amp.svc:9464
 rag_metrics=amp-rag-agent.amp.svc:9090
 failures=0
+# The API server, which only the microVM backend needs.
+api_from_sandbox=closed
+if [ "$("${kubectl[@]}" get deployment amp-sandbox-service --namespace amp \
+  --output jsonpath='{.spec.template.spec.automountServiceAccountToken}')" = true ]; then
+  api_from_sandbox=open
+fi
 
 # probe <name> <namespace> <labels as k=v,k=v> <host:port=open|closed>...
 probe() {
@@ -184,7 +194,11 @@ fi
 probe probe-runs-unlabelled amp-runs app.kubernetes.io/component=other \
   "$pii=closed" "$key_proxy=closed"
 probe probe-as-pii-service amp app.kubernetes.io/name=amp-pii-service,app.kubernetes.io/instance=amp-pii-service \
-  "$key_proxy=open" "$redis=open" "$api=open" "$mock=closed" "$outside=closed" ${ollama[@]+"${ollama[@]}"}
+  "$key_proxy=open" "$redis=open" "$api=open" "$mock=closed" "$sandbox=closed" "$outside=closed" \
+  ${monitoring:+"$langfuse=open"} ${ollama[@]+"${ollama[@]}"}
+probe probe-as-sandbox-service amp app.kubernetes.io/name=amp-sandbox-service,app.kubernetes.io/instance=amp-sandbox-service \
+  "$pii=open" "$api=$api_from_sandbox" "$key_proxy=closed" "$redis=closed" "$mock=closed" "$outside=closed" \
+  ${ollama[@]+"${ollama[@]}"}
 probe probe-as-key-proxy amp app.kubernetes.io/name=amp-key-proxy,app.kubernetes.io/instance=amp-key-proxy \
   "$upstream=open" ${others[@]+"${others[@]}"} "$pii=closed" "$redis=closed" "$api=closed" \
   "$outside=$outside_from_key_proxy" "$outside_http=closed"

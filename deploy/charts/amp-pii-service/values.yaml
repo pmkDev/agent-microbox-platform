@@ -43,6 +43,9 @@ forwarderAccounts:
   - system:serviceaccount:amp-runs:forwarder
 ragAgentAccounts:
   - system:serviceaccount:amp:amp-rag-agent
+# Collects the runs' logs, and may do nothing else (docs/run-interface.md, The run log).
+sandboxServiceAccounts:
+  - system:serviceaccount:amp:amp-sandbox-service
 
 # Lite mode (./setup --mode lite): the container backend's Worker runs under wrangler dev
 # on the node, outside the cluster, and calls the PII service as a run's forwarder does,
@@ -58,7 +61,8 @@ worker:
   tokenDigest: ""
 
 # Who may call the PII service (NetworkPolicy peers): run pods (their forwarder) and the
-# RAG agent; in lite mode also the Worker on the node (worker above).
+# RAG agent; the sandbox service, for the runs' logs; in lite mode also the Worker on the
+# node (worker above).
 callers:
   - namespaceSelector:
       matchLabels:
@@ -69,6 +73,25 @@ callers:
   - podSelector:
       matchLabels:
         app.kubernetes.io/name: amp-rag-agent
+  - podSelector:
+      matchLabels:
+        app.kubernetes.io/name: amp-sandbox-service
+
+# Langfuse, where the runs' model traffic goes in pseudonymized form (helmfile release
+# amp-langfuse), with the project keys the RAG agent uses too. Without it nothing is traced.
+langfuse:
+  enabled: false
+  baseUrl: http://amp-langfuse-web.amp-monitoring.svc:3000
+  keysSecret: amp-langfuse-keys
+  peer:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: amp-monitoring
+    podSelector:
+      matchLabels:
+        app.kubernetes.io/instance: amp-langfuse
+        app.kubernetes.io/component: web
+  port: 3000
 
 # Who may scrape /metrics (Prometheus joins with the monitoring block).
 metricsScrapers: []
