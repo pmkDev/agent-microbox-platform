@@ -4,6 +4,7 @@ Each test drives a scripted conversation through the service over HTTP, as a run
 forwarder does, and reads the entries over HTTP, as the sandbox service does.
 """
 
+import asyncio
 import io
 import json
 from pathlib import Path
@@ -15,8 +16,11 @@ from amp_common.logs import JsonLogger
 from amp_conformance import serve_asgi
 from amp_mock_model import create_app as create_mock_app
 from amp_pii_service import app, run_log
-from amp_pii_service.app import RUN_LOG
+from amp_pii_service.app import RUN_LOG, create_app
+from amp_pii_service.detection import Detector
+from amp_pii_service.mapping import InMemoryMappingStore
 from amp_pii_service.pseudonyms import PATTERN
+from amp_pii_service.run_log import InMemoryRunLogStore
 from amp_pii_service.streaming import STREAM_MODES
 from amp_pii_service.testing import (
     DUMMY_KEY,
@@ -28,6 +32,7 @@ from amp_pii_service.testing import (
     rag_agent_headers,
     recording,
     sandbox_service_headers,
+    static_verifier,
 )
 from amp_pii_service.testing.run_log import (
     MODEL,
@@ -41,6 +46,7 @@ from amp_pii_service.testing.run_log import (
     text,
     wait_until,
 )
+from starlette.requests import ClientDisconnect
 
 REPOSITORY = Path(__file__).resolve().parents[3]
 STREAMED = pytest.mark.parametrize("stream", [False, True], ids=["whole", "streamed"])
@@ -243,6 +249,104 @@ def test_a_request_sent_again_is_logged_once_and_the_same_words_said_again_twice
         (3, "user_message", "Go on."),
         (3, "model_message", "Three."),
     ]
+
+
+class _FailingOnce(InMemoryRunLogStore):
+    """A store that cannot store once, after ``working`` times."""
+
+    def __init__(self, working: int) -> None:
+        super().__init__()
+        self._working = working
+
+    async def append(self, *args: Any, **options: Any) -> Any:
+        self._working -= 1
+        if self._working == -1:
+            raise ConnectionError("no answer")
+        return await super().append(*args, **options)
+
+
+@STREAMED
+def test_a_request_that_could_not_be_logged_is_logged_when_the_agent_sends_it_again(
+    stream: bool, serve_pii: ServePii
+) -> None:
+    script = ([bash("toolu_1", "ls")], [text("Done.")])
+    # The first call's request, its answer; then the second one's request fails.
+    store = _FailingOnce(working=2)
+    with model(*script) as (upstream, received), serve_pii(upstream, run_log=store) as pii:
+        agent = Agent(pii, stream=stream)
+        agent.call(text("Go."))
+        agent.messages.append({"role": "user", "content": [result("toolu_1", "README.md")]})
+        assert agent.send().status_code == 500
+        assert len(received.bodies) == 1, "what is not logged does not go to the model"
+        assert agent.send().status_code == 200
+        logged = entries(pii, "tool_result", "model_message", "altered_history")
+
+    assert [(e["type"], e["text"]) for e in logged] == [
+        ("tool_result", "README.md"),
+        ("model_message", "Done."),
+    ]
+
+
+def test_an_answer_that_could_not_be_logged_was_not_said(serve_pii: ServePii) -> None:
+    """The agent did not get it, so it is altered history if the agent claims it."""
+    store = _FailingOnce(working=1)
+    with (
+        model([text("One.")], [text("Two.")]) as (upstream, _),
+        serve_pii(upstream, run_log=store) as pii,
+    ):
+        agent = Agent(pii)
+        agent.messages = [{"role": "user", "content": "Go."}]
+        assert agent.send().status_code == 500
+        agent.messages += [
+            {"role": "assistant", "content": [text("One.")]},
+            {"role": "user", "content": "Go on."},
+        ]
+        assert agent.send().status_code == 200
+        [altered] = entries(pii, "altered_history")
+
+    assert json.loads(altered["text"]) == text("One.")
+
+
+def test_a_call_whose_agent_is_gone_before_the_answer_starts_ends_too(detector: Detector) -> None:
+    """The answer's stream is then never read, and its call must not stay open."""
+    body = {
+        "model": MODEL,
+        "max_tokens": 9,
+        "stream": True,
+        "messages": [{"role": "user", "content": "Go."}],
+    }
+    store = InMemoryRunLogStore()
+
+    async def gone(message: Any) -> None:
+        raise OSError("the agent hung up")
+
+    async def receive() -> Any:
+        return {"type": "http.request", "body": json.dumps(body).encode(), "more_body": False}
+
+    async def call(upstream: str) -> int:
+        service = create_app(
+            upstream_url=upstream,
+            detector=detector,
+            store=InMemoryMappingStore(ttl_seconds=60),
+            verifier=static_verifier(),
+            run_log=store,
+        )
+        headers = [(k.encode(), v.encode()) for k, v in forwarder_headers(RUN).items()]
+        scope = {
+            "type": "http",
+            "method": "POST",
+            "path": "/v1/messages",
+            "query_string": b"",
+            "headers": headers,
+            "asgi": {"spec_version": "2.4"},
+        }
+        with pytest.raises((OSError, ClientDisconnect)):
+            await service(scope, receive, gone)
+        return (await store.read(RUN, None, 0)).open_calls
+
+    with model([text("Hi.")]) as (upstream, received):
+        assert asyncio.run(call(upstream)) == 0
+    assert len(received.bodies) == 1
 
 
 def test_a_second_conversation_repeats_no_system_prompt(serve_pii: ServePii) -> None:
