@@ -12,8 +12,8 @@ const NAME = /^[a-z0-9][a-z0-9._-]{0,62}$/;
 export const MAX_TASK_BYTES = 64 * 1024;
 export const MAX_BUNDLE_BYTES = 32 * 1024 * 1024;
 export const MAX_BODY_BYTES = Math.ceil((MAX_BUNDLE_BYTES * 4) / 3) + 2 * MAX_TASK_BYTES;
-// A run may not ask for more than the sandbox service's own default limit.
-export const MAX_WALL_CLOCK_LIMIT_MS = 30 * 60 * 1000;
+// The most time a caller of the run interface can give a run (docs/run-interface.md).
+export const MAX_WALL_CLOCK_LIMIT_MS = 60 * 60 * 1000;
 
 export interface AgentSpec {
   name: string;

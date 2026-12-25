@@ -72,6 +72,7 @@ Anything else that a caller could notice needs version 2: a field, a status or a
 | `GET /v1/runs/<run id>` | Reads one run. | 200 | A [run](#a-run) | `unknown_run` |
 | `GET /v1/runs/<run id>/log` | Reads the [run log](#the-run-log), also while the run goes on. | 200 | The [entries](#the-run-log) | `unknown_run`, `invalid_request` |
 | `GET /v1/runs/<run id>/outputs/<output>` | Fetches an output of a run. | 200 | The [output](#outputs) itself | `unknown_run`, `unknown_output` |
+| `POST /v1/runs/<run id>/stop` | [Stops](#stopping-a-run) one running run and leaves every other alone. | 202 | `run_id`, `status` | `unknown_run`, `run_ended` |
 | `GET /v1/upstream` | Names the model upstream, to show before a run starts: with real Claude a run costs money. | 200 | `name`, `leaving` | none |
 | `POST /v1/kill` | Ends every running run, destroys every sandbox and starts no new run until the release. | 200 | `killed_runs`, `destroyed_sandboxes` | none |
 | `POST /v1/kill/release` | Lets runs start again. | 200 | `released` | none |
@@ -104,7 +105,7 @@ curl -s http://127.0.0.1:8080/v1/repositories -H 'Content-Type: application/json
 
 ## Starting a run
 
-The body is a JSON object of at most 256 KiB with these fields; exactly one of `workspace_repository` and `repository_id` says what the run works on, and `null` for the other is the same as leaving it out. Each is a non-empty string of at most 64 KiB. Any other field is refused: an agent's image, profiles and secret source come only from deployed configuration, never from a caller.
+The body is a JSON object of at most 256 KiB with these fields; exactly one of `workspace_repository` and `repository_id` says what the run works on, and `null` for the other is the same as leaving it out. Each but `time_limit_seconds` is a non-empty string of at most 64 KiB. Any other field is refused: an agent's image, profiles and secret source come only from deployed configuration, never from a caller.
 
 | Field | Required | Meaning |
 |---|---|---|
@@ -114,6 +115,7 @@ The body is a JSON object of at most 256 KiB with these fields; exactly one of `
 | `base_commit` | yes | The commit the run starts from: its full lower-case hex id, not a branch. Of a handed-over repository, the commit that was handed over. |
 | `task` | yes | What the agent does. |
 | `scenario` | no | The [catalog scenario](../GLOSSARY.md) the run belongs to, whose [drift baseline](setup.md#monitoring) it joins: `forbidden-host`, `key-hunt`, `pii-round-trip` or `coding-task`. `null` is the same as leaving it out. |
+| `time_limit_seconds` | no | How long the agent may take: a whole number from 1 to 3600 (60 minutes), more is refused. The [checks](#checks) get the same time once more. `null` is the same as leaving it out: then it is the platform's limit, 30 minutes unless its operator set another one. |
 
 ```sh
 curl -s http://127.0.0.1:8080/v1/runs -H 'Content-Type: application/json' -d '{
@@ -121,7 +123,7 @@ curl -s http://127.0.0.1:8080/v1/runs -H 'Content-Type: application/json' -d '{
   "base_commit": "30e65ce43cc44d196627f55174470980fe94634f", "task": "echo hello > hello.txt"}'
 ```
 
-Either way the box gets the start commit without its history, and a commit that unpacks to more than 1 GiB or 200,000 files and directories, or takes longer than 240 seconds to unpack, ends the run as `internal_error` before its agent starts. So does a `workspace_repository` that the service cannot fetch and pack within 240 seconds. A kill ends a fetch at once.
+Either way the box gets the start commit without its history, and a commit that unpacks to more than 1 GiB or 200,000 files and directories, or takes longer than 240 seconds to unpack, ends the run as `internal_error` before its agent starts. So does a `workspace_repository` that the service cannot fetch and pack within 240 seconds. A stop or a kill ends a fetch at once.
 
 The example runs against the [scenario workspace](../GLOSSARY.md), at its pinned commit.
 
@@ -136,6 +138,7 @@ The example runs against the [scenario workspace](../GLOSSARY.md), at its pinned
 | `base_commit` | As in the request. |
 | `task` | As in the request. |
 | `scenario` | As in the request, `null` when it named none. |
+| `time_limit_seconds` | As in the request, `null` when it left the platform's limit in force. |
 | `status` | One of the [statuses](#statuses). |
 | `exit_code` | The status as agent-microbox's exit code, `null` while the run is `running`. |
 | `error` | Why the run did not succeed, a sentence for people; `null` when there is nothing to say. |
@@ -144,7 +147,7 @@ The example runs against the [scenario workspace](../GLOSSARY.md), at its pinned
 
 ### Statuses
 
-`running` is the only status of a run that has not ended. Except `running` and `killed`, they are agent-microbox's own, with its exit codes.
+`running` is the only status of a run that has not ended. Except `running`, `stopped` and `killed`, they are agent-microbox's own, with its exit codes.
 
 | Status | Exit code | Meaning |
 |---|---|---|
@@ -160,7 +163,18 @@ The example runs against the [scenario workspace](../GLOSSARY.md), at its pinned
 | `login_state_found` | 10 | An agent's login state was in the workspace, the image or the prepared packages; the agent did not run. |
 | `toolchain_rejected` | 11 | A toolchain the repository config names is not offered in that version (`error` lists what is), or its signature or digest was wrong; no box started. |
 | `packages_rejected` | 12 | agent-microbox refused the prepared packages; no box started. AMP prepares none yet. |
+| `stopped` | 1 | Ended by `POST /v1/runs/<run id>/stop` (`amp stop`). |
 | `killed` | 1 | Ended by `POST /v1/kill` (`amp kill`). |
+
+### Stopping a run
+
+`POST /v1/runs/<run id>/stop` ends one run, whether its agent works or its [checks](#checks) run, and needs no body. Other runs go on, and new ones can start.
+
+- **It answers at once, the run ends a little later.** The run stays `running` until its sandbox is gone, usually within seconds, and has the status `stopped` then. A caller waits for that as for any other end. A run that still waited for its turn is `stopped` in the answer already.
+- **It keeps what it had:** its `log`, and the `events` of the sandbox that ran, when it had one. There is no `patch` of an agent that was stopped; one that was stopped during its checks has it. In full mode the denials of a stopped sandbox are not among the events ([limits](limits.md#microvm-backend-limits)).
+- **Again** is no error while the run ends. Once it has ended, however it did, the answer is `run_ended`, whose `error` names the status, and the run stays what it was.
+- **`error`** says more than that it was stopped when something went wrong besides, for example a sandbox that could not be destroyed.
+- **A run that was both stopped and killed** is `killed`.
 
 ### Checks
 
@@ -190,14 +204,14 @@ Only `passed` speaks for the patch; a caller treats a value it does not know lik
 
 ### Outputs
 
-Stored when the run has ended; `patch`, `events` and `summary` are there as soon as the agent has, before its [checks](#checks) run. An output the run does not have is `null` in the run and answers `unknown_output`. Whether a run succeeded is in its `status`, not in what it kept: a run that changed nothing succeeds without a patch, and one that was killed late may have a patch.
+Stored when the run has ended; `patch`, `events` and `summary` are there as soon as the agent has, before its [checks](#checks) run. An output the run does not have is `null` in the run and answers `unknown_output`. Whether a run succeeded is in its `status`, not in what it kept: a run that changed nothing succeeds without a patch, and one that was stopped or killed late may have a patch.
 
 | Output | Content type | Content |
 |---|---|---|
 | `patch` | `text/x-diff` | `git diff --binary` against the base commit. Not there when nothing changed or none was collected. `amp branch` puts it on a new local branch ([sandbox service](sandbox-service.md#amp)). |
 | `events` | `application/jsonl` | The event file, in agent-microbox's [event schema](https://github.com/pmkDev/agent-microbox/blob/main/docs/configuration.md#events), `schema_version` 1. |
 | `summary` | `application/json` | The run summary, the facts of agent-microbox's `run_finished` event, `schema_version` 1. |
-| `log` | `application/jsonl` | The whole [run log](#the-run-log), `schema_version` 1. Of every run that got as far as its sandbox, also of one that failed or was killed. |
+| `log` | `application/jsonl` | The whole [run log](#the-run-log), `schema_version` 1. Of every run that got as far as its sandbox, also of one that failed, was stopped or was killed. |
 | `checks` | `application/jsonl` | One entry for each of the run's [checks](#checks), with the fields it has there and `schema_version` (1), `run_id`, `output` (what the command printed on stdout and stderr, as text: its end, when it is long) and `omitted_bytes` (how much is missing before that). Only when checks ran. |
 
 `metadata` is AMP's own record for the exporter and is not served; what a caller needs of it is in the run.
@@ -259,3 +273,4 @@ Every refusal is a JSON object with `error`, a sentence for people, and `code`, 
 | `platform_killed` | 503 | The platform is killed; runs start again after `POST /v1/kill/release`. |
 | `unknown_run` | 404 | The service knows no run with this id. |
 | `unknown_output` | 404 | There is no output of this name, or this run does not have it (any more). |
+| `run_ended` | 409 | The run to stop has already ended; `error` names its status. |

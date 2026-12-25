@@ -76,17 +76,15 @@ from amp_sandbox.backend import (
     RunOutputs,
     RunRequest,
     RunStatus,
-    SandboxBackend,
     SandboxId,
 )
 from amp_sandbox.kubernetes import KubernetesApi
 from amp_sandbox.microvm import MicroVMBackend, MicroVMConfig, RunnerReport
-from amp_sandbox.microvm_runner import BUNDLE_NAME, PATCH_NAME
+from amp_sandbox.microvm_runner import BUNDLE_NAME, PATCH_NAME, STOP_NAME
 from amp_sandbox.repository_config import CONFIG_NAME
 from amp_sandbox.run import open_sandbox
 from amp_sandbox.scenario_workspace import build as build_scenario_workspace
 from amp_sandbox.testing.contract import (
-    PLANTED_CREDENTIAL,
     BackendConfig,
     MakeBackend,
     RepositoryConfigContract,
@@ -223,6 +221,9 @@ class ServicesStorage:
             file.write_bytes(patch)
             self._python(self._PLACE, f"{self.DIRECTORY}/{sandbox}/{PATCH_NAME}", file)
 
+    def stop(self, sandbox: SandboxId) -> None:
+        self._python(self._PLACE, f"{self.DIRECTORY}/{sandbox}/{STOP_NAME}")
+
     def remove(self, sandbox: SandboxId) -> None:
         self._python(self._REMOVE, f"{self.DIRECTORY}/{sandbox}")
 
@@ -238,6 +239,9 @@ def backend_for(api: KubernetesApi, config: MicroVMConfig, limit_s: float) -> Mi
 
 class TestMicroVMBackend(RepositoryConfigContract):
     agent = CONTRACT_AGENT
+    run_limit_s = RUN_LIMIT_S
+    #: Two boxes at once, each with its own image pull.
+    begun_after_s = 90.0
 
     @pytest.fixture
     def make_backend(self, api: KubernetesApi, config: MicroVMConfig) -> MakeBackend:
@@ -246,10 +250,6 @@ class TestMicroVMBackend(RepositoryConfigContract):
             return backend_for(api, config, backend_config.wall_clock_limit_s)
 
         return make
-
-    @pytest.fixture
-    def backend(self, make_backend: MakeBackend) -> SandboxBackend:
-        return make_backend(BackendConfig(PLANTED_CREDENTIAL, wall_clock_limit_s=RUN_LIMIT_S))
 
 
 # --- the repository config ------------------------------------------------------------

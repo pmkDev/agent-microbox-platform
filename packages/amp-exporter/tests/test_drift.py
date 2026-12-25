@@ -236,6 +236,30 @@ def test_scenarios_beyond_the_label_limit_get_no_baseline(tmp_path: Path) -> Non
     assert labels(scenario="scenario-50") not in scenarios
 
 
+def test_a_stopped_run_is_counted_as_stopped_and_joins_no_baseline(tmp_path: Path) -> None:
+    store_run(tmp_path, 1, "coding-task")
+    store_run(tmp_path, 2, "coding-task")
+    rid = run_id(2)
+    stopped = {**json.loads(metadata(rid, "coding-task")), "stopped": True}
+    (tmp_path / f"{rid}.run.json").write_text(json.dumps(stopped))
+    # Not a boolean: rejected like any other field of the wrong shape.
+    store_run(tmp_path, 3, "coding-task")
+    broken = {**json.loads(metadata(run_id(3), "coding-task")), "stopped": "yes"}
+    (tmp_path / f"{run_id(3)}.run.json").write_text(json.dumps(broken))
+
+    samples = exported(tmp_path)
+
+    runs = series(samples, "amp_microbox_runs_total")
+    assert {key: count for key, count in runs.items() if count} == {
+        labels(status="succeeded"): 1,
+        labels(status="stopped"): 1,
+    }
+    # Only the newest run, and none before it.
+    assert series(samples, "amp_drift_baseline_runs") == {labels(scenario="coding-task"): 0}
+    errors = series(samples, "amp_exporter_parse_errors_total")
+    assert errors[labels(reason="invalid_record")] == 1
+
+
 def test_the_sandbox_service_layout_is_read_with_its_run_metadata(tmp_path: Path) -> None:
     # What amp-sandbox-service's FilesystemObjectStore writes: runs/<run id>/<object>.
     for n, seconds in ((0, 10.0), (1, 20.0)):

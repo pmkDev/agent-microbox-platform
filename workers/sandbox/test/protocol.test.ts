@@ -57,9 +57,11 @@ describe("a start request", () => {
 });
 
 describe("an exec request", () => {
-  it("takes a wall-clock limit between 1 ms and 30 minutes", () => {
-    assert.deepEqual(parseExecRequest({ wall_clock_limit_ms: 1000 }), { wallClockLimitMs: 1000 });
-    for (const limit of [0, 1.5, 30 * 60 * 1000 + 1, "1000"]) {
+  it("takes a wall-clock limit between 1 ms and 60 minutes", () => {
+    for (const limit of [1, 1000, 60 * 60 * 1000]) {
+      assert.deepEqual(parseExecRequest({ wall_clock_limit_ms: limit }), { wallClockLimitMs: limit });
+    }
+    for (const limit of [0, 1.5, 60 * 60 * 1000 + 1, "1000"]) {
       assert.throws(() => parseExecRequest({ wall_clock_limit_ms: limit }), ProtocolError);
     }
   });

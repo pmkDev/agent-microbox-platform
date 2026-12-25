@@ -15,7 +15,7 @@ import httpx2
 import pytest
 from amp_exporter.metrics import RunHistoryCollector
 from amp_exporter.store import SandboxServiceRunStore
-from amp_sandbox.backend import PiiCounts, RunOutputs, SandboxId
+from amp_sandbox.backend import BackendError, PiiCounts, RunOutputs, SandboxId
 from amp_sandbox.fake import FakeBackend
 from amp_sandbox.testing.contract import commit_all
 from amp_sandbox_service.agents import ConfigError, load_agent_definitions
@@ -392,6 +392,173 @@ def test_kill_destroys_every_sandbox_and_ends_running_runs(
     assert backend.live() == frozenset()
 
 
+def started(client: TestClient, backend: FakeBackend, *bodies: dict[str, object]) -> list[str]:
+    """The ids of runs that each have a sandbox by now."""
+    run_ids = [str(client.post("/v1/runs", json=body).json()["run_id"]) for body in bodies]
+    deadline = time.monotonic() + 10
+    while len(backend.live()) < len(bodies):
+        assert time.monotonic() < deadline, "a run never started a sandbox"
+        time.sleep(0.05)
+    time.sleep(0.5)  # and has begun its task
+    return run_ids
+
+
+def test_stopping_a_run_destroys_its_sandbox_and_leaves_the_others_alone(
+    client: TestClient,
+    backend: FakeBackend,
+    store: InMemoryObjectStore,
+    workspace: tuple[str, str],
+) -> None:
+    curl = "curl -s https://forbidden.example/; sleep 60"
+    other = "sleep 3; echo done > done.txt"
+    bad, good = started(client, backend, run_body(workspace, curl), run_body(workspace, other))
+
+    response = client.post(f"/v1/runs/{bad}/stop")
+
+    assert (response.status_code, response.json()) == (202, {"run_id": bad, "status": "running"})
+    run = wait_for(client, bad, timeout=10)
+    assert (run["status"], run["exit_code"]) == ("stopped", 1)
+    assert run["error"] == "stopped by request"
+    assert client.get(f"/v1/runs/{good}").json()["status"] == "running"
+    assert len(backend.live()) == 1
+    # What it did until then is kept.
+    events = client.get(f"/v1/runs/{bad}/outputs/events").text.splitlines()
+    assert [json.loads(event)["type"] for event in events] == [
+        "run_started",
+        "denial",
+        "run_finished",
+    ]
+    assert client.get(f"/v1/runs/{bad}/outputs/log").status_code == 200
+    # For the exporter: the summary, agent-microbox's own, has no such status.
+    assert json.loads(stored(store, run, "summary"))["status"] == "internal_error"
+    assert json.loads(stored(store, run, "metadata"))["stopped"] is True
+    assert wait_for(client, good)["status"] == "succeeded"
+    # Runs start as before.
+    after = client.post("/v1/runs", json=run_body(workspace)).json()["run_id"]
+    assert wait_for(client, after)["status"] == "succeeded"
+
+
+def test_a_run_that_waits_for_its_turn_is_stopped_at_once(
+    client: TestClient, backend: FakeBackend, workspace: tuple[str, str]
+) -> None:
+    # As many as the service runs at once.
+    running = started(client, backend, *[run_body(workspace, "sleep 60")] * 2)
+    waiting = client.post("/v1/runs", json=run_body(workspace)).json()["run_id"]
+
+    response = client.post(f"/v1/runs/{waiting}/stop")
+
+    assert response.json() == {"run_id": waiting, "status": "stopped"}
+    assert client.get(f"/v1/runs/{waiting}").json()["status"] == "stopped"
+    assert {client.get(f"/v1/runs/{run_id}").json()["status"] for run_id in running} == {"running"}
+
+
+def test_a_run_can_be_stopped_twice_until_it_has_ended(
+    client: TestClient, backend: FakeBackend, workspace: tuple[str, str]
+) -> None:
+    [run_id] = started(client, backend, run_body(workspace, "sleep 60"))
+
+    assert [client.post(f"/v1/runs/{run_id}/stop").status_code for _ in range(2)] == [202, 202]
+    wait_for(client, run_id)
+    late = client.post(f"/v1/runs/{run_id}/stop")
+
+    assert (late.status_code, late.json()["code"]) == (409, "run_ended")
+    assert late.json()["error"] == "the run has already ended: stopped"
+
+
+def test_a_finished_run_stays_what_it_was_when_it_is_stopped(
+    client: TestClient, workspace: tuple[str, str]
+) -> None:
+    run_id = client.post("/v1/runs", json=run_body(workspace)).json()["run_id"]
+    finished = wait_for(client, run_id)
+
+    answer = client.post(f"/v1/runs/{run_id}/stop")
+
+    assert answer.status_code == 409
+    assert "succeeded" in answer.json()["error"]
+    assert client.get(f"/v1/runs/{run_id}").json() == finished
+
+
+def test_a_stopped_run_whose_sandbox_cannot_be_destroyed_says_so(
+    agents_file: Path, workspace: tuple[str, str]
+) -> None:
+    class Stays(FakeBackend):
+        def destroy(self, sandbox: SandboxId) -> None:
+            super().destroy(sandbox)
+            raise BackendError("the sandbox is still there")
+
+    backend = Stays(model_credential="dummy-planted-credential-0000", wall_clock_limit_s=30)
+    app = create_app(agents_file=agents_file, backend=backend, store=InMemoryObjectStore())
+    with TestClient(app, base_url="http://127.0.0.1") as client:
+        [run_id] = started(client, backend, run_body(workspace, "sleep 60"))
+        client.post(f"/v1/runs/{run_id}/stop")
+        run = wait_for(client, run_id)
+
+    assert run["status"] == "stopped"
+    assert run["error"] == "stopped by request, but: the sandbox is still there"
+
+
+def test_a_kill_after_a_stop_that_goes_on_ends_the_run_as_killed(
+    agents_file: Path, workspace: tuple[str, str]
+) -> None:
+    class Slow(FakeBackend):
+        """Its sandboxes do not end when they are stopped, as a hanging box would."""
+
+        def stop(self, sandbox: SandboxId) -> None:
+            pass
+
+    backend = Slow(model_credential="dummy-planted-credential-0000", wall_clock_limit_s=30)
+    app = create_app(agents_file=agents_file, backend=backend, store=InMemoryObjectStore())
+    with TestClient(app, base_url="http://127.0.0.1") as client:
+        [run_id] = started(client, backend, run_body(workspace, "sleep 60"))
+        client.post(f"/v1/runs/{run_id}/stop")
+
+        assert client.post("/v1/kill").json() == {
+            "killed_runs": [run_id],
+            "destroyed_sandboxes": 1,
+        }
+        run = wait_for(client, run_id)
+
+    assert (run["status"], run["error"]) == ("killed", "stopped by amp kill")
+
+
+@pytest.mark.parametrize("limit", [1, 3600])
+def test_a_run_has_the_time_its_caller_gives_it(
+    client: TestClient, workspace: tuple[str, str], limit: int
+) -> None:
+    body = {**run_body(workspace, "sleep 2"), "time_limit_seconds": limit}
+
+    run = wait_for(client, client.post("/v1/runs", json=body).json()["run_id"])
+
+    assert run["time_limit_seconds"] == limit
+    assert run["status"] == ("limit_reached" if limit == 1 else "succeeded")
+
+
+@pytest.mark.parametrize("limit", [3601, 0, -1, 1.5, "60", True])
+def test_a_time_limit_that_is_not_allowed_is_refused(
+    client: TestClient, workspace: tuple[str, str], limit: object
+) -> None:
+    body = {**run_body(workspace), "time_limit_seconds": limit}
+
+    refused = client.post("/v1/runs", json=body)
+
+    assert (refused.status_code, refused.json()["code"]) == (422, "invalid_request")
+    assert "from 1 to 3600 (60 minutes)" in refused.json()["error"]
+    assert client.get("/v1/runs").json() == []
+
+
+def test_a_run_without_a_time_limit_has_the_platforms(
+    agents_file: Path, workspace: tuple[str, str]
+) -> None:
+    backend = FakeBackend(model_credential="dummy-planted-credential-0000", wall_clock_limit_s=1)
+    app = create_app(agents_file=agents_file, backend=backend, store=InMemoryObjectStore())
+    with TestClient(app, base_url="http://127.0.0.1") as client:
+        for body in ({}, {"time_limit_seconds": None}):
+            body = {**run_body(workspace, "sleep 60"), **body}
+            run = wait_for(client, client.post("/v1/runs", json=body).json()["run_id"])
+
+            assert (run["status"], run["time_limit_seconds"]) == ("limit_reached", None)
+
+
 def test_after_kill_no_run_starts_until_the_kill_is_released(
     client: TestClient, backend: FakeBackend, workspace: tuple[str, str]
 ) -> None:
@@ -539,6 +706,19 @@ def test_the_service_does_not_start_when_microbox_would_run_as_the_agent_uid(
 
     assert stopped.value.code == 2
     assert "guest agent UID" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("limit", ["0", "3601", "nan"])
+def test_the_platforms_own_time_limit_is_within_the_same_bounds(
+    tmp_path: Path, agents_file: Path, capsys: pytest.CaptureFixture[str], limit: str
+) -> None:
+    arguments = ["--agents", str(agents_file), "--store-dir", str(tmp_path / "runs")]
+
+    with pytest.raises(SystemExit) as stopped:
+        server_main([*arguments, "--wall-clock-limit", limit])
+
+    assert stopped.value.code == 2
+    assert "--wall-clock-limit must be from 1 to 3600 seconds" in capsys.readouterr().err
 
 
 @pytest.fixture

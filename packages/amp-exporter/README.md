@@ -45,14 +45,14 @@ Record types and fields it does not use are ignored, because agent-microbox adds
 | `amp_microbox_denials_total` | counter | `destination`, `kind` (`dns`, `tcp`) |
 | `amp_microbox_secret_violations_total` | counter | `secret` (name, never a value), `destination` |
 | `amp_microbox_first_seen_hosts_total` | counter | none: destinations (of denials, allowed connections and secret violations) never seen before in the stored history |
-| `amp_microbox_runs_total` | counter | `status` (agent-microbox's ten run statuses, or `(other)`) |
+| `amp_microbox_runs_total` | counter | `status` (agent-microbox's run statuses, `stopped`, or `(other)`) |
 | `amp_microbox_run_duration_seconds` | histogram | `status`; from `run_finished.duration_ms` |
 | `amp_exporter_parse_errors_total` | counter | `reason` (table above) |
 | `amp_exporter_label_values_folded_total` | counter | `label` (`destination`, `secret`, `scenario`) |
 | `amp_exporter_refresh_errors_total` | counter | none |
 | `amp_exporter_accepted_schema_version` | gauge | `schema_version` |
 
-A run without an event file counts its summary's status, without a duration.
+A run without an event file counts its summary's status, without a duration. A run that somebody [stopped](../../docs/run-interface.md#stopping-a-run) counts as `stopped`: AMP's run metadata says so, because agent-microbox has no such status. It joins no drift baseline.
 
 **Label cardinality is bounded.** Destinations and secret names come from what the guest tried to reach. Destinations become a lower-case hostname or a canonical IP address; anything else (non-ASCII, spaces, quotes, scoped IPv6, longer than 253 characters) is `(invalid)`. Secret names must look like environment variable names. The first 200 destinations and 20 secret names, in the order the history first shows them, keep their own series; later ones share `(other)` and are counted in `amp_exporter_label_values_folded_total`. Since the history only grows, a value never moves between its own series and `(other)`. `amp_microbox_first_seen_hosts_total` counts before folding, so it stays exact.
 

@@ -21,7 +21,8 @@ Two commands, both in the runner image (``packages/amp-sandbox/Dockerfile.microv
     refused ends the run as ``policy_rejected`` before microbox starts. The sandbox service's
     wall-clock limit covers the whole run, setup included: when it is reached the runner kills
     microbox and destroys the box with ``microbox stop --all``. It prints one result line on
-    stdout (:data:`RESULT_MARKER`), which the backend reads from the container's log.
+    stdout (:data:`RESULT_MARKER`), which the backend reads from the container's log. A run
+    that is stopped, which the backend says with a file next to the bundle, ends the same way.
 
 ``amp-microvm-runner check``
     The main container of a run's check box: the same, for the start commit's checks on the
@@ -56,7 +57,14 @@ from typing import cast
 
 from amp_common.ids import DUMMY_CREDENTIAL
 
-from amp_sandbox.backend import BackendError, Check, CheckResult, RunStatus
+from amp_sandbox.backend import (
+    STOPPED_MESSAGE,
+    BackendError,
+    Check,
+    CheckResult,
+    RunRefusedError,
+    RunStatus,
+)
 from amp_sandbox.repository_config import (
     CONFIG_NAME,
     DEFAULT_LIMITS,
@@ -87,6 +95,8 @@ WORKSPACE_DIR = Path("/var/run/amp/workspace")
 BUNDLE_NAME = "workspace.bundle"
 #: Next to the bundle, for a check box only: the agent's patch.
 PATCH_NAME = "agent.patch"
+#: Next to the bundle, from the moment the backend stops the run: an empty file.
+STOP_NAME = "stop"
 #: The run pod's emptyDir: the microsandbox home, the checkout, microbox's state and
 #: outputs. Kubelet makes an emptyDir world-writable without the sticky bit, which msb
 #: refuses above its home ("permits path substitution") unless a directory of its own
@@ -109,6 +119,10 @@ EVENT_SCHEMA_VERSION = 1
 
 _FORWARDER_WAIT_S = 60.0
 _STOP_TIMEOUT_S = 90.0
+#: How long microbox lets a task run by default (its configuration.md, Default limits).
+MICROBOX_WALL_CLOCK_MS = 30 * 60 * 1000
+#: How often the runner looks whether the run is stopped.
+_LOOK_EVERY_S = 1.0
 _EXIT_INTERNAL_ERROR = 1
 _EXIT_LIMIT_REACHED = 5
 
@@ -391,8 +405,10 @@ def agent_command(
     )
 
 
-def limits_policy(limits: tuple[BoxLimit, ...]) -> str:
-    """``limits`` as microbox's project policy states them."""
+def limits_policy(limits: tuple[BoxLimit, ...], wall_clock_limit_ms: int) -> str:
+    """``limits`` as microbox's project policy states them, and the time that microbox gives the
+    task where its default is less than the run's; empty when there is nothing to state. The
+    runner's own limit began earlier, so it is always the one that ends the run."""
 
     def text(value: str) -> str:
         # A JSON string is a TOML basic string but for DEL, which TOML wants escaped.
@@ -404,7 +420,18 @@ def limits_policy(limits: tuple[BoxLimit, ...]) -> str:
         else f"{limit.name} = {{ value = {limit.value}, reason = {text(limit.reason)} }}"
         for limit in limits
     ]
-    return "\n".join([f"# Added by AMP from {CONFIG_NAME}.", "[limits]", *lines, ""])
+    if lines:
+        lines = [f"# Added by AMP from {CONFIG_NAME}.", "[limits]", *lines, ""]
+    if wall_clock_limit_ms > MICROBOX_WALL_CLOCK_MS:
+        # A table of its own can follow a [limits] that the file has already.
+        lines += [
+            "# Added by AMP.",
+            "[limits.wall_clock]",
+            f'value = "{-(-wall_clock_limit_ms // 1000)}s"',
+            'reason = "the run\'s time limit, set when it was started"',
+            "",
+        ]
+    return "\n".join(lines)
 
 
 class Runner:
@@ -442,7 +469,7 @@ class Runner:
         self.events_dir = work_dir / "out"
         self.state_dir = work_dir / "state"
         self.config = RepositoryConfig()
-        #: The commit microbox starts from: the start commit, or it with the config's limits.
+        #: The commit microbox starts from: the start commit, or it with the run's limits.
         self.microbox_base = run.base_commit
         self.outcome = Outcome(run.run_id, runner_uid=self.uid)
         self.started = time.monotonic()
@@ -469,6 +496,11 @@ class Runner:
         except RepositoryConfigError as error:
             refused = RunStatus.POLICY_REJECTED
             self.outcome.finish(refused.label, int(refused), str(error), self.elapsed_ms())
+            return self.outcome
+        except RunRefusedError as error:
+            self.outcome.finish(
+                error.status.label, int(error.status), str(error), self.elapsed_ms()
+            )
             return self.outcome
         except (OSError, BackendError) as error:
             self.outcome.finish(
@@ -521,11 +553,12 @@ class Runner:
 
     def _configure(self) -> None:
         """Read the start commit's repository config, before anything of the run has started.
-        Raises :class:`RepositoryConfigError`."""
+        Raises :class:`RepositoryConfigError` and RunRefusedError."""
         git_dir, start = self.repo / ".git", self.run.base_commit
         self.config = read_repository_config(git_dir, start) or RepositoryConfig()
         check_limits(self.config, self.run.max_limits)
-        if not self.config.limits:
+        added = limits_policy(self.config.limits, self.run.wall_clock_limit_ms)
+        if not added:
             return
         # microbox has no option for limits: it reads them from the project policy of the
         # commit it starts from. So it gets a commit that is the start commit with that policy,
@@ -535,16 +568,29 @@ class Runner:
             text = (policy or b"").decode("utf-8")
             existing = tomllib.loads(text)
         except (StartFileError, ValueError, RecursionError) as e:
+            if not self.config.limits:
+                return  # microbox refuses the file and says why.
             raise RepositoryConfigError(
                 f"its limits cannot be added to {MICROBOX_POLICY}: {e}"
             ) from e
-        if "limits" in existing:
+        if "limits" in existing and self.config.limits:
             raise RepositoryConfigError(
                 f"{MICROBOX_POLICY} sets limits too; keep them in one of the two files"
             )
-        content = f"{text}\n{limits_policy(self.config.limits)}".encode()
+        own = existing.get("limits")
+        if isinstance(own, dict) and "wall_clock" in own:
+            return  # The repository's own holds too.
+        content = f"{text}\n{added}"
+        try:
+            tomllib.loads(content)
+        except ValueError as e:
+            raise RunRefusedError(
+                RunStatus.POLICY_REJECTED,
+                f"{MICROBOX_POLICY} cannot take the run's time limit of more than 30 minutes:"
+                " write its limits as a [limits] table",
+            ) from e
         self.microbox_base = commit_with_files(
-            git_dir, self.repo, start, {MICROBOX_POLICY: content}
+            git_dir, self.repo, start, {MICROBOX_POLICY: content.encode()}
         )
 
     def _forwarder_listens(self) -> bool:
@@ -595,7 +641,9 @@ class Runner:
         ]  # fmt: skip
 
     def _microbox(self) -> None:
-        limit_s = self.run.wall_clock_limit_ms / 1000
+        if self._stopped():
+            self._finish_stopped()
+            return
         process = subprocess.Popen(  # noqa: S603 - microbox with arguments built here
             self.microbox_command(),
             cwd=self.repo,
@@ -605,11 +653,18 @@ class Runner:
             stdin=subprocess.DEVNULL,
             start_new_session=True,
         )
-        try:
-            stdout, _ = process.communicate(timeout=max(0.0, limit_s - self.elapsed_ms() / 1000))
-        except subprocess.TimeoutExpired:
-            self._limit_reached(process)
-            return
+        while True:
+            left_s = max(0, self.run.wall_clock_limit_ms - self.elapsed_ms()) / 1000
+            try:
+                stdout, _ = process.communicate(timeout=min(left_s, _LOOK_EVERY_S))
+                break
+            except subprocess.TimeoutExpired:
+                if self._stopped():
+                    self._end_box(process)
+                    return
+                if left_s <= _LOOK_EVERY_S:
+                    self._end_box(process, limit_ms=self.run.wall_clock_limit_ms)
+                    return
         summary = _json_object(stdout)
         self.outcome.microbox = {"exit_code": process.returncode, "summary": summary}
         events_file = summary.get("events_file") if summary else None
@@ -637,7 +692,7 @@ class Runner:
             rejected.label,
             int(rejected),
             f"the patch does not apply to the start commit: the agent changed {MICROBOX_POLICY},"
-            f" to which AMP had added the limits of {CONFIG_NAME}",
+            " to which AMP had added the run's limits",
             self.elapsed_ms(),
         )
 
@@ -655,7 +710,17 @@ class Runner:
                     }
         return records
 
-    def _limit_reached(self, process: "subprocess.Popen[bytes]") -> None:
+    def _stopped(self) -> bool:
+        return self.bundle.with_name(STOP_NAME).exists()
+
+    def _finish_stopped(self) -> None:
+        self.outcome.finish(
+            "internal_error", _EXIT_INTERNAL_ERROR, STOPPED_MESSAGE, self.elapsed_ms()
+        )
+
+    def _end_box(self, process: "subprocess.Popen[bytes]", *, limit_ms: int | None = None) -> None:
+        """End microbox and its box: at the wall-clock limit ``limit_ms``, or because the run
+        is stopped."""
         with contextlib.suppress(ProcessLookupError, PermissionError):
             os.killpg(process.pid, signal.SIGKILL)
         process.wait()
@@ -677,12 +742,13 @@ class Runner:
             records = self._relabel(written[0].read_bytes())
             # A record microbox did not finish writing when it was killed is dropped.
             self.outcome.events = [e for e in records if e.get("type") != "run_finished"]
-        limit_ms = self.run.wall_clock_limit_ms
-        self.outcome.record("limit_reached", limit="wall_clock", limit_ms=limit_ms)
-        error = (
-            f"the sandbox service's wall-clock limit of {limit_ms} ms (box setup included)"
-            " was reached; the box was stopped"
-        )
+        error = STOPPED_MESSAGE
+        if limit_ms is not None:
+            self.outcome.record("limit_reached", limit="wall_clock", limit_ms=limit_ms)
+            error = (
+                f"the sandbox service's wall-clock limit of {limit_ms} ms (box setup included)"
+                " was reached; the box was stopped"
+            )
         if stopped.returncode != 0:
             self.outcome.finish(
                 "internal_error",
@@ -690,8 +756,10 @@ class Runner:
                 f"{error}, but microbox stop --all exited {stopped.returncode}",
                 self.elapsed_ms(),
             )
-            return
-        self.outcome.finish("limit_reached", _EXIT_LIMIT_REACHED, error, self.elapsed_ms())
+        elif limit_ms is None:
+            self._finish_stopped()
+        else:
+            self.outcome.finish("limit_reached", _EXIT_LIMIT_REACHED, error, self.elapsed_ms())
 
     def _resolve(self, path: str) -> Path:
         candidate = Path(path)

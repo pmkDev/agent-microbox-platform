@@ -4,15 +4,16 @@
 ::
 
     amp [--url URL] run --agent NAME --repository PATH [--base REVISION] --task CMD
-        [--scenario NAME] [--no-wait]
+        [--scenario NAME] [--time-limit MINUTES] [--no-wait]
     amp [--url URL] run --agent NAME --workspace REPO --base COMMIT --task CMD
-        [--scenario NAME] [--no-wait]
+        [--scenario NAME] [--time-limit MINUTES] [--no-wait]
     amp run pii-round-trip [--pii-url URL] [--token-file FILE] [--run-id ID] [--result-file F]
     amp [--url URL] run forbidden-host|key-hunt|coding-task [--workspace REPO --base COMMIT]
         [--result-file F] [--outputs-dir DIR]
     amp [--url URL] run coding-task --agent claude-code [...]
     amp [--url URL] runs
     amp [--url URL] follow RUN_ID [--json]
+    amp [--url URL] stop RUN_ID
     amp [--url URL] branch RUN_ID [--repository PATH] [--branch NAME] [--accept-failed-checks]
     amp [--url URL] kill [--release] [--kubectl CMD]
     amp eval <dataset> [options]
@@ -23,7 +24,7 @@
 :mod:`amp_eval.cli` (the ``amp-eval`` package, extra ``eval``) and needs no service.
 The service is cluster-internal; ``--url`` (or ``AMP_SANDBOX_URL``) points at its
 port-forward, by default ``http://127.0.0.1:8080``. ``amp run`` waits for the run
-and exits with its agent-microbox exit code (a killed run exits 1, like
+and exits with its agent-microbox exit code (a stopped or killed run exits 1, like
 ``internal_error``), or with 20 when the agent succeeded and its patch does not pass the
 repository's checks (:mod:`amp_cli.check_results`); with ``--no-wait`` it exits 0
 once the run is accepted. A refused request exits 2, an unreachable service 1. Before a run or a
@@ -35,10 +36,15 @@ last one or the one ``--base`` names, without its history (:mod:`amp_cli.handove
 on stderr which commit that is, and that uncommitted changes are left out, and shows how to
 write a repository config when that commit has none (:mod:`amp_cli.config_notice`).
 ``--workspace`` names a repository that the service itself can clone instead.
+``--time-limit`` gives the agent more or less than the platform's limit (30 minutes), up to 60
+minutes, and the repository's checks the same time once more.
 
 ``amp follow`` shows a run's log (:mod:`amp_cli.follow`): everything from its start, then what
 comes until the run ends, and then exits as ``amp run`` does. ``--json`` prints the entries as
 they are, one JSON object per line. Interrupting it does not end the run.
+
+``amp stop`` ends one run, whichever sandbox it has, and leaves every other alone. It waits
+until the run has ended and prints how; what the run had until then is kept.
 
 ``amp branch`` puts a run's patch as one commit on a new branch of a repository of this
 machine, on top of the run's start commit (:mod:`amp_cli.patch_branch`), and prints the
@@ -105,6 +111,11 @@ from amp_cli.scenarios import SCENARIOS, ScenarioError
 
 DEFAULT_URL = "http://127.0.0.1:8080"
 _POLL_INTERVAL_S = 0.2
+#: How long ``amp run`` waits: both sandboxes of a run at the longest time limit there is, and
+#: an hour for starting them and for the runs before this one.
+_WAIT_S = 3 * 60 * 60.0
+#: How long ``amp stop`` waits: a sandbox that does not end by itself is destroyed before that.
+_STOP_WAIT_S = 300.0
 _EXIT_REFUSED = 2
 _EXIT_UNREACHABLE = 1
 _EXIT_KILLED = 1
@@ -174,8 +185,15 @@ def _parser() -> argparse.ArgumentParser:
         "with --workspace a full hex id",
     )
     run.add_argument("--task", help="the task the agent runs")
+    run.add_argument(
+        "--time-limit",
+        type=int,
+        metavar="MINUTES",
+        help="how long the agent may take, and the checks once more (default: the platform's"
+        " limit, 30 minutes; at most 60)",
+    )
     run.add_argument("--no-wait", action="store_true", help="return once the run is accepted")
-    run.add_argument("--timeout", type=float, default=7200.0, help="seconds to wait")
+    run.add_argument("--timeout", type=float, default=_WAIT_S, help="seconds to wait")
     run.add_argument(
         "--pii-url",
         default=os.environ.get("AMP_PII_URL", DEFAULT_PII_URL),
@@ -204,6 +222,8 @@ def _parser() -> argparse.ArgumentParser:
     follow.add_argument(
         "--json", action="store_true", help="print every entry whole, one JSON object per line"
     )
+    stop = commands.add_parser("stop", help="end one run and leave every other alone")
+    stop.add_argument("run_id", metavar="RUN_ID", help="the run's id, as amp runs lists it")
     add_branch_arguments(
         commands.add_parser("branch", help="put a run's patch on a new local branch, to review it")
     )
@@ -265,15 +285,18 @@ def main(
     if local and any((args.scenario, args.workspace)):
         parser.error("--repository goes with neither a scenario nor --workspace")
     if args.command == "run" and args.scenario in SANDBOX_SCENARIOS:
-        if args.task is not None:
-            parser.error("a sandbox scenario takes no --task")
+        if args.task is not None or args.time_limit is not None:
+            parser.error("a sandbox scenario takes no --task or --time-limit")
         if scenario_for(args.scenario, args.agent or SCRIPTED_AGENT) is None:
             parser.error(f"scenario {args.scenario} does not run with --agent {args.agent}")
         return _sandbox_scenario(args, client, out, err)
     if args.command == "run" and args.scenario is not None:
-        options = ("agent", "workspace", "base", "task", "run_scenario")
+        options = ("agent", "workspace", "base", "task", "run_scenario", "time_limit")
         if any(getattr(args, option) is not None for option in options):
-            parser.error("a scenario takes no --agent, --workspace, --base, --task or --scenario")
+            parser.error(
+                "a scenario takes no --agent, --workspace, --base, --task, --scenario or"
+                " --time-limit"
+            )
         return _scenario(args, client, out, err)
     if args.command == "alert":
         return _alert_test(args, client, out, err)
@@ -292,6 +315,8 @@ def main(
             return _runs(http, out)
         if args.command == "follow":
             return _follow(http, args, out, err)
+        if args.command == "stop":
+            return _stop(http, args, out)
         if args.command == "branch":
             return patch_branch(http, args, _accepted, out, err)
         return _kill(http, args, out, err)
@@ -467,6 +492,9 @@ def _run(http: httpx2.Client, args: argparse.Namespace, out: TextIO, err: TextIO
     if args.run_scenario is not None:
         # The sandbox service checks it against the catalog.
         body["scenario"] = args.run_scenario
+    if args.time_limit is not None:
+        # It says how much is allowed, too.
+        body["time_limit_seconds"] = args.time_limit * 60
     _show_upstream(http, err)
     if args.repository is None:
         body |= {"workspace_repository": args.workspace, "base_commit": args.base}
@@ -483,16 +511,25 @@ def _run(http: httpx2.Client, args: argparse.Namespace, out: TextIO, err: TextIO
         print(json.dumps(accepted), file=out)
         return 0
     run_id = str(accepted["run_id"])
-    deadline = time.monotonic() + cast(float, args.timeout)
-    run = accepted
-    while run["status"] == "running":
-        if time.monotonic() > deadline:
-            raise _RefusedError(f"run {run_id} still running after {args.timeout}s")
-        time.sleep(_POLL_INTERVAL_S)
-        run = cast(dict[str, object], _json(http.get(f"{RUN_INTERFACE}/runs/{run_id}")))
+    run = _ended(http, run_id, cast(float, args.timeout))
     show_checks(http, run, _accepted, err)
     print(json.dumps(run), file=out)
     return _exit_code(run)
+
+
+def _ended(http: httpx2.Client, run_id: str, timeout: float) -> dict[str, object]:
+    """The run once it has ended."""
+    deadline = time.monotonic() + timeout
+    while True:
+        run = cast(dict[str, object], _json(http.get(f"{RUN_INTERFACE}/runs/{run_id}")))
+        if run["status"] != "running":
+            return run
+        if time.monotonic() > deadline:
+            raise _RefusedError(
+                f"run {run_id} still running after {timeout:g}s: amp follow {run_id} follows it"
+                f" to its end, amp stop {run_id} ends it"
+            )
+        time.sleep(_POLL_INTERVAL_S)
 
 
 def _exit_code(run: dict[str, object]) -> int:
@@ -505,10 +542,25 @@ def _exit_code(run: dict[str, object]) -> int:
     return exit_code if isinstance(exit_code, int) else _EXIT_KILLED
 
 
-def _follow(http: httpx2.Client, args: argparse.Namespace, out: TextIO, err: TextIO) -> int:
+def _run_id(args: argparse.Namespace) -> str:
+    """The run a command names; its id becomes part of a path."""
     run_id = cast(str, args.run_id)
     if RUN_ID.fullmatch(run_id) is None:
         raise _RefusedError(f"{run_id!r} is not a run id: see amp runs")
+    return run_id
+
+
+def _stop(http: httpx2.Client, args: argparse.Namespace, out: TextIO) -> int:
+    run_id = _run_id(args)
+    _json(http.post(f"{RUN_INTERFACE}/runs/{run_id}/stop"))
+    run = _ended(http, run_id, _STOP_WAIT_S)
+    # The error says how it ended, and what went wrong besides.
+    print(f"{run_id}: {harmless(str(run['error']))}", file=out)
+    return 0
+
+
+def _follow(http: httpx2.Client, args: argparse.Namespace, out: TextIO, err: TextIO) -> int:
+    run_id = _run_id(args)
     try:
         for entry in entries_until_the_end(http, run_id, _accepted):
             if args.json:
