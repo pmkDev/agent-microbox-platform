@@ -49,7 +49,7 @@ Rejected:
 
 ## Amendment 2026-12-25: process starts
 
-- Status: proposed (that programs are recorded, the key and "never guess" are the spec's; the way they take, the room they share and the rule for the assignment were decided with ticket [#57](https://github.com/pmkDev/agent-microbox-platform/issues/57))
+- Status: accepted (maintainer decision, 2026-12-25, with the merge of [#108](https://github.com/pmkDev/agent-microbox-platform/pull/108); that programs are recorded, the key and "never guess" are the spec's; the way they take, the room they share and the rule for the assignment were decided with ticket [#57](https://github.com/pmkDev/agent-microbox-platform/issues/57))
 
 agent-microbox's process recorder reports every program of a box to the host service, in AMP the forwarder ([its ADR-0014](https://github.com/pmkDev/agent-microbox/blob/main/docs/adr/0014-process-recorder.md)). It says which program started which, not which tool call the agent was carrying out.
 
@@ -58,7 +58,7 @@ agent-microbox's process recorder reports every program of a box to the host ser
 - **They take the way of the model traffic.** The forwarder checks the recorder's key and hands each batch to the PII service (`POST /amp/v1/process-records`), which stores it in the run's record; the sandbox service fetches it with the rest. So there is one order for both sources, one place that waits for the sandbox service and one limit. The PII service only stores them: they are neither pseudonymized nor handed to the code that makes traces.
 - **The recorder's answer waits for the store.** `204` means stored, so a report is never lost between two services, and one that is repeated is stored once. Without room the recorder waits, and the box with it. When the run's log is full for good, the run ends: a run does not go on with programs nobody sees. The recorder does the same when it cannot report.
 - **Only the recorder has the key, also after a restart.** The first registration comes from the recorder, because nothing of the agent runs yet. The forwarder keeps the SHA-256 of the key in a volume of its own pod that no other container mounts. Creating that file decides who registered, so a restarted forwarder refuses the agent as the first one did, and knows the recorder again. (Before, it had forgotten both.)
-- **The sandbox service assigns programs to tool calls, and never guesses.** It has both sources in their order. A program belongs to a tool call when its parent does; or when the agent itself started it while exactly one tool call was open. Which program is the agent is not known either, so it must be the only one that can have asked the model. Everything else has no tool call, and `uncertain` says whether that is a fact or a doubt. The exact rule is part of the [interface](../run-interface.md#programs-and-their-tool-calls).
+- **The sandbox service assigns programs to tool calls, and never guesses.** It has both sources in their order. A program belongs to a tool call when its parent does; or when the agent itself started it while exactly one tool call was open. Which program is the agent is not known either, so it must be the only one that can have asked the model: no other program may have run at that moment, above or below it. The one exception is the shell in which the platform itself starts the task. The platform knows it, and a shell cannot reach the model without a program of its own, which counts. Everything else has no tool call, and `uncertain` says whether that is a fact or a doubt. The exact rule is part of the [interface](../run-interface.md#programs-and-their-tool-calls).
 - **A recording that did not end is a `gap`.** The recorder says when it is done. A run without that word, be it killed, without a recorder (lite mode) or never started, has a `gap` with the source `process_starts` at the end of its log.
 - **The log has every program, the view groups them.** `amp follow` shows many starts of one program as one line.
 
@@ -66,11 +66,12 @@ Rejected:
 - The sandbox service reads the reports from the run pod, such as from the forwarder's log: nothing would hold the box back when it is too fast, command lines would be in the node's container logs, and the order against the tool calls would be a guess.
 - The forwarder pushes to the sandbox service: a way for a pod into the service that starts runs ([ADR-0015](0015-versioned-run-interface.md)).
 - A tool call is matched with the programs that look like its input: every agent names its tools and wraps its commands differently, and the agent chooses its command lines. That is the guess the spec rules out.
+- A program with another one running below it only waits, so the lowest one is the agent: an agent that keeps a helper running (an MCP server) does not wait, and the helper would be taken for it.
 - A program is left out with a `gap` when the log is full: an agent could fill the log first and then work unseen.
 - The key itself in the volume: the digest is enough to recognize it.
 
 **Consequences**
 
-- A run that uses parallel tool calls or sub-agents has programs marked `uncertain`.
+- A run that uses parallel tool calls or sub-agents has programs marked `uncertain`, and so has one whose agent keeps a helper running or is started by another program than the task's shell.
 - The clear command lines of a run pass the PII service and wait in its Redis, as its model traffic does.
 - A build with very many programs can end because the log is full ([limits](../limits.md#run-log-limits)).

@@ -223,9 +223,9 @@ Every program that starts in a full mode box is an entry of its own, also those 
 A program belongs to a tool call
 
 1. when the program that started it does, however late it starts;
-2. or when the agent itself started it while exactly one tool call was open: from the `tool_call` to its `tool_result`. The agent is the one program that can have asked the model: the only one of the run's own programs that ran at the `tool_call` and had no other of them running below it.
+2. or when the agent itself started it while exactly one tool call was open: from the `tool_call` to its `tool_result`. The agent is the one program that can have asked the model: the only one that ran at the `tool_call`, whether another would be above it, below it or left over from an earlier tool call. Not counted are the platform's own programs and the shell in which the platform starts the task (`/bin/sh -c <task>`), until a program takes its place. That shell cannot ask by itself: the model answers over TLS, for which a shell needs a program, and that program counts.
 
-It is `uncertain` when two tool calls were open at once, when more than one program can have asked (such as a shell script that calls the model with `curl` and then acts on the answer itself), when its parent is unknown, when it started within a second before or after a tool call, and, for rule 2, after any `gap` or when the box's clock and the platform's differ.
+It is `uncertain` when two tool calls were open at once, when more than one program can have asked (such as an agent with an MCP server or another helper running, or one started by a script of its own or by `npx`), when another one asked than the one that started it (such as a shell script that calls the model with `curl` and then acts on the answer itself), when its parent is unknown, when it started within a second before or after a tool call, and, for rule 2, after any `gap` or when the box's clock and the platform's differ.
 
 The recording is complete when the log has no `gap` with the source `process_starts`. Lite mode has no process recorder: there the log ends with one that says so, and so does the log of a run that ended before its box started.
 
