@@ -60,11 +60,11 @@ def show(entry: Entry, out: TextIO) -> None:
     if entry.get("omitted"):
         notes.append(f"without {', '.join(map(str, entry['omitted']))}")
     head = " ".join([str(entry.get("ts")), kind.replace("_", " "), *notes])
-    print(f"{entry.get('sequence'):>5}  {_harmless(head, breaks=False)}", file=out)
+    print(f"{entry.get('sequence'):>5}  {harmless(head, breaks=False)}", file=out)
     text = entry.get("text")
     if kind == "tool_call":
         text = _tool_input(entry.get("input"))
-    lines = _harmless(str(text or "")).split("\n") if text else []
+    lines = harmless(str(text or "")).split("\n") if text else []
     for line in lines[:MAX_LINES]:
         cut = "..." if len(line) > MAX_LINE_LENGTH else ""
         print(f"       {line[:MAX_LINE_LENGTH]}{cut}", file=out)
@@ -83,7 +83,7 @@ def _tool_input(value: object) -> str:
     )
 
 
-def _harmless(text: str, *, breaks: bool = True) -> str:
+def harmless(text: str, *, breaks: bool = True) -> str:
     """``text`` with everything but printable characters (and line breaks) as escapes."""
     text = text.replace("\t", "    ") if breaks else text
     return "".join(

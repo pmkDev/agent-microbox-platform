@@ -1,6 +1,6 @@
 # ADR-0018: A repository names its toolchains in `.amp.toml`, read from the start commit; `devcontainer.json` is not read
 
-- Status: proposed (what the file is for, that it is read from the start commit, and that `devcontainer.json` is not are the spec's; the file's name and format, and how its limits reach agent-microbox, were decided with ticket [#53](https://github.com/pmkDev/agent-microbox-platform/issues/53))
+- Status: accepted (maintainer decision, 2026-12-25, with the merge of [#104](https://github.com/pmkDev/agent-microbox-platform/pull/104); what the file is for, that it is read from the start commit, and that `devcontainer.json` is not are the spec's; the file's name and format, and how its limits reach agent-microbox, were decided with ticket [#53](https://github.com/pmkDev/agent-microbox-platform/issues/53))
 - Date: 2026-12-25
 - Spec: [Repository config](../spec/repository-runs.md#repository-config), [Toolchain bundles](../spec/repository-runs.md#toolchain-bundles-agent-microbox); builds on [ADR-0001](0001-separate-repository-pinned-microbox.md) and agent-microbox's [ADR-0013](https://github.com/pmkDev/agent-microbox/blob/v0.2.0/docs/adr/0013-toolchain-bundles.md)
 
