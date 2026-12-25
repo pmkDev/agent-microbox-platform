@@ -51,8 +51,9 @@ def _is_deploy(run: dict[str, Any]) -> bool:
 def _unfinished_deploys(actions: str) -> list[dict[str, Any]]:
     # Every page, one workflow run a line: one that waits can be older than the newest 100.
     url = f"{actions}/workflows/live-demo.yml/runs?branch=main&per_page=100"
-    listed = _gh("--paginate", url, "--jq", ".workflow_runs[]").splitlines()
-    runs = [json.loads(line) for line in listed]
+    listed = _gh("--paginate", url, "--jq", ".workflow_runs[]")
+    # Not splitlines(): it also splits at characters a commit message may hold, like U+0085.
+    runs = [json.loads(line) for line in listed.split("\n") if line]
     return [run for run in runs if run["status"] != "completed" and _is_deploy(run)]
 
 
