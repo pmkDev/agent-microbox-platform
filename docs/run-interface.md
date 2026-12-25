@@ -175,7 +175,7 @@ Stored when the run has ended. An output the run does not have is `null` in the 
 
 ## The run log
 
-The run log is the ordered record of what happened in a run, for people who follow it and for programs. The platform writes it from the traffic between the agent and the model, which passes the [PII service](../packages/amp-pii-service/README.md) in every mode. The agent cannot write to it, so what an agent prints is not in it. [ADR-0017](adr/0017-run-log-from-the-model-traffic.md) has the reasons and the limits.
+The run log is the ordered record of what happened in a run, for people who follow it and for programs. The platform writes it from two sources: the traffic between the agent and the model, which passes the [PII service](../packages/amp-pii-service/README.md) in every mode, and, in full mode, the reports of agent-microbox's process recorder, which runs as root in the box and sees every program that starts there. The agent cannot write to it, so what an agent prints is not in it. [ADR-0017](adr/0017-run-log-from-the-model-traffic.md) has the reasons and the limits.
 
 `GET /v1/runs/<run id>/log` answers the entries from the start, and `?from=<sequence>` those from this sequence number on, as JSON lines. Only a line feed ends a line: U+2028 and its like, which some languages also take for a line break, can stand in an entry as they are. An answer can end before the log does: it holds about 4 MiB at most, but at least one entry if there is one. To follow a run from any moment on:
 
@@ -187,7 +187,7 @@ The run log is the ordered record of what happened in a run, for people who foll
 
 ### Entries
 
-Every entry has `schema_version` (1), `run_id`, `sequence` (1, 2, 3 and so on, without a gap in the numbers), `ts` (when the platform saw it, in UTC) and `type`. All but `gap` have `model_call`, the number of the model call it belongs to: an agent can make several at once, and then their entries mix.
+Every entry has `schema_version` (1), `run_id`, `sequence` (1, 2, 3 and so on, without a gap in the numbers), `ts` (when the platform saw it, in UTC) and `type`. All but `process_start`, `process_exit` and `gap` have `model_call`, the number of the model call it belongs to: an agent can make several at once, and then their entries mix.
 
 | Type | Its own fields | Meaning |
 |---|---|---|
@@ -199,7 +199,9 @@ Every entry has `schema_version` (1), `run_id`, `sequence` (1, 2, 3 and so on, w
 | `tool_result` | `tool_call_id`, `text`, `is_error`, `omitted` | What the agent told the model the tool call gave. |
 | `altered_history` | `text` | Something the agent told the model it had said, and of which the platform has no record: a block of the Messages API, as JSON. |
 | `model_error` | `status`, `text` | A model call that got an error instead of an answer: the HTTP status and the message. The status is 200 when an answer broke off. |
-| `gap` | `source`, `text` | Entries are missing here, or can be, and why; at the end of the log, also from an earlier model call that did not end. `source` says of what: `model_traffic`. |
+| `process_start` | `process`, `parent`, `replaced`, `exe`, `argv`, `argv_truncated`, `started_at`, `tool_call_id`, `uncertain` | A [program that started in the box](#programs-and-their-tool-calls). |
+| `process_exit` | `process`, `exit_code`, `signal`, `ended_at` | The end of its process: `exit_code`, or the `signal` that ended it. Both are `null` when the kernel did not say how, in practice after a kill. |
+| `gap` | `source`, `text` | Entries are missing here, or can be, and why; at the end of the log, also from an earlier model call that did not end. `source` says of what: `model_traffic` or `process_starts`. |
 
 - **Text is whole.** Nothing is cut. A block of a kind that has no text is in `text` as its JSON; an image or another document that is not text is not in the log, and `omitted` names its kind.
 - **`complete`** is `false` when the agent got only a part, because the answer broke off or the agent hung up. The `input` of a tool call is then a string: the JSON as far as it came. An event of a streamed answer that cannot be read is a `model_message` of its own, as it came, and a block it falls into is not complete either.
@@ -207,6 +209,25 @@ Every entry has `schema_version` (1), `run_id`, `sequence` (1, 2, 3 and so on, w
 - **No credentials.** The headers of a model call are not in the log, and anything in an entry that is shaped like an Anthropic key is `[REDACTED]`. Another secret that the agent reads and tells the model is in it, as in the model's view.
 - **Personal data is in it as the agent saw it.** The log stays on your machine. What goes to Langfuse is the form the model saw, with pseudonyms.
 - **Not in it:** the definitions of the tools, requests to count tokens, and requests the PII service refuses before it reads them (over its rate limit, larger than 32 MiB, more than 64 MiB open at once, or when the log is full already).
+
+### Programs and their tool calls
+
+Every program that starts in a full mode box is an entry of its own, also those that a script or a tool starts, and the platform's own around the agent. Nothing is grouped or left out in the log; `amp follow` groups what it shows.
+
+- `process` is the number of the start in its run, and what `parent` and `process_exit` refer to. Numbers grow, with gaps.
+- `parent` is the start of the program that started this one: `0` when that was the recorder itself, and `null` when the kernel's report of it is missing. `replaced` is `true` when the program took over its parent's process with `exec`; the parent then has no `process_exit` of its own.
+- `exe` is the program's file, for a script its interpreter. `argv` is the command line, cut at 128 KiB if `argv_truncated`. **The agent can falsify `argv`**, and a true command line does not say what the program did ([limits](limits.md#run-log-limits)).
+- `started_at` and `ended_at` are the box's clock. `ts`, as everywhere, is when the platform saw the entry, some tenths of a second later: the end of a tool call's last program normally stands after the `tool_result`.
+- `tool_call_id` names the tool call the program belongs to, `null` when there is none. `uncertain` is `true` when that cannot be told, and then `tool_call_id` is `null`: AMP does not guess.
+
+A program belongs to a tool call
+
+1. when the program that started it does, however late it starts;
+2. or when the agent itself started it while exactly one tool call was open: from the `tool_call` to its `tool_result`. The agent is the one program that can have asked the model: the only one of the run's own programs that ran at the `tool_call` and had no other of them running below it.
+
+It is `uncertain` when two tool calls were open at once, when more than one program can have asked (such as a shell script that calls the model with `curl` and then acts on the answer itself), when its parent is unknown, when it started within a second before or after a tool call, and, for rule 2, after any `gap` or when the box's clock and the platform's differ.
+
+The recording is complete when the log has no `gap` with the source `process_starts`. Lite mode has no process recorder: there the log ends with one that says so, and so does the log of a run that ended before its box started.
 
 ## Errors
 
