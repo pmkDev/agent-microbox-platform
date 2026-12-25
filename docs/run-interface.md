@@ -196,7 +196,7 @@ Every entry has `schema_version` (1), `run_id`, `sequence` (1, 2, 3 and so on, w
 | `tool_result` | `tool_call_id`, `text`, `is_error`, `omitted` | What the agent told the model the tool call gave. |
 | `altered_history` | `text` | Something the agent told the model it had said, and of which the platform has no record: a block of the Messages API, as JSON. |
 | `model_error` | `status`, `text` | A model call that got an error instead of an answer: the HTTP status and the message. The status is 200 when an answer broke off. |
-| `gap` | `source`, `text` | Entries are missing here, or can be, and why. `source` says of what: `model_traffic`. |
+| `gap` | `source`, `text` | Entries are missing here, or can be, and why; at the end of the log, also from an earlier model call that did not end. `source` says of what: `model_traffic`. |
 
 - **Text is whole.** Nothing is cut. A block of a kind that has no text is in `text` as its JSON; an image or another document that is not text is not in the log, and `omitted` names its kind.
 - **`complete`** is `false` when the agent got only a part, because the answer broke off or the agent hung up. The `input` of a tool call is then a string: the JSON as far as it came. An event of a streamed answer that cannot be read is a `model_message` of its own, as it came, and a block it falls into is not complete either.

@@ -246,7 +246,8 @@ class _Collector:
                     return
                 if late:
                     self._log.gap(
-                        self.SOURCE, "the run's last model call did not end: its end is missing"
+                        self.SOURCE,
+                        "a model call of the run did not end: entries of it can be missing",
                     )
                     return
             if ended:

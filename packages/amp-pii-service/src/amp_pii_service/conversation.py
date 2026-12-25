@@ -201,8 +201,8 @@ class _Block:
             if joined:
                 try:
                     block["input"] = json.loads(joined)
-                except ValueError:
-                    # Cut off, or no JSON: as the agent got it.
+                except (ValueError, RecursionError):
+                    # Cut off, no JSON, or too deep to read: as the agent got it.
                     block["input"] = joined
         else:
             for name in ("text", "thinking"):
@@ -265,7 +265,9 @@ class StreamedAnswer:
             if isinstance(piece, str):
                 self._blocks[index].pieces.append(piece)
         elif kind == "content_block_stop" and index in self._blocks:
-            return [self._blocks.pop(index).item(complete=True)]
+            item = self._blocks[index].item(complete=True)
+            del self._blocks[index]
+            return [item]
         elif kind == "error":
             return [error_entry(200, event)]
         return []

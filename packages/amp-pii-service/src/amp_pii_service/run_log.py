@@ -12,6 +12,9 @@ requests. So the service records each call of a run's (:class:`CallRecorder`, en
 - It fails closed: a call that cannot be recorded is not made. The request is recorded
   before it goes to the model, and a content block of the answer before its end goes to
   the agent.
+- What the agent got of a streamed answer is in the log, or the log has a ``gap``. An entry
+  that could not be stored is stored at the end of the call. If that fails too, the call
+  stays open, and the sandbox service writes the ``gap`` when the run ends.
 - It has a size. A call reserves the room for what it says, and some for the answer, before
   it is made; without it, it is refused (:class:`~amp_pii_service.run_log_store.RunLogFullError`).
 
@@ -26,6 +29,7 @@ from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from typing import Any, cast
 
+import anyio
 from amp_common.keys import ANTHROPIC_KEY_SHAPE
 from amp_common.redaction import REDACTED
 
@@ -64,6 +68,8 @@ class CallRecorder:
         self._room = 0
         self._streamed = StreamedAnswer()
         self._raw = StreamedAnswer()
+        #: Of a streamed answer: the agent has it or is about to get it, and it is not stored.
+        self._unstored: list[Item | Entry] = []
         #: The call as the model saw it, for its trace: ``on_end`` gets it.
         self._trace = CallTrace()
         self._on_end = on_end
@@ -102,7 +108,8 @@ class CallRecorder:
 
     async def events(self, text: str) -> None:
         """Record what these server-sent events complete, as the agent gets them."""
-        await self._answered(self._streamed.feed(text))
+        self._unstored += self._streamed.feed(text)
+        await self._store_streamed()
 
     def raw_line(self, line: str) -> None:
         """Take in a line of the answer's events as the model sent it, for the trace."""
@@ -114,24 +121,37 @@ class CallRecorder:
         self._trace.output.append(error_entry(status, body if raw is None else raw))
 
     async def refused(self, status: int, full: RunLogFullError) -> None:
-        """Record that the log has no room for more of this call. This one entry is stored
-        all the same: it is small, and a run whose log is full gets no further call."""
+        """Record that the log has no room for more of this call, and a ``gap`` for what the
+        agent got of it. This is stored all the same: it is small, and a run whose log is full
+        gets no further call."""
         entry = error_entry(status, {"error": {"message": str(full)}})
-        await self._store.append(self._run_id, [Line(self._text(entry))])
+        gap = {"type": "gap", "source": "model_traffic", "text": str(full)}
+        with anyio.CancelScope(shield=True):
+            entries = [gap, entry] if self._unstored else [entry]
+            await self._store.append(self._run_id, [Line(self._text(each)) for each in entries])
+            self._unstored = []
         self._trace.output.append(entry)
 
     async def end(self) -> None:
+        """End the call, unless what the agent got of it cannot be stored: see above."""
         self._trace.output += map(told, self._raw.cut_off())
         if self._raw.model is not None:
             self._trace.model, self._trace.usage = self._raw.model, self._raw.usage
         try:
-            await self._answered(self._streamed.cut_off())
+            self._unstored += self._streamed.cut_off()
+            await self._store_streamed()
         except RunLogFullError as full:
             await self.refused(200, full)
         finally:
             if self._on_end is not None:
                 self._on_end(self._trace)
-            await self._store.end_call(self._run_id, unused=self._room)
+        await self._store.end_call(self._run_id, unused=self._room)
+
+    async def _store_streamed(self) -> None:
+        # An agent that hangs up cancels this: not before it is known what is stored.
+        with anyio.CancelScope(shield=True):
+            await self._answered(self._unstored)
+            self._unstored = []
 
     async def _answered(self, items: Sequence[Item | Entry]) -> None:
         # The agent sends an item back with its next call: then it is not new.
@@ -163,9 +183,10 @@ class CallRecorder:
 
     def _text(self, entry: Entry) -> str:
         ts = datetime.now(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+        call = {} if entry["type"] == "gap" else {"model_call": self._model_call}
         return _storable(
             json.dumps(
-                {"ts": ts, "model_call": self._model_call, **entry},
+                {"ts": ts, **call, **entry},
                 ensure_ascii=False,
                 separators=(",", ":"),
             )
