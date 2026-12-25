@@ -161,6 +161,101 @@ WHEEL = "thing-1.0-py3-none-any.whl"
 
 
 @pytest.mark.parametrize(
+    ("marker", "refused"),
+    [
+        # What uv writes for extras and groups that conflict: which are meant, AMP cannot say.
+        ("extra == 'extra-3-app-a'", True),
+        ("extra != 'extra-3-app-a'", True),
+        ("sys_platform == 'linux' and extra == 'group-3-app-dev'", True),
+        ("'extra-3-app-a' == extra", True),
+        ("platform_release >= '6.1'", True),
+        ("'Debian' in platform_version", True),
+        # The rest of the condition decides already.
+        ("sys_platform == 'win32' and extra == 'extra-3-app-a'", False),
+        ("sys_platform == 'darwin' and platform_release >= '20.0'", False),
+        ("sys_platform == 'linux' or extra == 'extra-3-app-a'", False),
+        # No key of a condition, only its text.
+        ("sys_platform != 'extra'", False),
+    ],
+)
+def test_a_dependency_whose_condition_cannot_be_decided_is_refused_and_never_left_out(
+    marker: str, refused: bool
+) -> None:
+    lock = uv_lock(
+        python_package(WHEEL, more=f'dependencies = [{{ name = "deep", marker = "{marker}" }}]'),
+        python_package("deep-1.0-py3-none-any.whl", name="deep"),
+    )
+
+    if refused:
+        assert "whether deep is needed" in refusal("uv.lock", lock)
+    else:
+        needed = "'linux' or" in marker or "!=" in marker
+        names = [package.name for package in read("uv.lock", lock)]
+        assert names == (["deep", "thing"] if needed else ["thing"])
+
+
+@pytest.mark.parametrize("marker", ["'x' in extras", "'x' in dependency_groups"])
+def test_a_condition_that_only_another_file_may_have_is_refused(marker: str) -> None:
+    refusal("uv.lock", uv_lock(dependencies=f'{{ name = "thing", marker = "{marker}" }}'))
+
+
+def test_the_dependency_groups_of_a_workspace_without_a_project_are_there() -> None:
+    """uv keeps them at the top of the file, because no package has them."""
+    lock = "\n".join(
+        [
+            "version = 1",
+            "[manifest]",
+            'members = ["own"]',
+            "[manifest.dependency-groups]",
+            'dev = [{ name = "own", virtual = "." }, { name = "thing", extras = ["fast"],'
+            ' specifier = ">=1" }, { name = "wins", marker = "os_name == \'nt\'" }]',
+            'lint = [{ name = "forked", specifier = ">=1" }]',
+            '[[package]]\nname = "own"\nversion = "0.1.0"\nsource = { virtual = "." }',
+            python_package(WHEEL),
+            '[package.optional-dependencies]\nfast = [{ name = "deep" }]',
+            python_package("deep-1.0-py3-none-any.whl", name="deep"),
+            python_package(
+                "forked-1.0-py3-none-any.whl",
+                name="forked",
+                more="resolution-markers = [\"python_full_version < '3.13'\"]",
+            ),
+            python_package(
+                "forked-2.0-py3-none-any.whl",
+                name="forked",
+                version="2.0",
+                more="resolution-markers = [\"python_full_version >= '3.13'\"]",
+            ),
+        ]
+    )
+
+    assert [str(package) for package in read("uv.lock", lock)] == [
+        "deep 1.0",
+        "forked 2.0",
+        "thing 1.0",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("header", "said"),
+    [
+        ('requires-python = ">=3.14"', "needs Python >=3.14, and `toolchains.python` is 3.13.18"),
+        ("supported-markers = [\"sys_platform == 'darwin'\"]", "not for Linux x86_64"),
+    ],
+)
+def test_a_uv_lock_for_another_environment_is_refused(header: str, said: str) -> None:
+    """uv leaves out what its environments do not need, so packages could be missing."""
+    lock = uv_lock(python_package(WHEEL)).replace('requires-python = ">=3.13"', header)
+
+    assert said in refusal("uv.lock", lock)
+
+
+@pytest.mark.parametrize("version", ["3", "3.13", "latest"])
+def test_a_python_version_that_is_not_exact_is_named(version: str) -> None:
+    with pytest.raises(LockfileError, match=f'`toolchains.python` is "{version}"'):
+        locked_packages({"uv.lock": uv_lock(python_package(WHEEL)).encode()}, {"python": version})
+
+
+@pytest.mark.parametrize(
     ("package", "said"),
     [
         (python_package(WHEEL, source='{ registry = "https://pypi.evil.example/simple" }'),
@@ -315,6 +410,8 @@ def test_amps_own_lockfiles_can_be_read() -> None:
     assert by_toolchain.count("node") > 20
     names = {package.name for package in packages}
     assert {"pytest", "serde", "wrangler"} <= names
+    # Only the groups of the workspace's root have them.
+    assert {"ruff", "pyright", "pip-audit"} <= names
     # What only another system needs is in the lockfiles, and not here.
     assert "colorama" not in names
     assert not any(name.startswith("@esbuild/win32") for name in names)
