@@ -4,6 +4,10 @@
 # runs the egress contract test against the deployed Worker. The same environment flips
 # the kill switch on demand. Credentials: ADR-0010.
 name: live-demo
+# A run started by hand is named after its action: the approval shows it, and
+# .github/live-demo/deploy_queue.py tells a deploy from a kill switch run by it. A push has
+# no inputs and keeps GitHub's own name, the commit's title.
+run-name: ${{ inputs.action }}
 
 on:
   push:
@@ -14,6 +18,7 @@ on:
       - packages/amp-common/**
       - packages/amp-sandbox/**
       - deploy/live-demo.sh
+      - .github/live-demo/**
       - .github/workflows/live-demo.yml
       - pyproject.toml
       - uv.lock
@@ -28,18 +33,47 @@ on:
 permissions:
   contents: read
 
-# One change to the live demo at a time; a deploy is never cancelled half-way.
-concurrency:
-  group: live-demo
-  cancel-in-progress: false
+# No concurrency group here, nor on the job kill-switch: a run waiting for its approval holds
+# the workflow's group, and by default a group keeps one pending run only. A kill switch run
+# must neither wait for a deploy nor be replaced by one (docs/live-demo.md, Deployment; ticket #90).
 
 env:
   # renovate: datasource=pypi depName=uv
   UV_VERSION: "0.13.15"
 
 jobs:
-  deploy:
+  # A newer deploy replaces the older ones that have not started, most of all one that waits
+  # for its approval. The only job that may cancel runs: it has no environment, so no
+  # secrets, and runs nothing but GitHub's checkout and the repository's own script.
+  supersede:
     if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || inputs.action == 'deploy')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Cancel older deploys that have not started
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: .github/live-demo/deploy_queue.py supersede
+
+  deploy:
+    needs: supersede
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || inputs.action == 'deploy')
+    # One deploy at a time; one that is under way is never cancelled half-way. `queue: max`:
+    # the group itself drops no pending deploy, `supersede` alone decides which one goes.
+    concurrency:
+      group: live-demo
+      cancel-in-progress: false
+      queue: max
+    permissions:
+      contents: read
+      actions: read
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     environment:
@@ -52,6 +86,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      # Before anything else: a newer deploy may be cancelling this one if it was approved
+      # at that moment, so this one stops by itself.
+      - name: Stop if a newer deploy replaces this one
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: .github/live-demo/deploy_queue.py check
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
