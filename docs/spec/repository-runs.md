@@ -147,6 +147,7 @@ Everything goes through one versioned run interface. The later factory (`agent-m
 
 - One small TOML file at the root of the repository. It names the toolchains with exact versions and one or more checks, and it can raise limits with a reason. Unknown keys are errors.
 - It is read from the start commit with the same rules as agent-microbox's project policy (INV-11), and like that policy it can only choose from what the platform offers.
+- agent-microbox's own `.microbox.toml` in the start commit may set limits and toolchains only. With hooks, hosts, profiles or secrets in it the run ends before a box starts (added 2026-12-25, ticket #106, [ADR-0018](../adr/0018-repository-config.md#amendment-2026-12-25-a-repository-has-no-hooks-and-opens-no-hosts)).
 - It reserves a key for packages allowed to run scripts online, with a required reason each. Setting it is an error until the feature exists.
 - `devcontainer.json` is not read. It can ask for host folders, privileges and start commands, and it lets a repository bring its own image; both contradict ADR-0001.
 

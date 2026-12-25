@@ -37,10 +37,9 @@ const KEY_BYTES: usize = 32;
 
 /// Who a run's process recorder is: the first that registers, for as long as the pod lives.
 ///
-/// That is the box's recorder as far as the agent goes, which starts only after it. A
-/// `pre_start` hook of the repository's `.microbox.toml` runs earlier, in the same pod, and
-/// could register first; the recorder would then get 409 and the run would not start (issue
-/// #106).
+/// That is the box's recorder: the agent starts only after it, and nothing of the repository
+/// runs earlier. A `pre_start` hook of its `.microbox.toml` would, in the same pod, so the
+/// runner refuses a repository that has one before it starts microbox (ADR-0018).
 ///
 /// A file in a directory of the pod's that only the forwarder has holds the SHA-256 of the
 /// recorder's key. So a forwarder that restarts knows its recorder again, and lets nobody

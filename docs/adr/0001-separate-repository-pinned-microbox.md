@@ -16,7 +16,7 @@ The name AMP collides with Sourcegraph Amp, and "microbox" with Microbox GmbH.
 - agent-microbox is consumed as a pinned release: a signed `microbox` CLI artefact, its signed images and its compiled-in profiles.
 - A profile change is a pull request and a release in agent-microbox; AMP then raises its pin.
 - Agent definitions (image, profiles, secret source) are reviewed files in AMP, read from deployed configuration (a Helm-rendered ConfigMap), never from request input. This extends agent-microbox's INV-11 one level up.
-- Per-workspace allowlists stay in each workspace's `.microbox.toml` at the base commit.
+- Per-workspace allowlists stay in each workspace's `.microbox.toml` at the base commit. (Amended 2026-12-25, ticket #106: there are none. A repository that names hosts there does not run: [ADR-0018](0018-repository-config.md#amendment-2026-12-25-a-repository-has-no-hooks-and-opens-no-hosts).)
 
 ## Consequences
 

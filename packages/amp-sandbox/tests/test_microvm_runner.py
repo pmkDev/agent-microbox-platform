@@ -329,7 +329,108 @@ def test_a_refused_config_ends_the_run_before_microbox(
     assert finished["recorded_by"] == RECORDED_BY
 
 
-@pytest.mark.parametrize("existing", [None, 'profiles = ["offline"]\n[egress]\nallow = []\n'])
+HOOK = '{ command = ["/bin/true"] }'
+HOST = '{ host = "example.com", reason = "wanted" }'
+
+
+@pytest.mark.parametrize(
+    ("policy", "key"),
+    [
+        (f"[hooks]\npre_start = [{HOOK}]\n", "hooks"),
+        (f"[hooks]\non_violation = [{HOOK}]\n", "hooks"),
+        (f"[egress]\nallow = [{HOST}]\n", "egress.allow"),
+        # The other ways to a host: a profile that opens some, and a secret bound to one.
+        ('profiles = ["llm-anthropic"]\n', "profiles"),
+        ('[secrets.TOKEN]\nsource = "env"\nhosts = ["example.com"]\n', "secrets"),
+        # What it holds does not matter, nor what stands next to it.
+        ("[hooks]\n", "hooks"),
+        ("[egress]\nallow = []\n", "egress.allow"),
+        ('[egress]\nexclude = ["example.com"]\n', "egress.exclude"),
+        (f"[limits]\nvcpus = 1\n[hooks]\npre_start = [{HOOK}]\n", "hooks"),
+        # A key that a later microbox may know.
+        ("mounts = []\n", "mounts"),
+        # The same keys, spelled in the other ways that TOML has.
+        (f"hooks.pre_start = [{HOOK}]\n", "hooks"),
+        ('[[hooks.pre_start]]\ncommand = ["/bin/true"]\n', "hooks"),
+        (f'"hoo\\u006bs" = {{ pre_start = [{HOOK}] }}\n', "hooks"),
+        (f"[ 'egress' ]\r\n\"allow\" = [{HOST}]\r\n", "egress.allow"),
+        ('[[egress.allow]]\nhost = "example.com"\nreason = "wanted"\n', "egress.allow"),
+        ("egress = 1\n", "egress"),
+    ],
+)
+@pytest.mark.parametrize("amp", [None, "[limits]\nvcpus = 1\n"], ids=["alone", "with-limits"])
+def test_a_repository_that_has_a_say_in_its_isolation_does_not_run(
+    tmp_path: Path,
+    configured: Configured,
+    microbox: Path,
+    forwarder: tuple[str, int],
+    policy: str,
+    key: str,
+    amp: str | None,
+) -> None:
+    bundle = configured(microbox=policy, **({"amp": amp} if amp else {}))
+
+    document = make_runner(tmp_path, bundle, microbox, forwarder).execute().document()
+
+    assert calls(tmp_path) == []
+    summary = summary_of(document)
+    assert (summary["status"], summary["exit_code"]) == ("policy_rejected", 4)
+    said = str(summary["error"])
+    assert said.startswith(f".microbox.toml: `{key}` is refused: ")
+    assert "no say in its own isolation" in said
+    [finished] = [json.loads(line) for line in str(document["events"]).splitlines()]
+    assert finished["recorded_by"] == RECORDED_BY
+
+
+@pytest.mark.parametrize(
+    "policy",
+    [
+        # microbox (its crate toml 1.2.3, TOML 1.1) reads `hooks` in the first four. Python's
+        # parser reads none of them, and so AMP must not take them for a file without hooks.
+        "\ufeff[hooks]\n",
+        "limits = {\n  vcpus = 1\n}\n[hooks]\n",
+        'toolchains = { a = { version = "1", reason = "\\e" } }\n[hooks]\n',
+        'toolchains = { a = { version = "1", reason = "\\x41" }, }\n[hooks]\n',
+        "# a comment\r[hooks]\n",
+        "[limits]\n[limits]\n",
+        "[hooks",
+        f"x = {'9' * 5000}\n",
+        f"x = {'[' * 5000}\n",
+    ],
+    ids=["bom", "lines", "escape", "hex", "return", "twice", "torn", "number", "depth"],
+)
+def test_a_microbox_policy_that_amp_cannot_read_is_not_taken_for_a_harmless_one(
+    tmp_path: Path,
+    configured: Configured,
+    microbox: Path,
+    forwarder: tuple[str, int],
+    policy: str,
+) -> None:
+    runner = make_runner(tmp_path, configured(microbox=policy), microbox, forwarder)
+
+    summary = summary_of(runner.execute().document())
+
+    assert calls(tmp_path) == []
+    assert (summary["status"], summary["exit_code"]) == ("policy_rejected", 4)
+    assert str(summary["error"]).startswith(".microbox.toml: not TOML")
+
+
+def test_a_microbox_policy_of_limits_and_toolchains_is_left_to_microbox(
+    tmp_path: Path, configured: Configured, microbox: Path, forwarder: tuple[str, int]
+) -> None:
+    policy = '[limits]\nidle = "2m"\n[toolchains.node]\nversion = "22.24.0"\nreason = "r"\n'
+    bundle = configured(microbox=policy)
+
+    document = make_runner(tmp_path, bundle, microbox, forwarder).execute().document()
+
+    assert summary_of(document)["status"] == "succeeded"
+    [call] = calls(tmp_path)
+    assert call[call.index("--base") + 1] == bundle[1]
+
+
+@pytest.mark.parametrize(
+    "existing", [None, '[toolchains.node]\nversion = "22.24.0"\nreason = "tests"\n']
+)
 def test_limits_reach_microbox_as_its_project_policy_and_the_patch_fits_the_start_commit(
     tmp_path: Path,
     configured: Configured,
