@@ -2,10 +2,10 @@
   "evidence": "T2: the SandboxBackend contract suite, the refusal of a repository config and the egress test against the container backend under local wrangler dev (wrangler 4.173.1) on a GitHub-hosted runner (ubuntu-24.04, Docker), behind lite mode's host firewall and with the sidecar guard",
   "command": "deploy/lite-firewall.sh install && uv run --locked pytest -v packages/amp-sandbox/tests/t2_container_backend.py",
   "workflow": ".github/workflows/t2-container-backend.yml",
-  "workflow_run": "https://github.com/pmkDev/agent-microbox-platform/actions/runs/51785888576",
-  "recorded_at": "2026-12-25T12:40:13Z",
-  "commit": "af570e8",
-  "passed": 29,
+  "workflow_run": "https://github.com/pmkDev/agent-microbox-platform/actions/runs/51831288129",
+  "recorded_at": "2026-12-25T18:44:57Z",
+  "commit": "ab42a6e",
+  "passed": 34,
   "failed": 0,
   "rules_recorded": "the firewall and sidecar rules below are from an earlier run on a developer machine (2026-12-24, commit ff94875, Docker 29.10.2); this run's log does not list them, and the rules that the scripts set have not changed since",
   "firewall_rules": [
@@ -97,7 +97,27 @@
       "result": "passed"
     },
     {
+      "test": "TestContainerBackend::test_a_request_has_its_own_time_limit[less-time]",
+      "result": "passed"
+    },
+    {
+      "test": "TestContainerBackend::test_a_request_has_its_own_time_limit[more-time]",
+      "result": "passed"
+    },
+    {
+      "test": "TestContainerBackend::test_a_stopped_run_ends_with_its_events_and_the_others_go_on",
+      "result": "passed"
+    },
+    {
+      "test": "TestContainerBackend::test_a_run_that_is_stopped_before_its_task_never_runs_it",
+      "result": "passed"
+    },
+    {
       "test": "TestContainerBackend::test_a_repository_with_a_config_is_refused_and_leaves_no_sandbox",
+      "result": "passed"
+    },
+    {
+      "test": "TestContainerBackend::test_a_stopped_run_keeps_the_denials_it_had",
       "result": "passed"
     },
     {

@@ -1,10 +1,10 @@
 {
-  "evidence": "T2: the SandboxBackend contract suite with the repository config's cases, several toolchains in one box, the run pod's tests, scenarios (a), (b), (d), handed-over repositories, a repository's checks in their own box and the run log against the microVM backend, after ./setup --mode full --no-monitoring on a GitHub-hosted runner with KVM (ubuntu-24.04, 4 vCPUs, 16 GB, /dev/kvm opened to every user)",
+  "evidence": "T2: the SandboxBackend contract suite with the repository config's cases, several toolchains in one box, the run pod's tests, scenarios (a), (b), (d), handed-over repositories, a repository's checks in their own box, a run's time limit and its stop, and the run log against the microVM backend, after ./setup --mode full --no-monitoring on a GitHub-hosted runner with KVM (ubuntu-24.04, 4 vCPUs, 16 GB, /dev/kvm opened to every user)",
   "command": "KUBECONFIG=<setup's kubeconfig> AMP_KUBECTL='k3s kubectl' uv run --locked pytest -v packages/amp-sandbox/tests/t2_microvm_backend.py",
   "workflow": ".github/workflows/t2-microvm-backend.yml",
-  "workflow_run": "https://github.com/pmkDev/agent-microbox-platform/actions/runs/51809759110",
-  "commit": "d258dae",
-  "summary": "44 passed in 936.23s (0:15:36)",
+  "workflow_run": "https://github.com/pmkDev/agent-microbox-platform/actions/runs/51831288139",
+  "commit": "ab42a6e",
+  "summary": "52 passed in 1215.52s (0:20:15)",
   "tests": [
     {
       "test": "TestMicroVMBackend::test_the_event_file_comes_back",
@@ -67,6 +67,22 @@
       "result": "PASSED"
     },
     {
+      "test": "TestMicroVMBackend::test_a_request_has_its_own_time_limit[less-time]",
+      "result": "PASSED"
+    },
+    {
+      "test": "TestMicroVMBackend::test_a_request_has_its_own_time_limit[more-time]",
+      "result": "PASSED"
+    },
+    {
+      "test": "TestMicroVMBackend::test_a_stopped_run_ends_with_its_events_and_the_others_go_on",
+      "result": "PASSED"
+    },
+    {
+      "test": "TestMicroVMBackend::test_a_run_that_is_stopped_before_its_task_never_runs_it",
+      "result": "PASSED"
+    },
+    {
       "test": "TestMicroVMBackend::test_the_agent_works_with_exactly_the_version_the_config_names",
       "result": "PASSED"
     },
@@ -112,6 +128,10 @@
     },
     {
       "test": "TestMicroVMBackend::test_a_check_that_takes_too_long_ends_and_keeps_its_output",
+      "result": "PASSED"
+    },
+    {
+      "test": "TestMicroVMBackend::test_stopping_a_run_ends_its_check_box",
       "result": "PASSED"
     },
     {
@@ -172,6 +192,18 @@
     },
     {
       "test": "TestChecks::test_an_agent_can_change_neither_its_checks_nor_what_their_box_may_do",
+      "result": "PASSED"
+    },
+    {
+      "test": "TestTimeLimitAndStop::test_microbox_gives_a_box_more_than_its_own_30_minutes_when_the_run_has_them[agent]",
+      "result": "PASSED"
+    },
+    {
+      "test": "TestTimeLimitAndStop::test_microbox_gives_a_box_more_than_its_own_30_minutes_when_the_run_has_them[checks]",
+      "result": "PASSED"
+    },
+    {
+      "test": "TestTimeLimitAndStop::test_a_run_stopped_through_the_service_leaves_its_log_and_events_and_nothing_else",
       "result": "PASSED"
     },
     {

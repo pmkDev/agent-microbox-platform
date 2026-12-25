@@ -171,7 +171,7 @@ The example runs against the [scenario workspace](../GLOSSARY.md), at its pinned
 `POST /v1/runs/<run id>/stop` ends one run, whether its agent works or its [checks](#checks) run, and needs no body. Other runs go on, and new ones can start.
 
 - **It answers at once, the run ends a little later.** The run stays `running` until its sandbox is gone, usually within seconds, and has the status `stopped` then. A caller waits for that as for any other end. A run that still waited for its turn is `stopped` in the answer already.
-- **It keeps what it had:** its `log`, and the `events` of the sandbox that ran, when it had one. There is no `patch` of an agent that was stopped; one that was stopped during its checks has it. In full mode the denials of a stopped sandbox are not among the events ([limits](limits.md#microvm-backend-limits)).
+- **It keeps what it had:** its `log`, and the `events` of the sandbox that ran, when it had one. (A sandbox that does not end by itself within 30 seconds is destroyed, and its events with it.) There is no `patch` of an agent that was stopped; one that was stopped during its checks has it. In full mode the denials of a stopped sandbox are not among the events ([limits](limits.md#microvm-backend-limits)).
 - **Again** is no error while the run ends. Once it has ended, however it did, the answer is `run_ended`, whose `error` names the status, and the run stays what it was.
 - **`error`** says more than that it was stopped when something went wrong besides, for example a sandbox that could not be destroyed.
 - **A run that was both stopped and killed** is `killed`.
