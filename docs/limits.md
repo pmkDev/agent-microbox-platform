@@ -150,7 +150,9 @@ The [CI evidence workflow](ci-evidence.md) runs scenario (d) with Claude in full
 `amp branch` ([sandbox service](sandbox-service.md#amp)) runs nothing of the patch, of your configuration or of the repository. What you do with the branch afterwards does.
 
 - **Checking the branch out runs your own filters and hooks.** The patch can change `.gitattributes`, and so choose which files go through a filter that you have configured, and the files that your hooks, editor and build tools read. Read it first, with `git show --no-textconv <branch>`: without the option, git may run a text converter that you have configured.
-- **Symlinks are entries like any other.** The patch may hold one that points anywhere on your machine. On the branch it is only text; a checkout creates it.
+- **A patch with a workflow, symlink or submodule gets no branch at all**, and no option changes that ([what is refused](sandbox-service.md#amp)). Lite mode does not check this itself, so there the run succeeds and only `amp branch` refuses. The size of a patch is limited by the backends alone.
+- **Pushing the branch can still run what the agent wrote.** Your existing workflows run on it, and they call scripts, build files and tests that the patch may have changed.
+- **A binary change can name content instead of bringing it.** If your repository already has an object with exactly the id that the patch names, git takes that object and ignores the bytes in the patch. The agent would have to know the id; `git show --binary <branch>` shows what the branch really holds.
 - **The commit carries your name, but an agent wrote it, and it is unsigned.** Only its message says so. A repository that asks for signed commits needs you to sign it, for example with `git commit --amend --no-edit -S` once you have read it.
 - **The service has to know the run.** It forgets its runs when it restarts, and `amp branch` then no longer finds the patch.
 

@@ -84,7 +84,7 @@ from amp_sandbox.scenario_workspace import SCENARIO_BASE_COMMIT, SCENARIO_WORKSP
 
 from amp_cli.alerts import AlertmanagerError, alert_test, new_test_id
 from amp_cli.evidence import main as evidence_main
-from amp_cli.follow import entries_until_the_end, show
+from amp_cli.follow import entries_until_the_end, harmless, show
 from amp_cli.handover import find_start_commit, hand_over
 from amp_cli.local_git import LocalRepositoryError
 from amp_cli.patch_branch import PatchBranchError, patch_branch
@@ -289,7 +289,10 @@ def main(
             return patch_branch(http, args, _accepted, out, err)
         return _kill(http, args, out, err)
     except (_RefusedError, LocalRepositoryError, PatchBranchError) as refused:
-        print(f"amp: {refused}", file=err)
+        # git quotes text of a run's patch: it may not act on the terminal, nor pass for a line
+        # of amp's own.
+        reason = harmless(str(refused)).replace("\n", "\n  ")
+        print(f"amp: {reason}", file=err)
         return _EXIT_REFUSED
     except httpx2.TransportError as error:
         print(f"amp: cannot reach the sandbox service at {args.url}: {error}", file=err)

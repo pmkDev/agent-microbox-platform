@@ -22,7 +22,7 @@ from typing import Any, TextIO, cast
 import httpx2
 from amp_common.ids import RUN_ID
 
-from amp_cli.follow import Accepted, harmless
+from amp_cli.follow import Accepted
 from amp_cli.local_git import LocalRepositoryError, local_git
 from amp_cli.run_interface import RUN_INTERFACE
 
@@ -185,13 +185,11 @@ def _commit_patch(repository: Path, start: str, patch: bytes, message: str) -> s
             # Into the index alone, byte for byte: no file is written.
             scratch.git("apply", "--cached", "--whitespace=nowarn", stdin=patch)
         except LocalRepositoryError as error:
-            # git quotes names from the patch: they may not act on the terminal, nor pass for
-            # a line of amp's own.
-            reason = harmless(str(error)).replace("\n", "\n  ")
             raise PatchBranchError(
-                f"the patch does not apply to the start commit {start}: {reason}"
+                f"the patch does not apply to the start commit {start}: {error}"
             ) from error
         tree = scratch.git("write-tree").decode().strip()
+        _refuse_what_a_box_may_not_change(scratch, start, tree)
         commit = scratch.git("commit-tree", tree, "-p", start, stdin=message.encode())
         new = commit.decode().strip()
         pack = scratch.git(
@@ -200,6 +198,33 @@ def _commit_patch(repository: Path, start: str, patch: bytes, message: str) -> s
     # --strict: git checks what it takes over, such as names that mean .git somewhere.
     local_git(repository, "unpack-objects", "--strict", "-q", stdin=pack)
     return new
+
+
+def _refuse_what_a_box_may_not_change(scratch: "_Scratch", start: str, tree: str) -> None:
+    """agent-microbox's INV-32, for the backends that do not check a patch themselves: no
+    workflow, which would run as soon as the branch is pushed, and no symlink. A submodule
+    entry is refused there too: it brings in code that the patch does not show. git itself has
+    refused every path into a ``.git``. The size limit is the backend's setting."""
+    # A .gitmodules can ask git to leave its submodules out of this list. git reads none in a
+    # bare repository; --ignore-submodules=none does not leave it to that.
+    options = ("-r", "-z", "--raw", "--no-renames", "--ignore-submodules=none")
+    # For each change ":<old mode> <new mode> <old id> <new id> <kind>" and the path.
+    fields = scratch.git("diff-tree", *options, start, tree).split(b"\0")
+    refused: list[str] = []
+    for change, raw_path in zip(fields[::2], fields[1::2], strict=False):
+        path = raw_path.decode(errors="replace")
+        mode = change.split()[1]
+        if [part.lower() for part in path.split("/")[:2]] == [".github", "workflows"]:
+            refused.append(f"{path} (workflow)")
+        if mode == b"120000":
+            refused.append(f"{path} (symlink)")
+        elif mode == b"160000":
+            refused.append(f"{path} (submodule)")
+    if refused:
+        more = f" and {len(refused) - 5} more" if len(refused) > 5 else ""
+        raise PatchBranchError(
+            "the patch changes what no run may change: " + ", ".join(refused[:5]) + more
+        )
 
 
 class _Scratch:
@@ -240,7 +265,8 @@ class _Scratch:
             check=False,
         )
         if done.returncode != 0:
-            raise LocalRepositoryError(done.stderr.decode(errors="replace").strip())
+            message = done.stderr.decode(errors="replace").strip()
+            raise LocalRepositoryError(f"git {args[0]} failed on the patch: {message}")
         return done.stdout
 
 

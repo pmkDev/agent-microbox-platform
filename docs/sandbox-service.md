@@ -79,6 +79,7 @@ amp [--url URL] kill [--release] [--kubectl CMD]
 - **Nothing else changes.** Your current branch, index, files and configuration stay as they are, and no hook, filter or signing program runs: git applies the patch in a temporary repository without files, and yours only gets the new objects and the branch. An existing branch is never moved.
 - **A patch whose checks failed needs `--accept-failed-checks`**, and the commit message keeps the result. The platform runs no checks yet, and the command says so.
 - **A run that failed or was killed can have a patch too.** It gets a branch, and a note on stderr with the run's status.
+- **A patch may not touch `.github/workflows/`, nor create or change a symlink or a submodule entry.** agent-microbox refuses the same in full mode (its rule INV-32); `amp branch` does so for every mode. Deleting a symlink or a submodule is fine.
 - **It exits 2 with a message** and makes no branch when the run has not ended or has no patch, the repository lacks the start commit (nothing is fetched), the branch exists, or the patch does not apply or names a path that git refuses, such as one outside the repository or in `.git`.
 
 Read the patch before you check the branch out: [an agent wrote it](limits.md#patch-branch-limits).
