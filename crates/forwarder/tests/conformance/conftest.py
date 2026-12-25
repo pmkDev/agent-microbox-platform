@@ -143,10 +143,9 @@ def start_forwarder(tmp_path_factory: pytest.TempPathFactory) -> StartForwarder:
             f'[token]\nfile = "{token}"\n'
         )
         log = directory / "forwarder.log"
+        command = [binary, "--config", config, "--run-id", run_id, "--recorder-dir", directory]
         with log.open("wb") as sink:
-            process = subprocess.Popen(  # noqa: S603 (the binary cargo just built)
-                [binary, "--config", config, "--run-id", run_id], stdout=sink, stderr=sink
-            )
+            process = subprocess.Popen(command, stdout=sink, stderr=sink)  # noqa: S603 (the binary cargo just built)
         try:
             url = wait_until_listening(process, log)
             yield RunningForwarder(

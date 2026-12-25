@@ -40,8 +40,8 @@ Usage: ./setup [--mode full|lite] [--upstream mock|ollama] [--non-interactive]
                [--allow-undersized] [--rerun-smoke] [--no-monitoring | --monitoring]
                [--corpus job-radar=<snapshot.json>]
 
-  --mode full|lite     Full mode needs KVM (microVMs); lite mode runs without it.
-                       Default: the mode of the last run, else asked (full when KVM works).
+  --mode full|lite     Full mode needs KVM (microVMs) and AppArmor; lite mode runs without them.
+                       Default: the mode of the last run, else asked (full when both work).
   --upstream mock|ollama
                        The key proxy's model upstream: the mock model, or Ollama on this
                        machine (needs an NVIDIA GPU). Default: the last run's, else asked
@@ -111,39 +111,57 @@ if amp_cluster_reachable; then
       "Finish it first (deploy/upstream.sh mock), then run ./setup."
 fi
 
-# --- 1. KVM -----------------------------------------------------------------------------
-amp_step "KVM (full mode runs coding agents in microVMs)"
-kvm_ok=0
-kvm_problem=""
-kvm_fix=()
+# --- 1. KVM and AppArmor ----------------------------------------------------------------
+amp_step "KVM and AppArmor (full mode runs coding agents in microVMs)"
+full_ok=0
+full_problem=""
+full_fix=()
 if [ ! -c /dev/kvm ]; then
-  kvm_problem="/dev/kvm does not exist: this machine exposes no hardware virtualization"
+  full_problem="/dev/kvm does not exist: this machine exposes no hardware virtualization"
   if is_wsl; then
-    kvm_fix=("Enable nested virtualization for WSL2: in %UserProfile%\\.wslconfig on Windows set"
+    full_fix=("Enable nested virtualization for WSL2: in %UserProfile%\\.wslconfig on Windows set"
       "  [wsl2]" "  nestedVirtualization=true"
       "then run 'wsl --shutdown' in PowerShell and start WSL again. The CPU must support"
       "virtualization (Intel VT-x or AMD-V) and have it enabled in the firmware.")
   else
-    kvm_fix=("Enable Intel VT-x or AMD-V in the firmware and load the kvm_intel or kvm_amd module.")
+    full_fix=("Enable Intel VT-x or AMD-V in the firmware and load the kvm_intel or kvm_amd module.")
   fi
 elif (exec 3<>/dev/kvm) 2>/dev/null; then
-  kvm_ok=1
-  amp_ok "/dev/kvm exists and opens read-write: full mode is possible"
+  full_ok=1
+  amp_ok "/dev/kvm exists and opens read-write"
 elif ! amp_is_root && ! grep -qx kvm <<<"$(id -nG "$(id -un)" | tr ' ' '\n')"; then
-  kvm_problem="your user is not in the kvm group"
-  kvm_fix=("sudo usermod -aG kvm \"\$USER\""
+  full_problem="your user is not in the kvm group"
+  full_fix=("sudo usermod -aG kvm \"\$USER\""
     "then log in again (on WSL2: 'wsl --shutdown' in PowerShell, then start WSL again).")
 elif ! amp_is_root && ! grep -qx kvm <<<"$(id -nG | tr ' ' '\n')"; then
-  kvm_problem="your user is in the kvm group, but this login session is not yet"
-  kvm_fix=("Log in again (on WSL2: 'wsl --shutdown' in PowerShell, then start WSL again).")
+  full_problem="your user is in the kvm group, but this login session is not yet"
+  full_fix=("Log in again (on WSL2: 'wsl --shutdown' in PowerShell, then start WSL again).")
 else
-  kvm_problem="/dev/kvm cannot be opened read-write"
-  kvm_fix=("ls -l /dev/kvm should show group kvm with rw for the group (crw-rw---- root kvm);"
+  full_problem="/dev/kvm cannot be opened read-write"
+  full_fix=("ls -l /dev/kvm should show group kvm with rw for the group (crw-rw---- root kvm);"
     "if not: sudo chgrp kvm /dev/kvm && sudo chmod 660 /dev/kvm")
 fi
-if [ "$kvm_ok" = 0 ]; then
-  amp_info "Full mode is not possible: $kvm_problem." "To fix it:"
-  amp_info "${kvm_fix[@]/#/  }"
+# The run pods ask for the runtime's default AppArmor profile (ADR-0011), and the kubelet
+# rejects them on a host that cannot enforce it: every run would fail after the installation.
+if [ "$full_ok" = 1 ]; then
+  apparmor_problem=$(amp_microvm_apparmor_problem)
+  if [ -z "$apparmor_problem" ]; then
+    amp_ok "AppArmor is enabled: full mode is possible"
+  else
+    full_ok=0
+    full_problem=$apparmor_problem
+    if is_wsl; then
+      full_fix=("Turn AppArmor on in WSL2: a kernel option in %UserProfile%\\.wslconfig, a line in /etc/fstab"
+        "and the package apparmor. The steps: docs/setup.md#apparmor-in-wsl2")
+    else
+      full_fix=("Boot with AppArmor as the active security module, with securityfs mounted and the"
+        "package apparmor installed. More: docs/setup.md#apparmor-in-wsl2")
+    fi
+  fi
+fi
+if [ "$full_ok" = 0 ]; then
+  amp_info "Full mode is not possible: $full_problem." "To fix it:"
+  amp_info "${full_fix[@]/#/  }"
   amp_ok "lite mode only (containers instead of microVMs; they isolate less)"
 fi
 
@@ -206,23 +224,23 @@ if [ -z "$mode" ] && [ -n "$saved_mode" ]; then
 fi
 if [ -z "$mode" ]; then
   default=lite
-  [ "$kvm_ok" = 1 ] && [ "$size_full_ok" = 1 ] && default=full
+  [ "$full_ok" = 1 ] && [ "$size_full_ok" = 1 ] && default=full
   if [ "$AMP_NON_INTERACTIVE" = 1 ] || [ ! -t 0 ]; then
     mode=$default
-  elif [ "$kvm_ok" = 1 ]; then
+  elif [ "$full_ok" = 1 ]; then
     read -r -p "    Mode, full (microVMs) or lite (containers) [$default]: " mode
     mode=${mode:-$default}
   else
-    read -r -p "    Only lite mode is possible here (see KVM above). Continue with lite? [Y/n]: " answer
-    case ${answer:-y} in y | Y | yes) mode=lite ;; *) amp_die "stopped; fix KVM and run ./setup again" ;; esac
+    read -r -p "    Only lite mode is possible here (see above). Continue with lite? [Y/n]: " answer
+    case ${answer:-y} in y | Y | yes) mode=lite ;; *) amp_die "stopped; fix what full mode needs and run ./setup again" ;; esac
   fi
 fi
 case $mode in
   full | lite) ;;
   *) amp_die "unknown mode '$mode'; choose full or lite" ;;
 esac
-if [ "$mode" = full ] && [ "$kvm_ok" = 0 ]; then
-  amp_die "full mode needs KVM: $kvm_problem" "${kvm_fix[@]}" "Or run ./setup --mode lite."
+if [ "$mode" = full ] && [ "$full_ok" = 0 ]; then
+  amp_die "full mode is not possible: $full_problem" "${full_fix[@]}" "Or run ./setup --mode lite."
 fi
 mkdir -p "$AMP_STATE_DIR"
 if [ "$saved_mode" = "$mode" ]; then

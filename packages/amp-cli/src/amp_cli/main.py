@@ -40,8 +40,9 @@ write a repository config when that commit has none (:mod:`amp_cli.config_notice
 minutes, and the repository's checks the same time once more.
 
 ``amp follow`` shows a run's log (:mod:`amp_cli.follow`): everything from its start, then what
-comes until the run ends, and then exits as ``amp run`` does. ``--json`` prints the entries as
-they are, one JSON object per line. Interrupting it does not end the run.
+comes until the run ends, and then exits as ``amp run`` does. Below a tool call stand the
+programs it started (:mod:`amp_cli.programs`). ``--json`` prints the entries as they are, one
+JSON object per line. Interrupting it does not end the run.
 
 ``amp stop`` ends one run, whichever sandbox it has, and leaves every other alone. It waits
 until the run has ended and prints how; what the run had until then is kept.
@@ -95,11 +96,12 @@ from amp_cli.alerts import AlertmanagerError, alert_test, new_test_id
 from amp_cli.check_results import passed, show_checks
 from amp_cli.config_notice import check_repository_config
 from amp_cli.evidence import main as evidence_main
-from amp_cli.follow import entries_until_the_end, harmless, show
+from amp_cli.follow import entries_until_the_end, harmless
 from amp_cli.handover import find_start_commit, hand_over
 from amp_cli.local_git import LocalRepositoryError
 from amp_cli.patch_branch import PatchBranchError, patch_branch
 from amp_cli.patch_branch import add_arguments as add_branch_arguments
+from amp_cli.programs import RunView
 from amp_cli.run_interface import RUN_INTERFACE
 from amp_cli.sandbox_scenarios import (
     SANDBOX_SCENARIOS,
@@ -561,13 +563,15 @@ def _stop(http: httpx2.Client, args: argparse.Namespace, out: TextIO) -> int:
 
 def _follow(http: httpx2.Client, args: argparse.Namespace, out: TextIO, err: TextIO) -> int:
     run_id = _run_id(args)
+    view = RunView(out)
     try:
         for entry in entries_until_the_end(http, run_id, _accepted):
-            if args.json:
+            if not args.json:
+                view.take(entry)
+            elif entry is not None:
                 # ASCII: what an entry says cannot act on the terminal here either.
                 print(json.dumps(entry), file=out, flush=True)
-            else:
-                show(entry, out)
+        view.end()
     except KeyboardInterrupt:
         print(f"amp: stopped following; the run {run_id} goes on", file=err)
         return _EXIT_INTERRUPTED

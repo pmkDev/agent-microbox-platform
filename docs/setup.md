@@ -45,10 +45,31 @@ systemd=true
 
 Then `wsl --shutdown` in PowerShell, start Ubuntu again, and continue as on Linux. Without nested virtualization, or on a CPU without it, `./setup` offers lite mode only and says why.
 
+#### AppArmor in WSL2
+
+Full mode also needs AppArmor: the run pods ask for the container runtime's default profile ([ADR-0011](adr/0011-kvm-device-plugin-runtime-default-profiles.md)), and Kubernetes rejects them on a host without it. The WSL2 kernel has AppArmor built in but starts SELinux before it, and only one of the two can be active. These steps turn AppArmor on (done on 2026-12-25 with kernel 6.18.33.1 and Ubuntu 24.04; Microsoft documents the kernel option, not this use of it):
+
+1. In Ubuntu, install its tools and have securityfs mounted at every start:
+
+   ```sh
+   sudo apt-get install -y apparmor
+   echo 'none /sys/kernel/security securityfs defaults,nofail 0 0' | sudo tee -a /etc/fstab
+   ```
+
+2. In Ubuntu, read the kernel's list of security modules with `zcat /proc/config.gz | grep CONFIG_LSM=`. In `%UserProfile%\.wslconfig`, under `[wsl2]`, set the same list with `apparmor` before `selinux`:
+
+   ```ini
+   kernelCommandLine=lsm=landlock,lockdown,yama,loadpin,safesetid,integrity,apparmor,selinux,tomoyo
+   ```
+
+3. `wsl --shutdown` in PowerShell, which ends everything that runs in any WSL distribution. Start Ubuntu again: `cat /sys/module/apparmor/parameters/enabled` says `Y`, and `/sys/kernel/security/apparmor` exists.
+
+The option holds for every WSL2 distribution of this Windows user, and Docker then uses AppArmor too. To undo it, remove both lines and run `wsl --shutdown`.
+
 ### Linux, and Ubuntu in WSL2
 
 1. **Docker Engine** with a running daemon and your user in the `docker` group ([install](https://docs.docker.com/engine/install/)): `./setup` builds AMP's images with it. CI runs `./setup` with Docker Engine; Docker Desktop's WSL integration is untested.
-2. **KVM, for full mode:** your user in the `kvm` group (`sudo usermod -aG kvm "$USER"`, then log in again; on WSL2 `wsl --shutdown`).
+2. **KVM, for full mode:** your user in the `kvm` group (`sudo usermod -aG kvm "$USER"`, then log in again; on WSL2 `wsl --shutdown`), and **AppArmor**, which Ubuntu has on by default, but [not in WSL2](#apparmor-in-wsl2).
 3. **Node.js 22 with npm, for lite mode:** it runs the container backend's Worker under `wrangler dev`.
 4. `curl`, `tar`, `gzip`, `git` and `sudo`. `./setup` names anything missing before it installs anything.
 5. **[uv](https://docs.astral.sh/uv/)**, for the `amp` CLI that drives the scenarios and evals.
@@ -70,10 +91,10 @@ Every step checks its target state first. It ends with `[already done]` when the
 
 | # | Step | Target state |
 |---|---|---|
-| 1 | KVM | `/dev/kvm` exists and opens read-write for you (through the `kvm` group, in the database and in this login, or because it is world-writable as on CI runners). Otherwise it prints the fix (`sudo usermod -aG kvm "$USER"`, then a new login or `wsl --shutdown`; on WSL2 `nestedVirtualization=true`) and offers lite mode only. |
+| 1 | KVM and AppArmor | `/dev/kvm` exists and opens read-write for you (through the `kvm` group, in the database and in this login, or because it is world-writable as on CI runners). Otherwise it prints the fix (`sudo usermod -aG kvm "$USER"`, then a new login or `wsl --shutdown`; on WSL2 `nestedVirtualization=true`) and offers lite mode only. The same without AppArmor (enabled in the kernel, securityfs mounted, `apparmor_parser` installed), which the run pods require: [AppArmor in WSL2](#apparmor-in-wsl2). |
 | 2 | Machine size | Cores, RAM and free disk under `/var/lib` against the proposed minimums (full: 8 cores, 32 GB, 24 GB on WSL2, 150 GB; lite: 6 cores, 24 GB, 60 GB). On WSL2 it prints the `.wslconfig` lines. Below the lite minimum it stops, unless `--allow-undersized`. |
 | 3 | Tools | `curl`, `tar`, `gzip`, `sha256sum`, `base64`, `git`, `docker` with a running daemon, `sudo` unless root, and systemd as init when k3s must be installed. Lite mode also needs Node.js 22 with npm (checked after the mode is known). |
-| 4 | Mode | `--mode`, else the last run's mode, else asked (full when KVM works). Full mode without KVM stops with the fix. |
+| 4 | Mode | `--mode`, else the last run's mode, else asked (full when KVM and AppArmor work). Full mode without them stops with the fix. |
 | 4b | Model upstream | `--upstream mock\|ollama`, else the last run's, else asked when `nvidia-smi` finds an NVIDIA GPU, else `mock`. `ollama` without a GPU stops. |
 | 4c | Monitoring | On, unless `--no-monitoring` (small machines); `--monitoring` turns it on again; else the last run's choice. |
 | 5 | Pinned tools | helm, helmfile and the helm-diff plugin at the versions and SHA-256 in [`deploy/pins.env`](../deploy/pins.env), into the state directory. |

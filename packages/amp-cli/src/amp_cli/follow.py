@@ -25,8 +25,11 @@ MAX_LINE_LENGTH = 400
 Accepted = Callable[[httpx2.Response], httpx2.Response]
 
 
-def entries_until_the_end(http: httpx2.Client, run_id: str, accepted: Accepted) -> Iterator[Entry]:
-    """The run's entries from the first on, as they come, until the run has ended."""
+def entries_until_the_end(
+    http: httpx2.Client, run_id: str, accepted: Accepted
+) -> Iterator[Entry | None]:
+    """The run's entries from the first on, as they come, until the run has ended. None each
+    time there is no further one yet."""
     following = 1
     while True:
         # The status first: when it is final, the log that is read after it is complete.
@@ -42,6 +45,7 @@ def entries_until_the_end(http: httpx2.Client, run_id: str, accepted: Accepted) 
             following = int(entries[-1]["sequence"]) + 1
         if run["status"] != "running":
             return
+        yield None
         time.sleep(POLL_INTERVAL_S)
 
 

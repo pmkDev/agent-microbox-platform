@@ -52,6 +52,7 @@ from amp_pii_service.detection import Detector, Finding
 from amp_pii_service.lines import lines_of
 from amp_pii_service.mapping import MappingFullError, MappingStore
 from amp_pii_service.messages import UnsupportedContentError
+from amp_pii_service.process_records import NoReportError, store_reports
 from amp_pii_service.pseudonymize import pseudonymize_request, reidentify_response
 from amp_pii_service.pseudonyms import PATTERN
 from amp_pii_service.run_log import CallRecorder
@@ -65,6 +66,10 @@ COUNT_TOKENS = "/v1/messages/count_tokens"
 PSEUDONYMIZE = "/amp/v1/pseudonymize"
 #: Not a Messages API path: what a run's model traffic said, for the sandbox service.
 RUN_LOG = "/amp/v1/run-log"
+#: Not a Messages API path: what the process recorder of a run's box reported.
+PROCESS_RECORDS = "/amp/v1/process-records"
+#: What the recorder's protocol asks a receiver to accept in one request.
+MAX_REPORT_BYTES = 16 * 1024 * 1024
 #: The Messages API's own limit for a request.
 MAX_BODY_BYTES = 32 * 1024 * 1024
 #: What the calls of one session that are open may have sent, all together: each request is in
@@ -218,8 +223,8 @@ def create_app(
             return None
         return await verifier.verify(token.strip())
 
-    async def admit(request: Request) -> tuple[Caller, str] | Response:
-        """Authentication, the session and the limits: the caller and its session key."""
+    async def identify(request: Request) -> tuple[Caller, str] | Response:
+        """Authentication and the session: the caller and its session key."""
         log_fields: dict[str, object] = {}
         request.state.log_fields = log_fields
         caller = await authenticate(request)
@@ -242,6 +247,15 @@ def create_app(
         log_fields["session_digest"] = hashlib.sha256(key.encode()).hexdigest()[:16]
         if caller.kind == "forwarder":
             log_fields["run_id"] = session
+        return caller, key
+
+    async def admit(request: Request) -> tuple[Caller, str] | Response:
+        """:func:`identify`, and the limits."""
+        identified = await identify(request)
+        if isinstance(identified, Response):
+            return identified
+        caller, key = identified
+        log_fields: dict[str, object] = request.state.log_fields
         visitor = request.headers.get("x-amp-visitor") if caller.kind == "rag-agent" else None
         if limiter is not None:
             refusal = limiter.check({"key": caller.principal, "session": key, "visitor": visitor})
@@ -322,6 +336,10 @@ def create_app(
             await close()
         return answer
 
+    def full(problem: RunLogFullError) -> Response:
+        metrics.refusals.labels(reason="run_log_full").inc()
+        return _error(*_FULL[problem.full], str(problem))
+
     async def _handle_body(
         request: Request, caller: Caller, key: str, content: bytearray
     ) -> Response:
@@ -350,10 +368,6 @@ def create_app(
         if caller.kind != "forwarder" or request.url.path != MESSAGES:
             return await _answer(request, caller, key, body, None)
         run_id = request.headers["x-run-id"]
-
-        def full(problem: RunLogFullError) -> Response:
-            metrics.refusals.labels(reason="run_log_full").inc()
-            return _error(*_FULL[problem.full], str(problem))
 
         try:
             model_call = await runs.begin_call(run_id)
@@ -532,6 +546,28 @@ def create_app(
                 counts[match.group(1)] = counts.get(match.group(1), 0) + 1
         return JSONResponse({"texts": result, "counts": counts})
 
+    async def take_process_records(request: Request) -> Response:
+        identified = await identify(request)
+        if isinstance(identified, Response):
+            return identified
+        caller, _ = identified
+        if caller.kind != "forwarder":
+            return _error(403, "permission_error", f"{PROCESS_RECORDS}: only for a run's forwarder")
+        content = bytearray()
+        async for chunk in request.stream():
+            content += chunk
+            if len(content) > MAX_REPORT_BYTES:
+                return _error(413, "request_too_large", "a report may have at most 16 MiB")
+        try:
+            await store_reports(runs, request.headers["x-run-id"], content)
+        except NoReportError as problem:
+            return _error(400, "invalid_request_error", str(problem))
+        except RunLogFullError as problem:
+            return full(problem)
+        # Up to ten a second for each run: only what goes wrong is worth a log line.
+        request.state.log_only_failures = True
+        return Response(status_code=204)
+
     async def read_run_log(request: Request) -> Response:
         caller = await authenticate(request)
         if caller is None:
@@ -573,6 +609,7 @@ def create_app(
                 "after": page.after,
                 "entries": [json.loads(entry) for entry in page.entries],
                 "open_calls": page.open_calls,
+                "recording": page.recording,
             }
         )
 
@@ -585,6 +622,7 @@ def create_app(
             Route(COUNT_TOKENS, handle, methods=["POST"]),
             Route(PSEUDONYMIZE, pseudonymize_texts, methods=["POST"]),
             Route(RUN_LOG, read_run_log, methods=["POST"]),
+            Route(PROCESS_RECORDS, take_process_records, methods=["POST"]),
             Route("/{path:path}", not_found, methods=["GET", "POST", "PUT", "DELETE", "PATCH"]),
         ]
     )

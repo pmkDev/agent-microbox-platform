@@ -198,12 +198,31 @@ def test_the_forwarder_is_a_sidecar_with_the_run_id_and_microbox_gets_its_ca(
 
     forwarder = containers(spec)["forwarder"]
     assert forwarder["restartPolicy"] == "Always"
-    assert forwarder["args"] == ["--run-id", REQUEST.run_id]
+    assert forwarder["args"][:2] == ["--run-id", REQUEST.run_id]
     mounts = {m["mountPath"]: m["name"] for m in containers(spec)["microbox"]["volumeMounts"]}
     assert mounts[FORWARDER_CA_DIR] == "forwarder-ca"
     [ca] = [v for v in spec["volumes"] if v["name"] == "forwarder-ca"]
     # Only the CA certificate: the profile refuses a file with a private key.
     assert ca["configMap"]["items"] == [{"key": "ca.pem", "path": "ca.pem"}]
+
+
+def test_who_registered_as_the_process_recorder_outlives_the_forwarder_in_a_volume_of_its_own(
+    config: MicroVMConfig,
+) -> None:
+    spec = pod_spec(config)
+
+    option, directory = containers(spec)["forwarder"]["args"][2:]
+    assert option == "--recorder-dir"
+    mounted = [
+        (name, mount["name"])
+        for name, container in containers(spec).items()
+        for mount in container.get("volumeMounts", [])
+        if mount["mountPath"] == directory or mount["name"] == "forwarder-recorder"
+    ]
+    assert mounted == [("forwarder", "forwarder-recorder")]
+    [volume] = [v for v in spec["volumes"] if v["name"] == "forwarder-recorder"]
+    # It lives as long as the pod, not as long as a container of it.
+    assert set(volume) == {"name", "emptyDir"}
 
 
 def test_a_check_box_has_no_model_path(config: MicroVMConfig) -> None:

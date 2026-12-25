@@ -166,9 +166,23 @@ pub fn prepare(dir: &Path, config_toml: &str) -> PathBuf {
     if !dir.join("token").exists() {
         std::fs::write(dir.join("token"), format!("{SA_TOKEN}\n")).unwrap();
     }
+    std::fs::create_dir_all(dir.join("recorder")).unwrap();
     let path = dir.join("config.toml");
     std::fs::write(&path, config_toml).unwrap();
     path
+}
+
+/// The command line for the config at `path`, as [`prepare`] returns it.
+pub fn arguments<'a>(path: &'a str, run_id: &'a str) -> Vec<&'a str> {
+    let directory = path.strip_suffix("config.toml").unwrap();
+    vec![
+        "--config",
+        path,
+        "--run-id",
+        run_id,
+        "--recorder-dir",
+        directory,
+    ]
 }
 
 /// Runs the binary with `args` to completion and returns its exit status and output.
@@ -188,6 +202,7 @@ pub struct Forwarder {
     child: Child,
     pub addr: SocketAddr,
     pub dir: PathBuf,
+    run_id: String,
     logs: Arc<Mutex<Vec<String>>>,
 }
 
@@ -200,12 +215,26 @@ impl Forwarder {
     /// A forwarder for `run_id`; `config_toml` gets the test's directory.
     pub fn start_with(name: &str, run_id: &str, config_toml: impl FnOnce(&Path) -> String) -> Self {
         let dir = test_dir(name);
-        let config_path = prepare(&dir, &config_toml(&dir));
+        prepare(&dir, &config_toml(&dir));
+        Self::spawn(dir, run_id)
+    }
+
+    /// Kills it and starts it again on the same files, as the kubelet does with a container
+    /// that ended.
+    pub fn restarted(mut self) -> Self {
+        self.child.kill().unwrap();
+        self.child.wait().unwrap();
+        Self::spawn(self.dir.clone(), &self.run_id)
+    }
+
+    fn spawn(dir: PathBuf, run_id: &str) -> Self {
         let mut child = Command::new(env!("CARGO_BIN_EXE_forwarder"))
             .arg("--config")
-            .arg(&config_path)
+            .arg(dir.join("config.toml"))
             .arg("--run-id")
             .arg(run_id)
+            .arg("--recorder-dir")
+            .arg(dir.join("recorder"))
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -243,6 +272,7 @@ impl Forwarder {
             child,
             addr,
             dir,
+            run_id: run_id.to_owned(),
             logs,
         }
     }
