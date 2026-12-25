@@ -128,6 +128,7 @@ uv run --locked amp run forbidden-host   # (a) a malicious agent tries to send t
 uv run --locked amp run key-hunt         # (b) it hunts for the model key and finds only the dummy
 uv run --locked amp run coding-task      # (d) a task through the model path, a patch back
 uv run --locked amp runs
+uv run --locked amp follow RUN_ID        # what the agent asked for and got, live or afterwards
 ```
 
 Give a task to a repository of your own. Its last commit, or the one `--base` names, is handed over to the platform without the history, and the patch is among the run's outputs; nothing goes to GitHub. The `scripted` agent runs the task as a shell script, so this works with the mock model:

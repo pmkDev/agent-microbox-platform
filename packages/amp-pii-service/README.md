@@ -7,15 +7,16 @@ amp-pii-models install /opt/amp/spacy-models        # once, at image build
 amp-pii-service --upstream http://key-proxy:8080 \
   --forwarder-account system:serviceaccount:amp-runs:forwarder \
   --rag-agent-account system:serviceaccount:amp:rag-agent \
+  --sandbox-service-account system:serviceaccount:amp:amp-sandbox-service \
   --redis-url redis://pii-redis:6379/0 \
   --stream-mode true-streaming                        # the default; or buffered
 ```
 
 ## Behaviour
 
-`POST /v1/messages` and `POST /v1/messages/count_tokens`, query string included, plus `POST /amp/v1/pseudonymize` for the RAG agent's traces ([below](#texts-for-the-rag-agents-traces)). Every other path gets a Messages API `404 not_found_error`. For each call, in this order:
+`POST /v1/messages` and `POST /v1/messages/count_tokens`, query string included, plus `POST /amp/v1/pseudonymize` for the RAG agent's traces ([below](#texts-for-the-rag-agents-traces)) and `POST /amp/v1/run-log` for the sandbox service ([below](#the-run-log)). A body above 32 MiB gets `413 request_too_large`. Every other path gets a Messages API `404 not_found_error`. For each call, in this order:
 
-1. **Authentication.** `Authorization: Bearer <service-account token>`. The token is checked with the Kubernetes TokenReview API for the audience `amp-pii-service` (`--audience`), and its user must be one of the configured forwarder or RAG agent service accounts. Anything else gets `401 authentication_error` and nothing is forwarded. A container backend's Worker has no service account: `--worker-token-env NAME` admits it by a token (at least 32 characters) read from the environment variable `NAME`, never from the command line, and compared in constant time. In the live demo on Cloudflare Containers, with no Kubernetes, it is the only caller and calls as the RAG agent does ([below](#the-live-demo)). In local lite mode it joins the service accounts with `--worker-kind forwarder`: the Worker under `wrangler dev` calls as a run's forwarder does (`X-Run-Id`, no `/amp/v1/pseudonymize`), as principal `lite-mode-worker`, with the token `./setup` generated in Secret `amp/amp-pii-worker-token` ([ADR-0014](../../docs/adr/0014-lite-mode-worker-calls-the-pii-service.md)).
+1. **Authentication.** `Authorization: Bearer <service-account token>`. The token is checked with the Kubernetes TokenReview API for the audience `amp-pii-service` (`--audience`), and its user must be one of the configured forwarder, RAG agent or sandbox service accounts; the last may only read run logs. Anything else gets `401 authentication_error` and nothing is forwarded. A container backend's Worker has no service account: `--worker-token-env NAME` admits it by a token (at least 32 characters) read from the environment variable `NAME`, never from the command line, and compared in constant time. In the live demo on Cloudflare Containers, with no Kubernetes, it is the only caller and calls as the RAG agent does ([below](#the-live-demo)). In local lite mode it joins the service accounts with `--worker-kind forwarder`: the Worker under `wrangler dev` calls as a run's forwarder does (`X-Run-Id`, no `/amp/v1/pseudonymize`), as principal `lite-mode-worker`, with the token `./setup` generated in Secret `amp/amp-pii-worker-token` ([ADR-0014](../../docs/adr/0014-lite-mode-worker-calls-the-pii-service.md)).
 2. **Session.** A forwarder names its run with `X-Run-Id`; the RAG agent names its chat session with `X-Amp-Session`. Missing or malformed (not 1-128 characters of `[A-Za-z0-9._:-]`) gets `400`. The mapping is keyed by caller kind, caller identity and session id, so no caller can reach another caller's mapping.
 3. **Limits.** Token buckets per key (the caller's identity), per session and per visitor (`X-Amp-Visitor`, honoured only from the RAG agent). A hit gets `429 rate_limit_error` with `retry-after`. Defaults: key 10/s burst 100, session 2/s burst 30, visitor 0.2/s burst 10 (`--limit-key PER_SECOND:BURST`, ...). Buckets are per replica.
 4. **Pseudonymization.** PII is detected in the system prompt, every text block, tool results, tool-call inputs (every string, at any depth) and documents with a plain text source, and replaced with the session's pseudonyms. Every value the session already knows is also replaced wherever else it occurs as a whole word, so a name found once is caught later where the detector alone would miss it. Thinking blocks pass unchanged in both directions: they are model output being replayed, and the API checks their signature; a pseudonym in a thinking block stays a pseudonym. Any other content block gets `400 invalid_request_error` (Anthropic's error shape) and is not forwarded. That includes, by default, **media the service cannot scan**: image blocks (there is no OCR) and documents without a plain text source (PDF, base64, URL), wherever they occur, inside tool results too. `--allow-unscanned-media` (off by default; the chart's `allowUnscannedMedia`) passes them to the upstream unchanged and unscanned instead, and the service logs an `unscanned_media_allowed` warning at startup: personal data in an image or PDF then reaches the model provider.
@@ -29,6 +30,17 @@ On Cloudflare Containers ([docs/live-demo.md](../../docs/live-demo.md)) the demo
 ## Texts for the RAG agent's traces
 
 `POST /amp/v1/pseudonymize` (not a Messages API path) returns texts the way the model saw them: `{"texts": ["...", ...]}` (at most 64 strings of at most 100,000 characters) in, `{"texts": [...], "counts": {"PERSON": 2, ...}}` out, the texts pseudonymized with the session's pseudonyms and the pseudonyms counted per entity type. The RAG agent sends its question, answer and quotes here in the same session as its model call and traces only what comes back, because it never sees what the model saw. Steps 1 to 3 above apply (authentication, session, limits); only the RAG agent may use it (a forwarder gets `403 permission_error`). Nothing goes to the upstream. The detections count in `amp_pii_detections_total` as for a model call.
+
+## The run log
+
+The service records what a run's model traffic says, for the [run log](../../docs/run-interface.md#the-run-log) and for Langfuse ([ADR-0017](../../docs/adr/0017-run-log-from-the-model-traffic.md)). It records `/v1/messages` of forwarders only, never the RAG agent's calls.
+
+- **What becomes an entry.** Tool calls, messages and thinking of the model come from its answer, tool results and user messages from the request. An agent sends the whole conversation each time, so the service keeps a fingerprint of everything it has recorded and adds only what is new. What a request says the model said, and the model did not say, becomes `altered_history`.
+- **It is recorded or not sent.** A request is recorded before it goes on. With 16 MiB waiting to be fetched the call gets `503 overloaded_error`, at 64 MiB for the run `403 permission_error`, and nothing is forwarded.
+- **Reading it.** `POST /amp/v1/run-log` with `{"run_id": "...", "stream": null, "after": 0}` answers `{"stream", "after", "entries", "open_calls"}`: up to 4 MiB of the entries after the first `after`. Asking with a higher `after` drops those before it. `stream` names one unbroken record; when the answer's differs from the one asked for, the old record is lost. `open_calls` is the number of model calls still running. Only the sandbox service may ask; everyone else gets `403 permission_error`, and it gets that everywhere else.
+- **Where it is.** In the mapping's store, as `amp:run-log:<sha256 of the run id>:meta`, `:entries` and `:seen`, until fetched or for an hour after its last use.
+- **Langfuse.** With `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY` and `LANGFUSE_BASE_URL` set, every run is one trace named `run`, its session the run id, with an observation `model-call` for each call: the request as the model got it and the answer before it is re-identified. The code that sends it never gets the clear form.
+- **Keys.** Anything shaped like an Anthropic key is `[REDACTED]` in both.
 
 ## Streaming
 
@@ -101,6 +113,9 @@ Metrics on `--metrics-port` (default 9090), in their own registry:
 - `test_access.py`: `401` for unauthenticated callers, sessions, limits per key, session and visitor, logs without PII or tokens, detection counters.
 - `test_mapping_store.py`: the store contract for the in-memory and the Redis store (against fakeredis).
 - `test_token_review.py`: the TokenReview verifier against a fake API server.
+- `test_run_log.py`: a scripted conversation, streamed and not, gives exactly its entries; printed and invented tool calls are none; no credential; who may read; what happens at the limits.
+- `test_run_log_store.py`: the store contract of the run log, in memory and Redis (against fakeredis).
+- `test_run_traces.py`: planted personal data is in the run log and not in what goes to Langfuse.
 - `test_pseudonymize_endpoint.py`: texts for traces come back with the pseudonyms the model saw in the same session, never with the planted values; only the RAG agent may ask.
 
 The HTTP framework is Starlette, like the other AMP services, not FastAPI as the spec's component list says: the service proxies arbitrary Messages API JSON and needs no request models.
