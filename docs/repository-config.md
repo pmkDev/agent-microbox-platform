@@ -39,7 +39,7 @@ Packages are not installed: the box has no internet, so a build that needs packa
 | `memory_mib` | 4096 | 8192 |
 | `disk_mib` | 5120 | 17408 |
 
-A value above the default needs a reason, `{ value = 8192, reason = "..." }`; the reason is in the run's events. A lower one can be a plain number. The highest values are what fits into the run pod, whose size the operator sets (`microvm.memoryLimit` and `microvm.workSizeLimit` in [`values.yaml`](../deploy/charts/amp-sandbox-service/values.yaml)): the box gets 2 GiB less memory and 7 GiB less disk than the pod.
+A value above the default needs a reason, `{ value = 8192, reason = "..." }`; the reason is in the run's events. A lower one can be a plain number. The highest values are what fits into the run pod, whose size the operator sets (`microvm.memoryLimit` and `microvm.workSizeLimit` in [`values.yaml`](../deploy/charts/amp-sandbox-service/values.yaml)): the box gets 2 GiB less memory and 7 GiB less disk than the pod. AMP checks them for `.amp.toml` only, not for `[limits]` in a [`.microbox.toml`](#next-to-microboxtoml).
 
 ## What is refused
 
@@ -57,7 +57,7 @@ A config with a mistake ends the run before its box starts (`policy_rejected`, e
 
 ## Next to `.microbox.toml`
 
-A repository can also have [agent-microbox's own project policy](https://github.com/pmkDev/agent-microbox/blob/v0.2.0/docs/configuration.md#project-policy-consuming-repo-microboxtoml), which the microVM backend honours as before. `[limits]` may be in one of the two files, not in both. A toolchain may be in both, in the same version.
+A repository can also have [agent-microbox's own project policy](https://github.com/pmkDev/agent-microbox/blob/v0.2.0/docs/configuration.md#project-policy-consuming-repo-microboxtoml), which the microVM backend honours as before. `[limits]` may be in one of the two files, not in both. In `.microbox.toml` they follow agent-microbox's rules, and the highest values above do not apply: only the size of the run pod bounds them. A toolchain may be in both, in the same version.
 
 ## Lite mode
 

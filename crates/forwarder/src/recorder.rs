@@ -30,8 +30,10 @@ const KEY_BYTES: usize = 32;
 pub struct ProcessRecorder {
     run_id: String,
     random: &'static dyn SecureRandom,
-    /// Set by the first registration, which is the recorder's: nothing of the agent runs
-    /// before it.
+    /// Set by the first registration. That is the recorder's as far as the agent goes, which
+    /// starts only after it. A `pre_start` hook of the repository's `.microbox.toml` runs
+    /// earlier, in the same pod, and could register first; the recorder would then get 409
+    /// and the run would not start (issue #106).
     key: OnceLock<Secret<String>>,
 }
 

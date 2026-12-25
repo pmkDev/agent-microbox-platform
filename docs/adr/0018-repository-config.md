@@ -16,7 +16,7 @@ agent-microbox v0.2.0 has signed toolchain bundles, pinned by digest in its rele
 - **It is read from the start commit's git objects,** never from a working tree, before the box exists. So an agent cannot change its own run, and two runs on one commit have the same config.
 - **It chooses, it does not bring.** The config names a version; the image, registry and digest are agent-microbox's. A version that is not offered ends the run. AMP keeps no list of its own that could disagree.
 - **Every key does something now, or is an error.** Unknown keys are refused. `packages`, `checks` and `limits.wall_clock` are reserved: refused too, with what they will be for. They can be added later without a new format, and until then nobody believes that something is in force which is not.
-- **A limit above the default needs a reason,** which is in the run's events, and has a ceiling: what fits into the run pod.
+- **A limit above the default needs a reason,** which is in the run's events, and has a ceiling: what fits into the run pod. The ceiling covers `.amp.toml` only; AMP does not check `[limits]` that a repository sets in `.microbox.toml` instead, which only the size of the run pod bounds.
 - **Limits reach agent-microbox through a derived commit.** The runner takes the start commit, adds `[limits]` to its `.microbox.toml`, and gives microbox the result as the base commit. It exists only in the run pod. The events name the start commit, with the derived one as `microbox_commit`, and a patch counts only when it applies to the start commit.
 - **A backend that cannot honour a config refuses it.** Lite mode does so for now.
 
@@ -40,6 +40,6 @@ Rejected:
 ## Consequences
 
 - A repository with a config that AMP cannot honour does not run at all. That is meant: the message names the key.
-- The derived commit shows in the box: an agent finds an `.microbox.toml` with AMP's lines there when its repository raises limits. A patch that changes that file no longer applies to the start commit and is refused as a whole. An option for limits on microbox's command line would make the derived commit unnecessary.
+- The derived commit shows in the box: an agent finds an `.microbox.toml` with AMP's lines there when its repository raises limits. A patch that changes AMP's lines or the ones next to them, or creates or deletes the file, does not apply to the start commit and is refused as a whole. A change further up in a longer `.microbox.toml` applies and is kept, to be reviewed like the rest of the patch. An option for limits on microbox's command line would make the derived commit unnecessary.
 - A new toolchain version needs an agent-microbox release and a raised pin in AMP.
 - Two files can now say something about a run. `[limits]` in both is an error, so it is never unclear which one holds.
