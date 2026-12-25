@@ -50,7 +50,8 @@ _RESERVE_S = 180.0
 #: process group of its own; what the command left running there ends with it, so that it cannot
 #: disturb the next check. The report's lines wait in a variable: a check may have filled the
 #: disk. The dots keep microbox from stopping the box as idle while a check says nothing: that
-#: would lose every result, and the time for the checks bounds it already.
+#: would lose every result, and the time for the checks bounds it already. The `sleep` between
+#: them outlives the script, so it may hold neither of the box's outputs: the box would wait.
 _SCRIPT = r"""
 set -u
 aside=$(mktemp -d "$HOME/.amp-checks.XXXXXX") || exit 1
@@ -58,7 +59,7 @@ cp -a . "$aside/workspace" || exit 1
 mv "./$1" "$aside/amp" || exit 1
 rm -f .microbox.toml
 [ ! -e "$aside/amp/policy" ] || mv "$aside/amp/policy" .microbox.toml || exit 1
-(while sleep 60 >/dev/null; do printf .; done) </dev/null &
+(while sleep 60 >/dev/null 2>&1; do printf .; done) </dev/null &
 trap "kill $! 2>/dev/null" EXIT
 end=$(($(date +%s) + $2))
 report=
