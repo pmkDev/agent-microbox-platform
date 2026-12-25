@@ -44,8 +44,8 @@ _NO_BOX = frozenset(
 )
 
 _NOT_ENDED = (
-    "the run had not ended when this was written: it was still going on, or its service"
-    " restarted before it ended"
+    "the run had not ended when this was written: it was still going on, its service restarted"
+    " before it ended, or the record of its end could not be stored"
 )
 _NO_BOX_REASON = "the run ended before a box was started"
 

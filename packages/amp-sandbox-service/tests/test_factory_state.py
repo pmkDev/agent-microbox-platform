@@ -37,6 +37,7 @@ class Box:
     version: str = "0.2.0"
     image: str = IMAGE
     bundle: str = BUNDLE
+    copied: bool = True
 
 
 class Microbox(FakeBackend):
@@ -62,7 +63,8 @@ class Microbox(FakeBackend):
             records.append(
                 {"type": "toolchain_verified", "toolchain": name, "bundle": self.box.bundle}
             )
-            records.append({"type": "toolchain_copied", "toolchain": name})
+            if self.box.copied:
+                records.append({"type": "toolchain_copied", "toolchain": name})
         events = b"".join(json.dumps(r).encode() + b"\n" for r in records)
         return dataclasses.replace(outputs, events=events)
 
@@ -306,6 +308,15 @@ def test_the_models_are_those_that_answered(
     tmp_path: Path, run_body: dict[str, object], models: Traffic, expected: list[str] | None
 ) -> None:
     assert state_of(tmp_path, run_body, models=models)["models"]["value"] == expected
+
+
+def test_a_bundle_that_was_not_copied_into_the_box_is_not_passed_off_as_used(
+    tmp_path: Path, run_body: dict[str, object]
+) -> None:
+    state = state_of(tmp_path, run_body, box=Box(copied=False))
+
+    assert state["toolchains"]["value"] is None
+    assert state["toolchains"]["unknown"]
 
 
 class FullStore(InMemoryObjectStore):

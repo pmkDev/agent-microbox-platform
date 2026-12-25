@@ -50,6 +50,7 @@ Version 1 may grow without a new number:
 - an output that is removed some time after the run has ended;
 - new event types in `events`, and new fields in its events and in `summary`, as long as their `schema_version` stays 1;
 - new results of a [check](#checks), and new fields in the entries of `checks`, as long as their `schema_version` stays 1;
+- new parts in the `state` of a [factory state](#factory-state), and new fields in its record, as long as its `schema_version` stays 1: a run from before has no such part, so compare the parts that both have;
 - new entry types and sources in the [run log](#the-run-log), and new fields in its entries, as long as their `schema_version` stays 1;
 - the wording of `error`.
 
@@ -59,7 +60,7 @@ So a caller
 - treats every `status` but `running` as final: a run that has not ended is always `running`;
 - goes by the HTTP status when it does not know an error's `code`.
 
-Anything else that a caller could notice needs version 2: a field, a status or an operation that goes away or changes its meaning, a new required field, or another `schema_version` in `log` or `checks`, or in `events` or `summary`, which agent-microbox raises only for a breaking change.
+Anything else that a caller could notice needs version 2: a field, a status or an operation that goes away or changes its meaning, a new required field, or another `schema_version` in `log`, `checks` or `factory_state`, or in `events` or `summary`, which agent-microbox raises only for a breaking change.
 
 ## Operations
 
@@ -77,7 +78,7 @@ Anything else that a caller could notice needs version 2: a field, a status or a
 | `POST /v1/kill/release` | Lets runs start again. | 200 | `released` | none |
 
 - **Starting:** the accepted run's `status` is always `running`.
-- **Known runs:** today the service forgets its runs when it restarts, so it knows those since its last start.
+- **Known runs:** today the service forgets its runs when it restarts, so it knows those since its last start. Only a run's [factory state](#factory-state) is still answered.
 - **Upstream:** `name` is `mock`, `ollama` or `anthropic`, and `null` when the service cannot tell. `leaving` is `anthropic` while a switch back from real Claude is not complete, so real Claude may still answer and cost money; otherwise `null`.
 - **Kill:** `killed_runs` holds the ids of the ended runs, `destroyed_sandboxes` is a number, `released` is always `true`. The killed state is the service's memory: a restart of its pod releases it (the key proxy's [switch](sandbox-service.md#amp) stays).
 
@@ -223,7 +224,7 @@ Each part of `state` is an object with `value`. Where the value was not observed
 | `microbox_version` | The version of agent-microbox. | What the binary that ran the run says of itself. |
 | `agent_image` | The image of the box, by digest. | The image agent-microbox verified for the run and boots its box from. |
 | `toolchains` | A list of `name`, `version` and `bundle` (by digest), sorted; empty when the run had none. | The bundles agent-microbox verified and copied into the box. |
-| `models` | The names of the models that answered, sorted; empty when none did. | The [answers](#the-run-log) in the run's model traffic. Unknown when that was not recorded completely. It is the name the answers carried, not proof of who answered: the mock model answers with the name it was asked for, which the agent chooses. `model_upstream` tells the two apart. |
+| `models` | The names of the models that answered, sorted; empty when none did. An answer without any content leaves no entry in the log, so its model is missing here. | The [answers](#the-run-log) in the run's model traffic. Unknown when that was not recorded completely. It is the name the answers carried, not proof of who answered: the mock model answers with the name it was asked for, which the agent chooses. `model_upstream` tells the two apart. |
 | `model_upstream` | The name of the key proxy's upstream, as in `GET /v1/upstream`: `mock`, `ollama` or `anthropic`. Also when the run made no model call. | The platform's own configuration, which no agent reaches, read at the run's start and end. Unknown when a switch was not complete at either moment, or [one was seen in between](#a-switch-during-a-run). |
 | `agent_definition` | `name`, `image`, `profiles`, `secret_source` and `model`. | The deployed definition the run was given. Its `image` and `model` are what was asked for: what was used is in `agent_image` and `models`. |
 | `skills` | Always unknown for now. | AMP gives an agent no skills of its own, and does not see which ones it loads. A repository's skills are part of the start commit, an image's of the agent image. |
@@ -317,5 +318,5 @@ Every refusal is a JSON object with `error`, a sentence for people, and `code`, 
 | `invalid_repository` | 422 | The upload is not a git bundle of one start commit, or shorter than announced. It is not kept; a new try starts with a new announcement. |
 | `unknown_repository` | 404 | No handed-over repository with this id is waiting: it was never announced or uploaded, has its run already, or has expired. |
 | `platform_killed` | 503 | The platform is killed; runs start again after `POST /v1/kill/release`. |
-| `unknown_run` | 404 | The service knows no run with this id. |
+| `unknown_run` | 404 | The service knows no run with this id. For the output `factory_state`: no run with this id ever had one. |
 | `unknown_output` | 404 | There is no output of this name, or this run does not have it (any more). |
