@@ -920,7 +920,7 @@ class TestRunLog:
                 f"echo {shlex.quote(printed)}",
                 f"{model_call([QUESTION])} >/tmp/first.json",
                 f"echo {shlex.quote(printed)} >&2",
-                "sleep 20",
+                "sleep 21",
                 f"{model_call(history, stream=True)} >/tmp/second.txt",
             )
         )
@@ -972,9 +972,10 @@ class TestRunLog:
         assert {(entry["schema_version"], entry["run_id"]) for entry in entries} == {(1, run_id)}
         # Every call carried it, as x-api-key. (The command line of curl has it, too.)
         assert DUMMY_CREDENTIAL not in json.dumps(conversation(entries))
-        # A script that asks with curl: nobody can say who carried the tool call out.
+        # A script that asks with curl: nobody can say who carried the tool call out. (The
+        # platform's own loop next to the agent sleeps, too, for 20 seconds.)
         sleeps = [
-            e for e in entries if e["type"] == "process_start" and e["argv"] == ["sleep", "20"]
+            e for e in entries if e["type"] == "process_start" and e["argv"] == ["sleep", "21"]
         ]
         assert [(e["tool_call_id"], e["uncertain"]) for e in sleeps] == [(None, True)]
 
