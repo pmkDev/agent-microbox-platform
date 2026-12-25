@@ -4,8 +4,9 @@ import json
 
 import pytest
 from amp_pii_service.detection import Detector
+from amp_pii_service.langfuse_traces import LangfuseRunTracer
 from amp_pii_service.models import default_models_dir
-from amp_pii_service.server import build, parser
+from amp_pii_service.server import build, parser, run_tracer
 
 _STARTABLE = [
     "--upstream",
@@ -27,6 +28,31 @@ def test_a_service_that_would_accept_no_caller_does_not_start(
 
     assert exit_info.value.code == 2
     assert "--forwarder-account" in capsys.readouterr().err
+
+
+def test_a_service_that_only_the_sandbox_service_could_call_does_not_start() -> None:
+    account = "system:serviceaccount:amp:amp-sandbox-service"
+    with pytest.raises(SystemExit):
+        build(
+            [
+                *("--upstream", "http://key-proxy:8080", "--store", "memory"),
+                *("--sandbox-service-account", account),
+            ]
+        )
+
+
+def test_runs_are_traced_only_with_all_of_langfuses_variables() -> None:
+    variables = {
+        "LANGFUSE_PUBLIC_KEY": "pk-lf-server-0000",
+        "LANGFUSE_SECRET_KEY": "dummy-secret-0000",
+        "LANGFUSE_BASE_URL": "http://127.0.0.1:9",
+    }
+
+    tracer = run_tracer(variables)
+    assert isinstance(tracer, LangfuseRunTracer)
+    tracer.shutdown()
+    for name in variables:
+        assert run_tracer({**variables, name: ""}) is None
 
 
 def test_a_malformed_limit_is_refused(capsys: pytest.CaptureFixture[str]) -> None:

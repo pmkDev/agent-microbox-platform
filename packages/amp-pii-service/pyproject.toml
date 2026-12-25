@@ -6,7 +6,10 @@ license = "Apache-2.0"
 requires-python = ">=3.13"
 dependencies = [
     "amp-common",
+    "anyio>=4,<5",
     "httpx>=0.29,<1",
+    "langfuse==5.3.0",
+    "opentelemetry-sdk>=1.45,<2",
     "presidio-analyzer==2.2.366",
     "prometheus-client==0.27.0",
     "redis==8.2.1",

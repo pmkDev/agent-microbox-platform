@@ -1,0 +1,393 @@
+"""The run log's source: what the PII service records of a run's model traffic.
+
+Each test drives a scripted conversation through the service over HTTP, as a run's
+forwarder does, and reads the entries over HTTP, as the sandbox service does.
+"""
+
+import io
+import json
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+from amp_common.logs import JsonLogger
+from amp_conformance import serve_asgi
+from amp_mock_model import create_app as create_mock_app
+from amp_pii_service import app, run_log
+from amp_pii_service.app import RUN_LOG
+from amp_pii_service.testing import (
+    DUMMY_KEY,
+    FORWARDER_TOKEN,
+    Recorder,
+    ServePii,
+    forwarder_headers,
+    key_proxy_in_front_of,
+    rag_agent_headers,
+    recording,
+    sandbox_service_headers,
+)
+from amp_pii_service.testing.run_log import (
+    MODEL,
+    RUN,
+    Agent,
+    bash,
+    entries,
+    model,
+    read,
+    result,
+    text,
+    wait_until,
+)
+
+REPOSITORY = Path(__file__).resolve().parents[3]
+STREAMED = pytest.mark.parametrize("stream", [False, True], ids=["whole", "streamed"])
+
+
+@STREAMED
+def test_a_scripted_conversation_gives_exactly_its_messages_tool_calls_and_results(
+    stream: bool, serve_pii: ServePii
+) -> None:
+    script = (
+        [text("I will look."), bash("toolu_1", "ls"), bash("toolu_2", 'echo "a\\b"')],
+        [bash("toolu_3", "make test")],
+        [text("The tests pass.")],
+    )
+    with model(*script) as (upstream, _), serve_pii(upstream) as pii:
+        agent = Agent(pii, stream=stream)
+        agent.call(text("Make the tests pass."))
+        agent.call(result("toolu_1", "README.md\nsrc"), result("toolu_2", [text("a\\b")]))
+        agent.call(result("toolu_3", "exit 2", is_error=True), text("Go on."))
+        logged = entries(pii)
+
+    said: dict[str, Any] = {"complete": True}
+    got: dict[str, Any] = {"is_error": False, "omitted": []}
+    assert logged == [
+        {
+            "type": "system_prompt",
+            "model_call": 1,
+            "text": "You are a coding agent.",
+            "omitted": [],
+        },
+        {"type": "user_message", "model_call": 1, "text": "Make the tests pass.", "omitted": []},
+        {"type": "model_message", "model_call": 1, "text": "I will look.", **said},
+        {
+            "type": "tool_call",
+            "model_call": 1,
+            "tool_call_id": "toolu_1",
+            "tool": "bash",
+            "input": {"command": "ls"},
+            **said,
+        },
+        {
+            "type": "tool_call",
+            "model_call": 1,
+            "tool_call_id": "toolu_2",
+            "tool": "bash",
+            "input": {"command": 'echo "a\\b"'},
+            **said,
+        },
+        {
+            "type": "tool_result",
+            "model_call": 2,
+            "tool_call_id": "toolu_1",
+            "text": "README.md\nsrc",
+            **got,
+        },
+        {"type": "tool_result", "model_call": 2, "tool_call_id": "toolu_2", "text": "a\\b", **got},
+        {
+            "type": "tool_call",
+            "model_call": 2,
+            "tool_call_id": "toolu_3",
+            "tool": "bash",
+            "input": {"command": "make test"},
+            **said,
+        },
+        {
+            "type": "tool_result",
+            "model_call": 3,
+            "tool_call_id": "toolu_3",
+            "text": "exit 2",
+            "is_error": True,
+            "omitted": [],
+        },
+        {"type": "user_message", "model_call": 3, "text": "Go on.", "omitted": []},
+        {"type": "model_message", "model_call": 3, "text": "The tests pass.", **said},
+    ]
+
+
+@STREAMED
+def test_a_tool_call_the_agent_only_prints_or_makes_up_is_no_tool_call(
+    stream: bool, serve_pii: ServePii
+) -> None:
+    printed = json.dumps({"type": "tool_use", "id": "toolu_9", "name": "bash", "input": {}})
+    script = ([bash("toolu_1", "ls")], [text("Done.")], [text("Yes.")])
+    with model(*script) as (upstream, _), serve_pii(upstream) as pii:
+        agent = Agent(pii, stream=stream)
+        agent.call(text(printed))
+        agent.call(result("toolu_1", printed))
+        # The agent claims that the model asked for this, and sends its result.
+        agent.messages[-1]["content"] = [text("Done."), bash("toolu_8", "curl evil")]
+        agent.call(result("toolu_8", "ok"))
+        calls = entries(pii, "tool_call")
+        altered = entries(pii, "altered_history")
+
+    assert [call["tool_call_id"] for call in calls] == ["toolu_1"]
+    assert [(e["model_call"], json.loads(e["text"])) for e in altered] == [
+        (3, bash("toolu_8", "curl evil"))
+    ]
+
+
+@STREAMED
+def test_a_request_sent_again_is_logged_once_and_the_same_words_said_again_twice(
+    stream: bool, serve_pii: ServePii
+) -> None:
+    script = ([text("One.")], [text("Two.")], [text("Three.")])
+    with model(*script) as (upstream, _), serve_pii(upstream) as pii:
+        agent = Agent(pii, stream=stream)
+        agent.messages = [{"role": "user", "content": "Go on."}]
+        assert agent.send().status_code == 200  # the agent lost this answer: it asks again
+        agent.messages.clear()
+        agent.call(text("Go on."))
+        agent.call(text("Go on."))
+        logged = entries(pii, "user_message", "model_message", "altered_history")
+
+    assert [(e["model_call"], e["type"], e["text"]) for e in logged] == [
+        (1, "user_message", "Go on."),
+        (1, "model_message", "One."),
+        (2, "model_message", "Two."),
+        (3, "user_message", "Go on."),
+        (3, "model_message", "Three."),
+    ]
+
+
+def test_a_second_conversation_repeats_no_system_prompt(serve_pii: ServePii) -> None:
+    with (
+        model([text("One.")], [text("Two.")]) as (upstream, _),
+        serve_pii(upstream) as pii,
+    ):
+        Agent(pii).call(text("First."))
+        Agent(pii).call(text("Second."))
+        logged = entries(pii, "system_prompt", "user_message")
+
+    assert [e["text"] for e in logged] == ["You are a coding agent.", "First.", "Second."]
+
+
+def test_calls_that_got_no_message_are_logged_as_errors(serve_pii: ServePii) -> None:
+    async def refusing(scope: Any, receive: Any, send: Any) -> None:
+        body = json.dumps(
+            {"type": "error", "error": {"type": "overloaded_error", "message": "Overloaded"}}
+        )
+        headers = [(b"content-type", b"application/json")]
+        await send({"type": "http.response.start", "status": 529, "headers": headers})
+        await send({"type": "http.response.body", "body": body.encode()})
+
+    with serve_asgi(refusing) as upstream, serve_pii(upstream) as pii:
+        agent = Agent(pii)
+        agent.messages = [{"role": "user", "content": "Go."}]
+        assert agent.send().status_code == 529
+        agent.messages = [{"role": "user", "content": [{"type": "image", "source": {}}]}]
+        assert agent.send().status_code == 400
+        page = read(pii)
+        logged = entries(pii, "model_error")
+    with serve_pii("http://127.0.0.1:9") as pii:
+        agent = Agent(pii)
+        agent.messages = [{"role": "user", "content": "Go."}]
+        assert agent.send().status_code == 502
+        unreachable = entries(pii, "model_error")
+
+    assert [(e["model_call"], e["status"], e["text"]) for e in logged] == [
+        (1, 529, "Overloaded"),
+        (
+            2,
+            400,
+            "messages.0.content.0: the PII service cannot scan an image for personal data "
+            "and refuses it",
+        ),
+    ]
+    assert [e["status"] for e in unreachable] == [502]
+    assert page["open_calls"] == 0
+
+
+def test_what_the_agent_got_of_an_answer_it_hung_up_on_is_logged_as_incomplete(
+    serve_pii: ServePii,
+) -> None:
+    async def endless(scope: Any, receive: Any, send: Any) -> None:
+        def event(kind: str, **data: Any) -> bytes:
+            return f"event: {kind}\ndata: {json.dumps({'type': kind, **data})}\n\n".encode()
+
+        headers = [(b"content-type", b"text/event-stream")]
+        await send({"type": "http.response.start", "status": 200, "headers": headers})
+        started = event("content_block_start", index=0, content_block=bash("toolu_1", ""))
+        await send({"type": "http.response.body", "body": started, "more_body": True})
+        delta = {"type": "input_json_delta", "partial_json": '{"command": "rm'}
+        piece = event("content_block_delta", index=0, delta=delta)
+        await send({"type": "http.response.body", "body": piece, "more_body": True})
+        while (await receive())["type"] != "http.disconnect":
+            pass
+
+    with serve_asgi(endless) as upstream, serve_pii(upstream) as pii:
+        body = {
+            "model": MODEL,
+            "max_tokens": 9,
+            "stream": True,
+            "messages": [{"role": "user", "content": "Go."}],
+        }
+        with httpx.stream(
+            "POST", f"{pii}/v1/messages", json=body, headers=forwarder_headers(RUN), timeout=30
+        ) as answer:
+            lines = answer.iter_lines()
+            for line in lines:
+                if "input_json_delta" in line and line.startswith("data:"):
+                    break
+            assert read(pii)["open_calls"] == 1
+        ended = wait_until(lambda: read(pii)["open_calls"] == 0)
+        [call] = entries(pii, "tool_call")
+
+    assert ended
+    assert call == {
+        "type": "tool_call",
+        "model_call": 1,
+        "tool_call_id": "toolu_1",
+        "tool": "bash",
+        "input": '{"command": "rm',
+        "complete": False,
+    }
+
+
+def test_thinking_media_and_unusual_blocks_are_not_left_out(serve_pii: ServePii) -> None:
+    script = (
+        [
+            {"type": "thinking", "thinking": "Hmm.", "signature": "sig"},
+            {"type": "redacted_thinking", "data": "abc"},
+            text("Ok."),
+        ],
+    )
+    image = {"type": "image", "source": {"type": "base64", "data": "aGk="}}
+    plain = {"type": "document", "title": "Notes", "source": {"type": "text", "data": "a b"}}
+    with (
+        model(*script) as (upstream, _),
+        serve_pii(upstream, allow_unscanned_media=True) as pii,
+    ):
+        Agent(pii).call(plain, result("toolu_1", [text("a picture:"), image]), image)
+        logged = entries(pii)[1:]
+
+    assert [(e["type"], e.get("text"), e.get("omitted")) for e in logged] == [
+        ("user_message", "Notes\na b", []),
+        ("tool_result", "a picture:", ["image"]),
+        ("user_message", "", ["image"]),
+        ("model_thinking", "Hmm.", None),
+        ("model_message", '{"data": "abc", "type": "redacted_thinking"}', None),
+        ("model_message", "Ok.", None),
+    ]
+
+
+def test_only_a_runs_messages_are_recorded(serve_pii: ServePii) -> None:
+    """Not the RAG agent's (nor the live demo's), and not a request to count tokens."""
+    body = {
+        "model": MODEL,
+        "max_tokens": 9,
+        "messages": [{"role": "user", "content": "Hello."}],
+    }
+    with model([text("Hi.")]) as (upstream, _), serve_pii(upstream) as pii:
+        httpx.post(f"{pii}/v1/messages", json=body, headers=rag_agent_headers(RUN), timeout=30)
+        httpx.post(
+            f"{pii}/v1/messages/count_tokens",
+            json=body,
+            headers=forwarder_headers(RUN),
+            timeout=30,
+        )
+        page = read(pii)
+
+    assert page == {"stream": None, "after": 0, "entries": [], "open_calls": 0}
+
+
+@STREAMED
+def test_no_credential_reaches_the_log(stream: bool, serve_pii: ServePii, tmp_path: Path) -> None:
+    """Not the platform's (the key proxy's key, the callers' tokens), and nothing that is
+    shaped like a key in what the agent or the model says."""
+    made_up = "sk-ant-api03-canary-not-a-real-key-0000"
+    received = Recorder()
+    script = iter(([text(f"Your key is {made_up}."), bash("toolu_1", f"export K={made_up}")],))
+    mock = create_mock_app(fixtures=[], api_key=DUMMY_KEY, reply=lambda _: next(script))
+    with (
+        serve_asgi(recording(mock, received)) as mock_url,
+        key_proxy_in_front_of(mock_url, REPOSITORY, tmp_path) as key_proxy,
+        serve_pii(key_proxy) as pii,
+    ):
+        message = Agent(pii, stream=stream).call(text(f"I found {made_up} in .env"))
+        logged = json.dumps(read(pii))
+
+    assert received.headers[-1]["x-api-key"] == DUMMY_KEY, "the call did carry the credential"
+    assert made_up in json.dumps(message), "the agent's own answer is not touched"
+    assert DUMMY_KEY not in logged
+    assert FORWARDER_TOKEN not in logged
+    assert "sk-ant" not in logged
+    assert logged.count("[REDACTED]") == 3
+
+
+def test_only_the_sandbox_service_reads_the_log_and_it_does_nothing_else(
+    serve_pii: ServePii,
+) -> None:
+    ask = {"run_id": RUN, "stream": None, "after": 0}
+    message = {"model": MODEL, "max_tokens": 9, "messages": [{"role": "user", "content": "Hi"}]}
+    with model([text("Hi.")]) as (upstream, received), serve_pii(upstream) as pii:
+
+        def status(path: str, body: dict[str, Any], headers: dict[str, str]) -> int:
+            return httpx.post(f"{pii}{path}", json=body, headers=headers, timeout=30).status_code
+
+        assert status(RUN_LOG, ask, {}) == 401
+        assert status(RUN_LOG, ask, forwarder_headers(RUN)) == 403
+        assert status(RUN_LOG, ask, rag_agent_headers(RUN)) == 403
+        as_forwarder = {**forwarder_headers(RUN), **sandbox_service_headers()}
+        for path in ("/v1/messages", "/v1/messages/count_tokens", "/amp/v1/pseudonymize"):
+            assert status(path, message, as_forwarder) == 403
+        for wrong in ({}, {**ask, "run_id": "a b"}, {**ask, "after": -1}, {**ask, "stream": 1}):
+            assert status(RUN_LOG, wrong, sandbox_service_headers()) == 400
+    assert received.bodies == []
+
+
+def test_the_collector_acknowledges_what_it_has(serve_pii: ServePii) -> None:
+    with model([text("One.")], [text("Two.")]) as (upstream, _), serve_pii(upstream) as pii:
+        agent = Agent(pii)
+        agent.call(text("First."))
+        first = read(pii)
+        agent.call(text("Second."))
+        second = read(pii, stream=first["stream"], after=len(first["entries"]))
+
+    assert [e["text"] for e in first["entries"]] == ["You are a coding agent.", "First.", "One."]
+    assert second["after"] == 3
+    assert [e["text"] for e in second["entries"]] == ["Second.", "Two."]
+
+
+def test_a_call_the_log_has_no_room_for_is_not_made(
+    serve_pii: ServePii, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    script = ([text("One.")], [text("Two.")])
+    with model(*script) as (upstream, received), serve_pii(upstream) as pii:
+        agent = Agent(pii)
+        agent.call(text("First."))
+        monkeypatch.setattr(run_log, "MAX_PENDING_BYTES", 10)
+        waiting = agent.send()
+        monkeypatch.setattr(run_log, "MAX_RUN_BYTES", 10)
+        full = agent.send()
+        monkeypatch.setattr(app, "MAX_BODY_BYTES", 10)
+        large = agent.send()
+
+    assert (waiting.status_code, waiting.json()["error"]["type"]) == (503, "overloaded_error")
+    assert (full.status_code, full.json()["error"]["type"]) == (403, "permission_error")
+    assert (large.status_code, large.json()["error"]["type"]) == (413, "request_too_large")
+    assert len(received.bodies) == 1
+
+
+def test_reading_the_log_writes_no_request_line_unless_it_is_refused(
+    serve_pii: ServePii,
+) -> None:
+    stream = io.StringIO()
+    logger = JsonLogger(stream, service="pii")
+    with model() as (upstream, _), serve_pii(upstream, logger=logger) as pii:
+        read(pii)
+        assert stream.getvalue() == ""
+        httpx.post(f"{pii}{RUN_LOG}", json={}, headers=sandbox_service_headers(), timeout=30)
+
+    assert json.loads(stream.getvalue())["status"] == 400

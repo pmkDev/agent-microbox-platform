@@ -4,7 +4,9 @@
 middleware that writes one ``request`` event per HTTP request with its method, path,
 status and latency, and never its headers, query string or body. The application adds
 fields of its own by setting ``scope["state"]["log_fields"]`` (in Starlette,
-``request.state.log_fields``); it must put only values there that are safe to log.
+``request.state.log_fields``); it must put only values there that are safe to log. With
+``log_only_failures`` set the same way, a request that succeeds gets no line: for what a
+client polls.
 Exception messages are never logged, only the exception's type: a message can quote
 the input that caused it.
 """
@@ -91,4 +93,6 @@ class RequestLogMiddleware:
             }
             if error is not None:
                 fields["error"] = error
-            self._logger.event("request", **fields)
+            failed = status >= 400 or error is not None
+            if failed or state.get("log_only_failures") is not True:
+                self._logger.event("request", **fields)

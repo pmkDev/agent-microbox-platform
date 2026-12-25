@@ -25,14 +25,17 @@ its traces in pseudonymized form, with the session's pseudonyms and counts per e
 type; nothing goes upstream.
 """
 
+import asyncio
 import hashlib
 import json
 import math
 import ssl
-from collections.abc import AsyncIterator
+import time
+from collections.abc import AsyncIterator, Callable, Sequence
 from pathlib import Path
 from typing import Any, cast
 
+import anyio
 import httpx
 from amp_common.ids import SESSION_ID
 from amp_common.limits import Limiter
@@ -49,12 +52,18 @@ from amp_pii_service.mapping import MappingStore
 from amp_pii_service.messages import UnsupportedContentError
 from amp_pii_service.pseudonymize import pseudonymize_request, reidentify_response
 from amp_pii_service.pseudonyms import PATTERN
+from amp_pii_service.run_log import CallRecorder, InMemoryRunLogStore, RunLogFullError, RunLogStore
 from amp_pii_service.streaming import StreamMode, reidentify_stream
+from amp_pii_service.traces import CallTrace, RunTracer
 
 MESSAGES = "/v1/messages"
 COUNT_TOKENS = "/v1/messages/count_tokens"
 #: Not a Messages API path: the RAG agent's texts in pseudonymized form, for its traces.
 PSEUDONYMIZE = "/amp/v1/pseudonymize"
+#: Not a Messages API path: what a run's model traffic said, for the sandbox service.
+RUN_LOG = "/amp/v1/run-log"
+#: The Messages API's own limit for a request.
+MAX_BODY_BYTES = 32 * 1024 * 1024
 MAX_TEXTS = 64
 MAX_TEXT_LENGTH = 100_000
 
@@ -121,6 +130,8 @@ def create_app(
     stream_mode: StreamMode = "true-streaming",
     allow_unscanned_media: bool = False,
     upstream_ca_file: Path | None = None,
+    run_log: RunLogStore | None = None,
+    run_tracer: RunTracer | None = None,
 ) -> Any:
     """The PII service in front of ``upstream_url``, as an ASGI app with request logging.
 
@@ -130,9 +141,13 @@ def create_app(
     without a text source are refused (``400``) unless ``allow_unscanned_media``, which
     passes them to the upstream unscanned. ``upstream_ca_file`` is the only CA an HTTPS
     upstream is trusted by (on Cloudflare Containers the one that re-signs intercepted
-    HTTPS); by default the public ones.
+    HTTPS); by default the public ones. ``run_log`` is where the runs' model traffic waits
+    for the sandbox service (in process memory by default); ``run_tracer`` gets it in
+    pseudonymized form (by default nobody does).
     """
     metrics = Metrics(registry if registry is not None else CollectorRegistry())
+    log = logger if logger is not None else JsonLogger(service="pii")
+    runs: RunLogStore = run_log if run_log is not None else InMemoryRunLogStore()
     # trust_env=False: no proxy or netrc from the environment; the upstream is reached directly.
     verify: ssl.SSLContext | bool = (
         ssl.create_default_context(cafile=str(upstream_ca_file)) if upstream_ca_file else True
@@ -158,6 +173,8 @@ def create_app(
                 401, "authentication_error", "the PII service needs a valid service-account token"
             )
         log_fields["caller_kind"] = caller.kind
+        if caller.kind == "sandbox-service":
+            return _error(403, "permission_error", f"the sandbox service may only use {RUN_LOG}")
         header = "x-run-id" if caller.kind == "forwarder" else "x-amp-session"
         session = request.headers.get(header, "")
         if _SESSION_ID.fullmatch(session) is None:
@@ -193,27 +210,102 @@ def create_app(
             counts[finding.entity_type] = counts.get(finding.entity_type, 0) + 1
         log_fields["detections"] = counts
 
+    traces: set[asyncio.Task[None]] = set()
+
+    def trace(run_id: str, model_call: int, key: str) -> Callable[[CallTrace], None] | None:
+        """Start tracing a model call; the result sends it, in the background."""
+        if run_tracer is None:
+            return None
+        observation = run_tracer.start(run_id, model_call)
+
+        async def mask(texts: Sequence[str]) -> list[str]:
+            return (await pseudonymize_all(texts, key))[0]
+
+        async def send(call: CallTrace, end_ns: int) -> None:
+            try:
+                observation.end(await call.masked(mask), end_ns=end_ns)
+            except Exception as problem:  # the run goes on without its trace
+                log.event("trace_failed", level="error", error=type(problem).__name__)
+
+        def ended(call: CallTrace) -> None:
+            task = asyncio.create_task(send(call, time.time_ns()))
+            traces.add(task)
+            task.add_done_callback(traces.discard)
+
+        return ended
+
+    async def pseudonymize_all(texts: Sequence[str], key: str) -> tuple[list[str], list[Finding]]:
+        wrapped = {
+            "messages": [{"role": "user", "content": [{"type": "text", "text": t} for t in texts]}]
+        }
+        pseudonymized, findings = await pseudonymize_request(wrapped, key, detector, store)
+        return [block["text"] for block in pseudonymized["messages"][0]["content"]], findings
+
     async def handle(request: Request) -> Response:
         admitted = await admit(request)
         if isinstance(admitted, Response):
             return admitted
         caller, key = admitted
-        log_fields: dict[str, object] = request.state.log_fields
+        content = bytearray()
+        async for chunk in request.stream():
+            content += chunk
+            if len(content) > MAX_BODY_BYTES:
+                return _error(
+                    413,
+                    "request_too_large",
+                    f"a request may have at most {MAX_BODY_BYTES // (1024 * 1024)} MiB",
+                )
         try:
-            body = json.loads(await request.body())
+            body = json.loads(content)
         except ValueError:
             body = None
         if not isinstance(body, dict):
             return _error(400, "invalid_request_error", "the body must be a JSON object")
         body = cast(dict[str, Any], body)
+        if caller.kind != "forwarder" or request.url.path != MESSAGES:
+            return await _answer(request, caller, key, body, None)
+        run_id = request.headers["x-run-id"]
+        try:
+            model_call = await runs.begin_call(run_id)
+        except RunLogFullError as full:
+            metrics.refusals.labels(reason="run_log_full").inc()
+            if full.retry:
+                return _error(503, "overloaded_error", str(full))
+            return _error(403, "permission_error", str(full))
+        recorder = CallRecorder(runs, run_id, model_call, trace(run_id, model_call, key))
+        try:
+            answer = await _answer(request, caller, key, body, recorder)
+        except BaseException:
+            await recorder.end()
+            raise
+        if not isinstance(answer, StreamingResponse):  # a stream ends its call itself
+            await recorder.end()
+        return answer
+
+    async def _answer(
+        request: Request,
+        caller: Caller,
+        key: str,
+        body: dict[str, Any],
+        recorder: CallRecorder | None,
+    ) -> Response:
+        log_fields: dict[str, object] = request.state.log_fields
+
+        async def refuse(status: int, kind: str, message: str) -> Response:
+            if recorder is not None:
+                await recorder.error(status, {"error": {"message": message}})
+            return _error(status, kind, message)
+
         try:
             pseudonymized, findings = await pseudonymize_request(
                 body, key, detector, store, allow_unscanned_media=allow_unscanned_media
             )
         except UnsupportedContentError as problem:
             metrics.refusals.labels(reason="unsupported_content").inc()
-            return _error(400, "invalid_request_error", str(problem))
+            return await refuse(400, "invalid_request_error", str(problem))
         count(findings, log_fields)
+        if recorder is not None:
+            await recorder.request(body, pseudonymized)
         headers = {
             name: request.headers[name]
             for name in _FORWARDED_REQUEST_HEADERS
@@ -230,7 +322,7 @@ def create_app(
             answer = await http.send(upstream_request, stream=True)
         except httpx.HTTPError as problem:
             log_fields["upstream_error"] = type(problem).__name__
-            return _error(502, "api_error", "the PII service cannot reach its upstream")
+            return await refuse(502, "api_error", "the PII service cannot reach its upstream")
         log_fields["upstream_status"] = answer.status_code
         passed = {
             name: value
@@ -242,7 +334,7 @@ def create_app(
         content_type = answer.headers.get("content-type", "")
         if answer.status_code == 200 and content_type.startswith("text/event-stream"):
             return StreamingResponse(
-                _stream_back(answer, key, log_fields),
+                _stream_back(answer, key, log_fields, recorder),
                 headers=passed,
                 media_type="text/event-stream",
             )
@@ -250,7 +342,7 @@ def create_app(
             await answer.aread()
         except httpx.HTTPError as problem:
             log_fields["upstream_error"] = type(problem).__name__
-            return _error(502, "api_error", "the PII service cannot reach its upstream")
+            return await refuse(502, "api_error", "the PII service cannot reach its upstream")
         finally:
             await answer.aclose()
         try:
@@ -258,27 +350,54 @@ def create_app(
         except ValueError:
             decoded = None
         if not isinstance(decoded, dict):
+            if recorder is not None:
+                await recorder.error(answer.status_code, None)
             return Response(
                 answer.content,
                 status_code=answer.status_code,
                 headers=passed,
                 media_type=answer.headers.get("content-type"),
             )
-        reidentified = await reidentify_response(cast(dict[str, Any], decoded), key, store)
+        decoded = cast(dict[str, Any], decoded)
+        reidentified = await reidentify_response(decoded, key, store)
+        if recorder is not None and answer.status_code == 200:
+            await recorder.message(reidentified, decoded)
+        elif recorder is not None:
+            await recorder.error(answer.status_code, reidentified, decoded)
         return JSONResponse(reidentified, status_code=answer.status_code, headers=passed)
 
+    async def _noting(lines: AsyncIterator[str], recorder: CallRecorder) -> AsyncIterator[str]:
+        async for line in lines:
+            recorder.raw_line(line)
+            yield line
+
     async def _stream_back(
-        answer: httpx.Response, key: str, log_fields: dict[str, object]
+        answer: httpx.Response,
+        key: str,
+        log_fields: dict[str, object],
+        recorder: CallRecorder | None,
     ) -> AsyncIterator[bytes]:
         try:
-            async for chunk in reidentify_stream(answer.aiter_lines(), key, store, stream_mode):
+            lines = answer.aiter_lines()
+            if recorder is not None:
+                lines = _noting(lines, recorder)
+            async for chunk in reidentify_stream(lines, key, store, stream_mode):
+                if recorder is not None:
+                    # Before the agent gets it, and so before it can act on it.
+                    await recorder.events(chunk.decode())
                 yield chunk
         except httpx.HTTPError as problem:
             # The status is sent already: the stream ends with an error event instead.
             log_fields["upstream_error"] = type(problem).__name__
+            if recorder is not None:
+                await recorder.events(_STREAM_BROKEN.decode())
             yield _STREAM_BROKEN
         finally:
-            await answer.aclose()
+            # Also when the agent hung up, which cancels this task: its call still ends.
+            with anyio.CancelScope(shield=True):
+                await answer.aclose()
+                if recorder is not None:
+                    await recorder.end()
 
     async def pseudonymize_texts(request: Request) -> Response:
         admitted = await admit(request)
@@ -307,18 +426,52 @@ def create_app(
                 f'the body must be {{"texts": [...]}} with at most {MAX_TEXTS} strings '
                 f"of at most {MAX_TEXT_LENGTH} characters",
             )
-        texts = cast(list[str], texts)
-        wrapped = {
-            "messages": [{"role": "user", "content": [{"type": "text", "text": t} for t in texts]}]
-        }
-        pseudonymized, findings = await pseudonymize_request(wrapped, key, detector, store)
+        result, findings = await pseudonymize_all(cast(list[str], texts), key)
         count(findings, request.state.log_fields)
-        result = [block["text"] for block in pseudonymized["messages"][0]["content"]]
         counts: dict[str, int] = {}
         for text in result:
             for match in PATTERN.finditer(text):
                 counts[match.group(1)] = counts.get(match.group(1), 0) + 1
         return JSONResponse({"texts": result, "counts": counts})
+
+    async def read_run_log(request: Request) -> Response:
+        caller = await authenticate(request)
+        if caller is None:
+            metrics.refusals.labels(reason="unauthenticated").inc()
+            return _error(
+                401, "authentication_error", "the PII service needs a valid service-account token"
+            )
+        if caller.kind != "sandbox-service":
+            return _error(403, "permission_error", f"{RUN_LOG}: only for the sandbox service")
+        try:
+            body = json.loads(await request.body())
+        except ValueError:
+            body = None
+        body = cast(dict[str, Any], body) if isinstance(body, dict) else {}
+        run_id, stream, after = body.get("run_id"), body.get("stream"), body.get("after")
+        if (
+            not isinstance(run_id, str)
+            or _SESSION_ID.fullmatch(run_id) is None
+            or not (stream is None or isinstance(stream, str))
+            or not isinstance(after, int)
+            or after < 0
+        ):
+            return _error(
+                400,
+                "invalid_request_error",
+                'the body must be {"run_id": "...", "stream": "..." or null, "after": 0}',
+            )
+        page = await runs.read(run_id, stream, after)
+        # The collector asks every second: only what goes wrong is worth a log line.
+        request.state.log_only_failures = True
+        return JSONResponse(
+            {
+                "stream": page.stream,
+                "after": page.after,
+                "entries": [json.loads(entry) for entry in page.entries],
+                "open_calls": page.open_calls,
+            }
+        )
 
     async def not_found(request: Request) -> Response:
         return _error(404, "not_found_error", f"{request.url.path}: not served by the PII service")
@@ -328,7 +481,8 @@ def create_app(
             Route(MESSAGES, handle, methods=["POST"]),
             Route(COUNT_TOKENS, handle, methods=["POST"]),
             Route(PSEUDONYMIZE, pseudonymize_texts, methods=["POST"]),
+            Route(RUN_LOG, read_run_log, methods=["POST"]),
             Route("/{path:path}", not_found, methods=["GET", "POST", "PUT", "DELETE", "PATCH"]),
         ]
     )
-    return RequestLogMiddleware(app, logger if logger is not None else JsonLogger(service="pii"))
+    return RequestLogMiddleware(app, log)

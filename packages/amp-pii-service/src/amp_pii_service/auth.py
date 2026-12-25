@@ -21,7 +21,7 @@ from typing import Literal, Protocol, cast
 
 import httpx
 
-CallerKind = Literal["forwarder", "rag-agent"]
+CallerKind = Literal["forwarder", "rag-agent", "sandbox-service"]
 
 
 @dataclass(frozen=True)
@@ -29,7 +29,8 @@ class Caller:
     """An authenticated caller: its identity (a service-account user name) and kind.
 
     A forwarder names its session with ``X-Run-Id``; the RAG agent with ``X-Amp-Session``,
-    and it may name a visitor with ``X-Amp-Visitor``.
+    and it may name a visitor with ``X-Amp-Visitor``. The sandbox service has no session:
+    it only collects the runs' logs.
     """
 
     principal: str
