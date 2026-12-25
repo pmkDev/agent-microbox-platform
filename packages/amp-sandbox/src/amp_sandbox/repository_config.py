@@ -20,6 +20,9 @@ that something is in force which is not.
 
 Which versions there are is microbox's to say: the bundles are pinned in its release. AMP only
 checks what microbox would take for a mistake in its command line.
+
+A repository can also hold ``.microbox.toml``, which microbox itself reads from the commit it
+starts from. :func:`read_microbox_policy` refuses one that has a say in the run's isolation.
 """
 
 import re
@@ -38,6 +41,18 @@ MAX_CONFIG_BYTES = 64 * 1024
 #: agent-microbox's project policy: the only place it takes a run's limits from.
 MICROBOX_POLICY = ".microbox.toml"
 MAX_POLICY_BYTES = 1024 * 1024
+#: What a repository's project policy may set: how large and how long its run is, and which of
+#: microbox's own toolchains it gets. Every other key is refused, also one that only a later
+#: microbox knows.
+_POLICY_KEYS = ("limits", "toolchains")
+#: Why the others that microbox v0.2.0 knows are refused.
+_POLICY_REFUSED = {
+    "hooks": "its commands would run outside the box; one to run on an agent's patch belongs"
+    f" into `[checks]` of {CONFIG_NAME}",
+    "egress": "which hosts the box reaches is the platform's to say",
+    "profiles": "a profile can open hosts, and which ones a run has is the platform's to say",
+    "secrets": "it binds a value from outside the box to hosts",
+}
 #: What a message shows to someone who has no file yet.
 EXAMPLE = """\
 [toolchains]
@@ -72,10 +87,11 @@ _MAX_INTEGER = 2**63 - 1
 
 
 class RepositoryConfigError(ValueError):
-    """The repository config is refused; the message says why, on one line."""
+    """The repository config, or another ``file`` that configures the run, is refused; the
+    message says why, on one line."""
 
-    def __init__(self, reason: str) -> None:
-        super().__init__(f"{CONFIG_NAME}: {reason}")
+    def __init__(self, reason: str, file: str = CONFIG_NAME) -> None:
+        super().__init__(f"{file}: {reason}")
 
 
 @dataclass(frozen=True)
@@ -93,6 +109,14 @@ class BoxLimit:
     name: str
     value: int
     reason: str | None
+
+
+@dataclass(frozen=True)
+class MicroboxPolicy:
+    """A repository's ``.microbox.toml`` without a say in the run's isolation."""
+
+    text: str = ""
+    sets_limits: bool = False
 
 
 @dataclass(frozen=True)
@@ -129,6 +153,46 @@ def read_repository_config(
     except UnicodeDecodeError as error:
         raise RepositoryConfigError("not UTF-8 text") from error
     return parse_repository_config(text)
+
+
+def read_microbox_policy(git_dir: Path, commit: str) -> MicroboxPolicy:
+    """agent-microbox's project policy in ``commit``, an empty one when it has none. Raises
+    :class:`RepositoryConfigError` for one with another key than :data:`_POLICY_KEYS`.
+
+    microbox reads the file too, with a parser of its own. What this one cannot read is refused
+    as well, never let through: microbox may understand it, and find hooks in it."""
+
+    def refused(reason: str) -> RepositoryConfigError:
+        return RepositoryConfigError(reason, MICROBOX_POLICY)
+
+    try:
+        content = read_start_file(git_dir, commit, MICROBOX_POLICY, max_bytes=MAX_POLICY_BYTES)
+    except StartFileError as error:
+        raise refused(str(error).removeprefix(f"{MICROBOX_POLICY} ")) from error
+    try:
+        text = (content or b"").decode("utf-8")
+        policy = tomllib.loads(text)
+    except UnicodeDecodeError as error:
+        raise refused("not UTF-8 text") from error
+    except (ValueError, RecursionError) as error:
+        raise refused(f"not TOML: {error}") from error
+    for key, value in policy.items():
+        if key not in _POLICY_KEYS:
+            why = _POLICY_REFUSED.get(key, f"known are {' and '.join(_POLICY_KEYS)}")
+            raise refused(
+                f"`{_shown_key(key, value)}` is refused: {why}. A repository has no say in its"
+                " own isolation"
+            )
+    return MicroboxPolicy(text, sets_limits="limits" in policy)
+
+
+def _shown_key(key: str, value: object) -> str:
+    """``key`` in a message; for `egress` with what it sets."""
+    if key == "egress" and isinstance(value, dict):
+        for name in ("allow", "exclude"):
+            if name in value:
+                return f"{key}.{name}"
+    return _shown(key)
 
 
 def parse_repository_config(text: str) -> RepositoryConfig:

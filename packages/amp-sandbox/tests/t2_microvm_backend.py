@@ -24,6 +24,8 @@ fails; nothing is skipped.
 - ``TestScenarios``: scenarios (a) forbidden host, (b) key hunt and (d) coding task with
   the scripted agent and the mock model, checked by the CLI's own checks, and the
   exporter's metrics from their stored outputs.
+- ``TestRefusedPolicy``: a repository whose start commit names hooks or hosts in its
+  ``.microbox.toml`` ends as refused, before microbox has started.
 - ``TestHandedOverRepository``: ``amp run --repository`` through the deployed sandbox
   service, on AMP's own repository and on one just below the limit; the hand-over storage
   is not in the box, and it is empty after every run, also when the service was killed (as
@@ -31,8 +33,6 @@ fails; nothing is skipped.
 - ``TestChecks``: a repository's checks through the deployed service, with an agent whose
   own box has the model: they pass and fail as they should, their box has neither the model
   nor a host, and the agent's changes to ``.amp.toml`` and ``.microbox.toml`` decide nothing.
-- ``TestRefusedPolicy``: a repository whose start commit names hooks or hosts in its
-  ``.microbox.toml`` ends as refused, before microbox has started.
 - ``TestRunLog``: a run followed live with ``amp follow`` through the deployed service: the
   scripted conversation, streamed and not, and nothing that only the box printed; and an
   agent that works without output is not stopped as idle, while a stuck one is.

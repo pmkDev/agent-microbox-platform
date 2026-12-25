@@ -103,7 +103,7 @@ Every building block ships its evidence as code: VHS tapes, Playwright shots, ev
 42. As a developer, I want the sandbox service to depend only on the `SandboxBackend` interface (start, exec, collect, destroy), so that the microVM and container backends are interchangeable.
 43. As a developer, I want the run's outputs (patch, event file, run summary) collected and stored, so that they can be reviewed, measured and kept as evidence.
 44. As a security reviewer, I want each agent's image, profiles and secret source defined in a reviewed agent definition read from deployed configuration, never from request input, so that a caller cannot grant an agent more access.
-45. As a security reviewer, I want each workspace's allowlist to come from its `.microbox.toml` at the base commit, as agent-microbox does, so that per-task access stays reviewed.
+45. As a security reviewer, I want a workspace to be unable to open hosts for its own run, so that which hosts an agent reaches stays the platform's decision (changed 2026-12-25, ticket #106: the allowlist was to come from the workspace's `.microbox.toml`, but a workspace can be anybody's repository).
 46. As a developer, I want a small `amp` CLI that reaches the cluster-internal sandbox service API through a port-forward, so that I can start and inspect runs without exposing the API.
 47. As a developer, I want lite mode's container backend to block every host without an outbound handler and to keep the model credential outside the sandbox: the live demo's Worker injects it, and locally the Worker hands each model call to the PII service as the run's forwarder ([ADR-0014](../adr/0014-lite-mode-worker-calls-the-pii-service.md)), so that lite mode keeps deny-by-default egress and credentials outside the sandbox.
 48. As a developer, I want a contract test proving that a forbidden host is blocked in lite mode, run against local `wrangler dev` and against the deployed Worker, so that a regression like cloudflare/sandbox-sdk#844 cannot go unnoticed.
@@ -168,7 +168,7 @@ Every building block ships its evidence as code: VHS tapes, Playwright shots, ev
 - AMP lives in its own repository. agent-microbox stays a focused Rust CLI and is consumed as a pinned release: a signed CLI artefact, its signed images, and its compiled-in profiles.
 - A change to a profile is a pull request and a release in agent-microbox; AMP then raises its pin.
 - Per-agent definitions (image, profiles, secret source) are reviewed files in AMP, read from deployed configuration (a ConfigMap rendered by Helm). The sandbox service never takes them from a request. This extends agent-microbox's INV-11 one level up.
-- Per-workspace allowlists stay in each workspace's `.microbox.toml` at the base commit.
+- The hosts of a run come from its agent definition's profiles only. A workspace whose `.microbox.toml` at the base commit names hooks, hosts, profiles or secrets does not run (changed 2026-12-25, ticket #106: per-workspace allowlists were to stay in that file; [ADR-0018](../adr/0018-repository-config.md#amendment-2026-12-25-a-repository-has-no-hooks-and-opens-no-hosts)).
 - Prerequisites in agent-microbox, each linked as "blocked by" from the AMP ticket that needs it:
   1. Close issue #18. The waiting L3 run is approved by the maintainer.
   2. Fix GHSA-f3h3-89r5-8qjq (the agent can write `/.msb` when the host UID equals the agent UID; `/.msb/scripts` is first in the guest PATH). This blocks M5 and AMP block 1.

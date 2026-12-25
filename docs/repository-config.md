@@ -39,7 +39,7 @@ Packages are not installed: the box has no internet, so a build that needs packa
 `<name> = "<command>"`: when the agent has succeeded with a patch, the platform runs these commands on it, in the order of the file, and a command passes when it exits with 0 ([ADR-0019](adr/0019-checks-in-a-second-sandbox.md)). Each runs with `/bin/sh -c` at the root of the repository. A name has at most 64 characters of `a-z`, `0-9`, `-` and `_`, and starts with a letter or digit; a command has at most 4,096 bytes; there are at most 20 checks.
 
 - **In a fresh box.** The agent's box is gone. The second one has the start commit with the patch, the same toolchains and the same size.
-- **Without model and network.** A check reaches no model and no host, and has no key, whatever the agent could reach. Hosts, secrets and hooks of a [`.microbox.toml`](#next-to-microboxtoml) do not apply to it.
+- **Without model and network.** A check reaches no model and no host, and has no key, whatever the agent could reach. A repository cannot change that, for its checks or for its agent ([below](#next-to-microboxtoml)).
 - **The start commit's commands.** An agent that changes `[checks]` changes nothing about its own run. It can still change the tests that a command runs, and code under test can fake its own result: read the patch.
 - **One after the other, in one box.** A check sees what the one before it left in the workspace. Processes it leaves running are ended, except one that has left the check's process group (`setsid`): that one can disturb the checks after it, or turn every result into `error`.
 - **With one time limit for all of them**, the platform's for a run (30 minutes unless the operator sets another), of which up to three minutes are kept for the box itself. The check that runs when the time is used up is stopped and has `timed_out`, with what it printed so far; those after it do not start.
@@ -72,8 +72,20 @@ A config with a mistake ends the run before its box starts (`policy_rejected`, e
 
 ## Next to `.microbox.toml`
 
-A repository can also have [agent-microbox's own project policy](https://github.com/pmkDev/agent-microbox/blob/v0.2.0/docs/configuration.md#project-policy-consuming-repo-microboxtoml), which the microVM backend honours as before. `[limits]` may be in one of the two files, not in both. In `.microbox.toml` they follow agent-microbox's rules, and the highest values above do not apply: only the size of the run pod bounds them. A toolchain may be in both, in the same version.
+A repository can also have [agent-microbox's own project policy](https://github.com/pmkDev/agent-microbox/blob/v0.2.0/docs/configuration.md#project-policy-consuming-repo-microboxtoml), for use without AMP. Of that file the microVM backend takes `[limits]` and `[toolchains]`, and refuses the rest. `[limits]` may be in one of the two files, not in both. In `.microbox.toml` they follow agent-microbox's rules, and the highest values above do not apply: only the size of the run pod bounds them. A toolchain may be in both, in the same version.
+
+A repository has no say in its own isolation, so a run whose start commit has one of these in `.microbox.toml` ends before anything of it runs (`policy_rejected`, exit 4). The message names the key. It does not matter what the key holds, nor whether you handed the repository over or named it with `--workspace` ([ADR-0018](adr/0018-repository-config.md#amendment-2026-12-25-a-repository-has-no-hooks-and-opens-no-hosts)).
+
+| Key | Why it is refused | Instead |
+|---|---|---|
+| `hooks` | Its commands would run in the run pod, outside the box. | [`[checks]`](#checks) for commands on the agent's patch |
+| `egress` | `allow` opens hosts to the agent; `exclude` has nothing to take away. | none yet: the agent reaches the hosts of its definition's profiles |
+| `profiles` | A profile can open hosts. | the agent definition's profiles, which the operator sets |
+| `secrets` | It binds a value from outside the box to hosts. | none |
+| any other | AMP does not know what it would do. | none |
+
+So is a file that AMP cannot read: a link or a directory, more than 1 MiB, not UTF-8 or not TOML 1.0. agent-microbox also reads TOML 1.1, for example a line break in an inline table, and AMP does not. The platform checks all this, not `amp run --repository`: the command hands the repository over first.
 
 ## Lite mode
 
-Lite mode offers no toolchains, no checks and no limits yet ([#66](https://github.com/pmkDev/agent-microbox-platform/issues/66)). It refuses a start commit with an `.amp.toml` (`policy_rejected`) rather than run without what the file asks for.
+Lite mode offers no toolchains, no checks and no limits yet ([#66](https://github.com/pmkDev/agent-microbox-platform/issues/66)). It refuses a start commit with an `.amp.toml` (`policy_rejected`) rather than run without what the file asks for. It does not read `.microbox.toml`: nothing of it holds there, so nothing is refused.

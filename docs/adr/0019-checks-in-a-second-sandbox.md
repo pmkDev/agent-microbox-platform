@@ -29,5 +29,5 @@ Rejected:
 
 - A run with checks takes up to twice the platform's wall-clock limit, and a second download of the image and the toolchains until [#63](https://github.com/pmkDev/agent-microbox-platform/issues/63).
 - Code under test can fake its own result. The second box only removes what the agent left behind; the spec accepts that, and the patch is still to be read.
-- A repository whose tests need the network, a service or a hook fails its checks, also when its `.microbox.toml` allows them for the agent.
+- A repository whose tests need the network, a service or a hook fails its checks. (Until 2026-12-25 its `.microbox.toml` could allow them for the agent; now such a repository does not run at all: [ADR-0018](0018-repository-config.md#amendment-2026-12-25-a-repository-has-no-hooks-and-opens-no-hosts).)
 - Lite mode refuses a repository with an `.amp.toml` until [#66](https://github.com/pmkDev/agent-microbox-platform/issues/66), so it runs no checks.

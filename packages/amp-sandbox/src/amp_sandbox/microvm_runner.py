@@ -18,10 +18,12 @@ Two commands, both in the runner image (``packages/amp-sandbox/Dockerfile.microv
     loopback, and runs ``microbox run`` with the agent definition's image and profiles,
     ``--base`` the base commit and the task. The base commit's repository config
     (:mod:`amp_sandbox.repository_config`) adds the toolchains and the box's limits; one that is
-    refused ends the run as ``policy_rejected`` before microbox starts. The sandbox service's
-    wall-clock limit covers the whole run, setup included: when it is reached the runner kills
-    microbox and destroys the box with ``microbox stop --all``. It prints one result line on
-    stdout (:data:`RESULT_MARKER`), which the backend reads from the container's log.
+    refused ends the run as ``policy_rejected`` before microbox starts, and so does a
+    ``.microbox.toml`` with hooks, hosts or anything else but limits and toolchains (ADR-0018).
+    The sandbox service's wall-clock limit covers the whole run, setup included: when it is
+    reached the runner kills microbox and destroys the box with ``microbox stop --all``. It
+    prints one result line on stdout (:data:`RESULT_MARKER`), which the backend reads from the
+    container's log.
 
 ``amp-microvm-runner check``
     The main container of a run's check box: the same, for the start commit's checks on the
@@ -47,7 +49,6 @@ import ssl
 import subprocess
 import sys
 import time
-import tomllib
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -60,19 +61,17 @@ from amp_sandbox.backend import BackendError, Check, CheckResult, RunStatus
 from amp_sandbox.repository_config import (
     CONFIG_NAME,
     DEFAULT_LIMITS,
-    MAX_POLICY_BYTES,
     MICROBOX_POLICY,
     BoxLimit,
     RepositoryConfig,
     RepositoryConfigError,
     check_limits,
+    read_microbox_policy,
     read_repository_config,
 )
 from amp_sandbox.workspace import (
-    StartFileError,
     commit_with_files,
     patch_applies,
-    read_start_file,
     unpack_start_commit,
 )
 
@@ -520,9 +519,10 @@ class Runner:
         )
 
     def _configure(self) -> None:
-        """Read the start commit's repository config, before anything of the run has started.
+        """Read what the start commit says about its run, before anything of it has started.
         Raises :class:`RepositoryConfigError`."""
         git_dir, start = self.repo / ".git", self.run.base_commit
+        policy = read_microbox_policy(git_dir, start)
         self.config = read_repository_config(git_dir, start) or RepositoryConfig()
         check_limits(self.config, self.run.max_limits)
         if not self.config.limits:
@@ -530,19 +530,11 @@ class Runner:
         # microbox has no option for limits: it reads them from the project policy of the
         # commit it starts from. So it gets a commit that is the start commit with that policy,
         # made here and gone with the pod.
-        try:
-            policy = read_start_file(git_dir, start, MICROBOX_POLICY, max_bytes=MAX_POLICY_BYTES)
-            text = (policy or b"").decode("utf-8")
-            existing = tomllib.loads(text)
-        except (StartFileError, ValueError, RecursionError) as e:
-            raise RepositoryConfigError(
-                f"its limits cannot be added to {MICROBOX_POLICY}: {e}"
-            ) from e
-        if "limits" in existing:
+        if policy.sets_limits:
             raise RepositoryConfigError(
                 f"{MICROBOX_POLICY} sets limits too; keep them in one of the two files"
             )
-        content = f"{text}\n{limits_policy(self.config.limits)}".encode()
+        content = f"{policy.text}\n{limits_policy(self.config.limits)}".encode()
         self.microbox_base = commit_with_files(
             git_dir, self.repo, start, {MICROBOX_POLICY: content}
         )

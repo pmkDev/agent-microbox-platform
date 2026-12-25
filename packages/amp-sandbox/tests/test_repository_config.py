@@ -14,6 +14,7 @@ from amp_sandbox.repository_config import (
     RepositoryConfigError,
     Toolchain,
     parse_repository_config,
+    read_microbox_policy,
     read_repository_config,
 )
 from amp_sandbox.testing.contract import commit_all, git
@@ -270,3 +271,38 @@ def test_the_callers_git_configuration_does_not_matter(
     monkeypatch.setenv("GIT_DIR", str(other / ".git"))
 
     assert read_repository_config(repo / ".git", commit) is not None
+
+
+# --- agent-microbox's own project policy --------------------------------------------------
+
+
+def test_the_microbox_policy_is_the_start_commits_not_the_working_trees(repo: Path) -> None:
+    (repo / ".microbox.toml").write_text("[hooks]\n")
+    hooks = commit_all(repo, "hooks")
+    (repo / ".microbox.toml").write_text("[limits]\nvcpus = 1\n")
+    limits = commit_all(repo, "limits")
+    (repo / ".microbox.toml").unlink()
+    none = commit_all(repo, "none")
+
+    with pytest.raises(RepositoryConfigError, match="`hooks` is refused"):
+        read_microbox_policy(repo / ".git", hooks)
+    assert read_microbox_policy(repo / ".git", limits).sets_limits
+    assert not read_microbox_policy(repo / ".git", none).sets_limits
+
+
+def test_a_microbox_policy_that_is_no_text_file_is_refused(repo: Path) -> None:
+    file = repo / ".microbox.toml"
+    file.symlink_to("README.md")
+    link = commit_all(repo, "link")
+    file.unlink()
+    file.mkdir()
+    (file / "x").write_text("")
+    directory = commit_all(repo, "directory")
+    (file / "x").unlink()
+    file.rmdir()
+    file.write_bytes(b"[limits]\n# \xff\n")
+    binary = commit_all(repo, "binary")
+
+    for commit, said in ((link, "regular file"), (directory, "regular file"), (binary, "UTF-8")):
+        with pytest.raises(RepositoryConfigError, match=f"^.microbox.toml: .*{said}"):
+            read_microbox_policy(repo / ".git", commit)
