@@ -118,6 +118,16 @@ def commit_all(repo: Path, message: str) -> str:
     return git(repo, "rev-parse", "HEAD").strip()
 
 
+def commit_large_similar_files(repo: Path) -> str:
+    """Commit two files of 80 MiB that differ in one line: git packs one as its difference from
+    the other, in less than 1 MiB, and needs both in memory to take that in. Returns the commit."""
+    for name in ("one", "two"):
+        with (repo / f"large-{name}.bin").open("wb") as file:
+            file.truncate(80 * 1024 * 1024)
+            file.write(f"{name}\n".encode())
+    return commit_all(repo, "large, similar files")
+
+
 def make_repeating_repository(repo: Path) -> str:
     """A repository of a few KiB whose one commit unpacks to 2 GB: a file of zeros, under
     200 names. Returns the commit."""

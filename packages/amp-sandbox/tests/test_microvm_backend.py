@@ -41,7 +41,7 @@ from amp_sandbox.microvm import (
 )
 from amp_sandbox.microvm_runner import Outcome, result_line
 from amp_sandbox.package_fetch import run_fetch
-from amp_sandbox.testing.contract import commit_all, git
+from amp_sandbox.testing.contract import commit_all, commit_large_similar_files, git
 from amp_sandbox.testing.packages_contract import INICONFIG_URL, config, python_project
 from amp_sandbox.testing.registry import STAND_INS, Registry, sha256
 from amp_sandbox.testing.registry import Answer as File
@@ -662,6 +662,20 @@ def test_without_a_lockfile_there_is_no_fetch_and_a_bad_config_is_left_to_the_ru
     assert backend(api).fetch_packages(request_) is None
 
     assert api.calls == []
+    assert not list(storage.iterdir())
+
+
+def test_a_repository_with_large_similar_files_is_not_refused_by_the_fetch(
+    backend: MakeBackend, storage: Path, registry: Registry, request_: RunRequest
+) -> None:
+    assert request_.workspace_repository is not None
+    repo = Path(request_.workspace_repository.removeprefix("file://"))
+    commit = commit_large_similar_files(repo)
+
+    # Its run does not need a fetch: the run pod, which has the memory, unpacks it as ever.
+    request = dataclasses.replace(request_, base_commit=commit)
+    assert backend(FetchingApi(storage, registry)).fetch_packages(request) is None
+
     assert not list(storage.iterdir())
 
 

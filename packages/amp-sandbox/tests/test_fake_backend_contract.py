@@ -10,7 +10,13 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
-from amp_sandbox.backend import CheckStatus, RunStatus, SandboxBackend, SandboxGoneError
+from amp_sandbox.backend import (
+    BackendError,
+    CheckStatus,
+    RunStatus,
+    SandboxBackend,
+    SandboxGoneError,
+)
 from amp_sandbox.fake import FakeBackend
 from amp_sandbox.repository_config import CONFIG_NAME, Toolchain
 from amp_sandbox.run import with_packages
@@ -18,6 +24,9 @@ from amp_sandbox.testing.contract import (
     BackendConfig,
     MakeBackend,
     RepositoryConfigContract,
+    Workspace,
+    commit_all,
+    commit_large_similar_files,
 )
 from amp_sandbox.testing.packages_contract import (
     INICONFIG_URL,
@@ -130,6 +139,22 @@ class TestFakeBackendPackages(PackagesContract):
         error = outputs.summary.error or ""
         assert "the package itoa 1.0.19 could not be installed offline" in error
         assert "no internet" in error
+
+    def test_a_repository_with_large_similar_files_runs_unless_it_has_lockfiles(
+        self, backend: SandboxBackend, tmp_path: Path
+    ) -> None:
+        repo = tmp_path / "repo"
+        self.commit(repo, {"README.md": "large\n"})
+        plain = Workspace(repo.as_uri(), commit_large_similar_files(repo))
+        for path, text in {**self.projects()["python"], CONFIG_NAME: config("python")}.items():
+            (repo / path).write_text(text)
+        locked = Workspace(repo.as_uri(), commit_all(repo, "lockfile"))
+
+        outputs, _ = self.work(backend, plain, "true")
+
+        assert outputs.summary.status is RunStatus.SUCCEEDED, outputs.summary
+        with pytest.raises(BackendError, match=r"were not fetched.*64 MiB"):
+            self.work(backend, locked, "true")
 
     def test_the_packages_are_gone_after_the_run(
         self, backend: SandboxBackend, registry: Registry, tmp_path: Path
