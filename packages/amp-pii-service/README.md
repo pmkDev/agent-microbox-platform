@@ -36,10 +36,12 @@ On Cloudflare Containers ([docs/live-demo.md](../../docs/live-demo.md)) the demo
 The service records what a run's model traffic says, for the [run log](../../docs/run-interface.md#the-run-log) and for Langfuse ([ADR-0017](../../docs/adr/0017-run-log-from-the-model-traffic.md)). It records `/v1/messages` of forwarders only, never the RAG agent's calls.
 
 - **What becomes an entry.** Tool calls, messages and thinking of the model come from its answer, tool results and user messages from the request. An agent sends the whole conversation each time, so the service keeps a fingerprint of everything it has recorded and adds only what is new. What a request says the model said, and the model did not say, becomes `altered_history`.
-- **It is recorded or not sent.** A request is recorded before it goes on. With 16 MiB waiting to be fetched the call gets `503 overloaded_error`, at 64 MiB for the run `403 permission_error`, and nothing is forwarded.
-- **Reading it.** `POST /amp/v1/run-log` with `{"run_id": "...", "stream": null, "after": 0}` answers `{"stream", "after", "entries", "open_calls"}`: up to 4 MiB of the entries after the first `after`. Asking with a higher `after` drops those before it. `stream` names one unbroken record; when the answer's differs from the one asked for, the old record is lost. `open_calls` is the number of model calls still running. Only the sandbox service may ask; everyone else gets `403 permission_error`, and it gets that everywhere else.
-- **Where it is.** In the mapping's store, as `amp:run-log:<sha256 of the run id>:meta`, `:entries` and `:seen`, until fetched or for an hour after its last use.
-- **Langfuse.** With `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY` and `LANGFUSE_BASE_URL` set, every run is one trace named `run`, its session the run id, with an observation `model-call` for each call: the request as the model got it and the answer before it is re-identified. The code that sends it never gets the clear form.
+- **It is recorded or not sent.** A request is recorded before it goes on; one that fails is still new when it is sent again.
+- **It has a size.** A call reserves the room for its entries, and 512 KiB for the answer, before it is made. Without room nothing is forwarded: `503 overloaded_error` while the run has 16 MiB waiting or reserved, or all runs together 192 MiB; `403 permission_error` when the run has stored 64 MiB; `413 request_too_large` for a request that needs more than 16 MiB. An entry counts 200 bytes more than its text. In an answer that streams already, an `error` event ends it. The refusal is in the log (`model_error`), unless the log was full before the call.
+- **Open requests.** The calls of a session that are open may have sent 64 MiB together, because the service holds them in memory; a further one gets `503 overloaded_error`. This holds for every caller.
+- **Reading it.** `POST /amp/v1/run-log` with `{"run_id": "...", "stream": null, "after": 0}` answers `{"stream", "after", "entries", "open_calls"}`: up to 4 MiB of the entries after the first `after`. Asking with a higher `after` drops those before it. `stream` names one unbroken record; when the answer's differs from the one asked for, the old record is lost. `open_calls` is the number of model calls still running. With `"done": true` the run is forgotten: its log is complete. Only the sandbox service may ask; everyone else gets `403 permission_error`, and it gets that everywhere else.
+- **Where it is.** In the mapping's store, as `amp:run-log:<sha256 of the run id>:meta`, `:entries` and `:said`, until the run is done or for an hour after its last use, and its digest in `amp:run-log:runs`. Every change is one Lua script, so it happens whole or not at all; reading and forgetting also work when Redis is full.
+- **Langfuse.** With `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY` and `LANGFUSE_BASE_URL` set, every run is one trace named `run`, its session the run id, with an observation `model-call` for each call: the request as the model got it and the answer before it is re-identified. The code that sends it is never handed the clear form. What the box put where nobody scans it, and names the model made up, are found by scanning every string once more, after the call; what an entry holds only as JSON is left out. Pseudonyms of values found only there are kept apart from the run's.
 - **Keys.** Anything shaped like an Anthropic key is `[REDACTED]` in both.
 
 ## Streaming
@@ -100,7 +102,7 @@ Metrics on `--metrics-port` (default 9090), in their own registry:
 | Metric | Labels |
 |---|---|
 | `amp_pii_detections_total` | `entity_type`, `language` |
-| `amp_pii_refusals_total` | `reason`: `unauthenticated`, `no_session`, `limit_key`, `limit_session`, `limit_visitor`, `unsupported_content`, `run_log_full` |
+| `amp_pii_refusals_total` | `reason`: `unauthenticated`, `no_session`, `limit_key`, `limit_session`, `limit_visitor`, `unsupported_content`, `open_requests`, `run_log_full` |
 
 ## Tests
 
@@ -114,7 +116,8 @@ Metrics on `--metrics-port` (default 9090), in their own registry:
 - `test_mapping_store.py`: the store contract for the in-memory and the Redis store (against fakeredis).
 - `test_token_review.py`: the TokenReview verifier against a fake API server.
 - `test_run_log.py`: a scripted conversation, streamed and not, gives exactly its entries; printed and invented tool calls are none; no credential; who may read; what happens at the limits.
-- `test_run_log_store.py`: the store contract of the run log, in memory and Redis (against fakeredis).
+- `test_run_log_store.py`: the store contract of the run log, in memory, against fakeredis, and against the Redis image and configuration AMP deploys, also when that is full. Needs Docker.
+- `test_run_log_room.py`: two runs with 29 large calls at once leave the model path to the others, on the deployed Redis. Needs Docker.
 - `test_run_traces.py`: planted personal data is in the run log and not in what goes to Langfuse.
 - `test_pseudonymize_endpoint.py`: texts for traces come back with the pseudonyms the model saw in the same session, never with the planted values; only the RAG agent may ask.
 

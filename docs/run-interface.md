@@ -199,11 +199,11 @@ Every entry has `schema_version` (1), `run_id`, `sequence` (1, 2, 3 and so on, w
 | `gap` | `source`, `text` | Entries are missing here, or can be, and why. `source` says of what: `model_traffic`. |
 
 - **Text is whole.** Nothing is cut. A block of a kind that has no text is in `text` as its JSON; an image or another document that is not text is not in the log, and `omitted` names its kind.
-- **`complete`** is `false` when the agent got only a part, because the answer broke off or the agent hung up. The `input` of a tool call is then a string: the JSON as far as it came.
+- **`complete`** is `false` when the agent got only a part, because the answer broke off or the agent hung up. The `input` of a tool call is then a string: the JSON as far as it came. An event of a streamed answer that cannot be read is a `model_message` of its own, as it came, and a block it falls into is not complete either.
 - **Each thing once.** An agent sends the whole conversation with every model call. The log has only what is new in it, and a request that is sent again unchanged adds nothing.
 - **No credentials.** The headers of a model call are not in the log, and anything in an entry that is shaped like an Anthropic key is `[REDACTED]`. Another secret that the agent reads and tells the model is in it, as in the model's view.
 - **Personal data is in it as the agent saw it.** The log stays on your machine. What goes to Langfuse is the form the model saw, with pseudonyms.
-- **Not in it:** the definitions of the tools, requests to count tokens, and requests the PII service refuses before it reads them (over its rate limit, larger than 32 MiB, or when the log has no room).
+- **Not in it:** the definitions of the tools, requests to count tokens, and requests the PII service refuses before it reads them (over its rate limit, larger than 32 MiB, more than 64 MiB open at once, or when the log is full already).
 
 ## Errors
 

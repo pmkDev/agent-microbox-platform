@@ -19,8 +19,9 @@ config:
     protected-mode no
     # Nothing on disk: both are personal data in clear text.
     save ""
-    # Refuse what does not fit instead of forgetting something: then the call that needed the
-    # room fails, not another run's.
+    # Refuse what does not fit instead of forgetting something. The run logs take half of it at
+    # most (MAX_ALL_BYTES in amp_pii_service/run_log_store.py); the rest is for the pseudonyms,
+    # without which no model call goes through.
     maxmemory 384mb
     maxmemory-policy noeviction
 resources:

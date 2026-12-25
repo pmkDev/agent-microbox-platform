@@ -43,7 +43,7 @@ piiService:
 
 resources:
   requests: {cpu: 50m, memory: 64Mi}
-  # A single entry of a run log can be tens of MiB: a large tool result, as JSON.
+  # A single entry of a run log can have 16 MiB: a large tool result, as JSON.
   limits: {memory: 512Mi}
 
 # The microVM backend (backend: microvm). Rendered into the ConfigMap the service reads

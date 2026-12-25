@@ -41,11 +41,13 @@ flowchart LR
       sandbox -- "starts" --> runpod
       fwd --> pii
       rag --> pii
+      sandbox -. "fetches the run logs" .-> pii
       pii --> keyproxy
       keyproxy --> mock
       exporter -. "reads the stored runs" .-> sandbox
       exporter --> monitoring
       rag -. "pseudonymized traces" .-> monitoring
+      pii -. "pseudonymized traces of runs" .-> monitoring
     end
     lite["lite mode: wrangler dev<br>one container per run"]
     ollama["Ollama on an NVIDIA GPU<br>optional upstream"]
