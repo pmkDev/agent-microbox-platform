@@ -5,55 +5,35 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use amp_hop::credential::CredentialFile;
 use amp_hop::messages::{
-    self, HopBody, HopClient, Route, copy_request_headers, refuse, strip_response_headers,
+    self, HopBody, Route, copy_request_headers, refuse, strip_response_headers,
 };
 use amp_hop::request::{Observed, Summary};
 use amp_hop::serve::Hop;
 use http_body_util::BodyExt;
 use hyper::body::Incoming;
-use hyper::header::{HeaderName, HeaderValue};
-use hyper::{Method, Request, Response, StatusCode, Uri};
+use hyper::header::{HeaderMap, HeaderName};
+use hyper::{Request, Response, StatusCode};
 
+use crate::pii_service::{CallError, PiiService};
 use crate::recorder::ProcessRecorder;
 
-/// The header that names the run to the PII service.
-const RUN_ID: HeaderName = HeaderName::from_static("x-run-id");
 /// The PII service's count of PII values it detected in the request. It is logged as
 /// `pii_detections` (the run's PII detection rate is computed from these lines) and
 /// removed: it is the run's record, not the agent's.
 const PII_DETECTIONS: HeaderName = HeaderName::from_static("x-amp-pii-detections");
 
 pub struct Forwarder {
-    pii_service: String,
-    run_id: HeaderValue,
-    token: CredentialFile,
-    client: HopClient,
+    pii_service: Arc<PiiService>,
     recorder: Arc<ProcessRecorder>,
 }
 
 impl Forwarder {
-    /// `run_id` has been validated, so it is a valid header value.
-    pub fn new(
-        pii_service: String,
-        run_id: HeaderValue,
-        token: CredentialFile,
-        client: HopClient,
-        recorder: ProcessRecorder,
-    ) -> Self {
+    pub fn new(pii_service: Arc<PiiService>, recorder: ProcessRecorder) -> Self {
         Self {
             pii_service,
-            run_id,
-            token,
-            client,
             recorder: Arc::new(recorder),
         }
-    }
-
-    pub fn run_id(&self) -> &str {
-        // Built from a validated run id, which is visible ASCII.
-        self.run_id.to_str().unwrap_or_default()
     }
 
     async fn forward(&self, request: Request<Incoming>, started: Instant) -> Response<HopBody> {
@@ -63,31 +43,16 @@ impl Forwarder {
             path: parts.uri.path().to_owned(),
             upstream: "pii-service".to_owned(),
             started,
-            fields: vec![("run_id", self.run_id().into())],
+            fields: vec![("run_id", self.pii_service.run_id().into())],
         };
         let path_and_query = parts
             .uri
             .path_and_query()
-            .map_or(summary.path.as_str(), |pq| pq.as_str());
-        let Ok(uri) = format!("{}{path_and_query}", self.pii_service).parse::<Uri>() else {
-            let response = refuse(
-                StatusCode::BAD_REQUEST,
-                "invalid_request_error",
-                "invalid request target",
-            );
-            summary.log(response.status(), &());
-            return response;
-        };
-        let mut outgoing = Request::new(body);
-        *outgoing.method_mut() = Method::POST;
-        *outgoing.uri_mut() = uri;
-        let headers = outgoing.headers_mut();
-        copy_request_headers(&parts.headers, headers);
-        let (name, value) = self.token.header();
-        headers.insert(name, value);
-        headers.insert(RUN_ID, self.run_id.clone());
+            .map_or(parts.uri.path(), |pq| pq.as_str());
+        let mut headers = HeaderMap::new();
+        copy_request_headers(&parts.headers, &mut headers);
 
-        match self.client.request(outgoing).await {
+        match self.pii_service.post(path_and_query, headers, body).await {
             Ok(response) => {
                 let (mut parts, body) = response.into_parts();
                 let detections = parts
@@ -101,7 +66,16 @@ impl Forwarder {
                 let body = Observed::new(body, (), parts.status, summary);
                 Response::from_parts(parts, body.boxed())
             }
-            Err(_) => {
+            Err(CallError::InvalidTarget) => {
+                let response = refuse(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_request_error",
+                    "invalid request target",
+                );
+                summary.log(response.status(), &());
+                response
+            }
+            Err(CallError::Unreachable) => {
                 let response = refuse(
                     StatusCode::BAD_GATEWAY,
                     "api_error",
@@ -126,9 +100,12 @@ impl Hop for Forwarder {
         // decision.
         match messages::route(&method, &path, true) {
             Route::Forward => self.forward(request, started).await,
-            Route::Refuse(refusal) => {
-                refusal.answer(&method, &path, started, [("run_id", self.run_id().into())])
-            }
+            Route::Refuse(refusal) => refusal.answer(
+                &method,
+                &path,
+                started,
+                [("run_id", self.pii_service.run_id().into())],
+            ),
         }
     }
 }

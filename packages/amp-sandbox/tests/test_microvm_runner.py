@@ -575,6 +575,11 @@ def test_the_agent_gets_the_dummy_key_and_the_forwarder_and_the_task_unchanged(
     assert done.stdout == f"{MODEL_KEY} {MODEL_BASE_URL} its\n"
 
 
+def test_only_the_task_is_started_with_the_task_s_shell() -> None:
+    """The run log takes what is started like this for the task."""
+    assert agent_command("ls").count("/bin/sh") == 1
+
+
 def test_the_agent_gets_the_one_model_of_its_definition(tmp_path: Path) -> None:
     command = agent_command("env", model="claude-haiku-5-5")
 

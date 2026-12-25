@@ -21,6 +21,9 @@ requests. So the service records each call of a run's (:class:`CallRecorder`, en
 Entries hold the conversation in clear text, as the agent sees it: this is the user's own
 log. They never hold a request's or an answer's headers, where every credential of the
 platform's is, and anything in them shaped like an Anthropic key is redacted.
+
+The other source of the log, the reports of the box's process recorder, is in
+:mod:`amp_pii_service.process_records`.
 """
 
 import json
@@ -182,17 +185,13 @@ class CallRecorder:
         return stored
 
     def _text(self, entry: Entry) -> str:
-        ts = datetime.now(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
         call = {} if entry["type"] == "gap" else {"model_call": self._model_call}
-        return _storable(
-            json.dumps(
-                {"ts": ts, **call, **entry},
-                ensure_ascii=False,
-                separators=(",", ":"),
-            )
-        )
+        return stored_form({**call, **entry})
 
 
-def _storable(text: str) -> str:
-    """``text`` without anything shaped like an Anthropic key, and as valid Unicode."""
+def stored_form(entry: Entry) -> str:
+    """``entry`` as it is stored: with the time, as JSON, without anything shaped like an
+    Anthropic key, and as valid Unicode."""
+    ts = datetime.now(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    text = json.dumps({"ts": ts, **entry}, ensure_ascii=False, separators=(",", ":"))
     return _KEY.sub(REDACTED, text).encode("utf-8", "surrogatepass").decode("utf-8", "replace")
