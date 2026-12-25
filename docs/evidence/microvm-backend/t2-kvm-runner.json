@@ -1,10 +1,10 @@
 {
-  "evidence": "T2: the SandboxBackend contract suite, the run pod's tests, scenarios (a), (b), (d), handed-over repositories and the run log against the microVM backend, after ./setup --mode full --no-monitoring on a GitHub-hosted runner with KVM (ubuntu-24.04, 4 vCPUs, 16 GB, /dev/kvm opened to every user)",
+  "evidence": "T2: the SandboxBackend contract suite with the repository config's cases, several toolchains in one box, the run pod's tests, scenarios (a), (b), (d), handed-over repositories and the run log against the microVM backend, after ./setup --mode full --no-monitoring on a GitHub-hosted runner with KVM (ubuntu-24.04, 4 vCPUs, 16 GB, /dev/kvm opened to every user)",
   "command": "KUBECONFIG=<setup's kubeconfig> AMP_KUBECTL='k3s kubectl' uv run --locked pytest -v packages/amp-sandbox/tests/t2_microvm_backend.py",
   "workflow": ".github/workflows/t2-microvm-backend.yml",
-  "workflow_run": "https://github.com/pmkDev/agent-microbox-platform/actions/runs/51762988234",
-  "commit": "47e2599",
-  "summary": "29 passed in 489.74s (0:08:09)",
+  "workflow_run": "https://github.com/pmkDev/agent-microbox-platform/actions/runs/51785888550",
+  "commit": "af570e8",
+  "summary": "38 passed in 595.36s (0:09:55)",
   "tests": [
     {
       "test": "TestMicroVMBackend::test_the_event_file_comes_back",
@@ -64,6 +64,42 @@
     },
     {
       "test": "TestMicroVMBackend::test_destroy_during_exec_ends_the_task",
+      "result": "PASSED"
+    },
+    {
+      "test": "TestMicroVMBackend::test_the_agent_works_with_exactly_the_version_the_config_names",
+      "result": "PASSED"
+    },
+    {
+      "test": "TestMicroVMBackend::test_a_version_that_is_not_offered_ends_the_run_and_lists_what_is",
+      "result": "PASSED"
+    },
+    {
+      "test": "TestMicroVMBackend::test_a_config_that_is_refused_ends_the_run_before_its_agent[unknown]",
+      "result": "PASSED"
+    },
+    {
+      "test": "TestMicroVMBackend::test_a_config_that_is_refused_ends_the_run_before_its_agent[reserved]",
+      "result": "PASSED"
+    },
+    {
+      "test": "TestMicroVMBackend::test_a_config_that_is_refused_ends_the_run_before_its_agent[no-reason]",
+      "result": "PASSED"
+    },
+    {
+      "test": "TestMicroVMBackend::test_a_config_that_is_refused_ends_the_run_before_its_agent[malformed]",
+      "result": "PASSED"
+    },
+    {
+      "test": "TestMicroVMBackend::test_a_limit_with_a_reason_is_in_force_and_on_record",
+      "result": "PASSED"
+    },
+    {
+      "test": "TestMicroVMBackend::test_an_agent_that_changes_the_config_changes_nothing_about_its_own_run",
+      "result": "PASSED"
+    },
+    {
+      "test": "TestRepositoryConfig::test_a_box_has_every_toolchain_and_limit_the_config_names_whatever_the_agent_writes",
       "result": "PASSED"
     },
     {

@@ -30,8 +30,9 @@ Claude (``deploy/upstream.sh claude``) it costs money.
 
 ``amp run --repository`` works on a repository of this machine: it hands one commit over, the
 last one or the one ``--base`` names, without its history (:mod:`amp_cli.handover`). It says
-on stderr which commit that is, and that uncommitted changes are left out. ``--workspace``
-names a repository that the service itself can clone instead.
+on stderr which commit that is, and that uncommitted changes are left out, and shows how to
+write a repository config when that commit has none (:mod:`amp_cli.config_notice`).
+``--workspace`` names a repository that the service itself can clone instead.
 
 ``amp follow`` shows a run's log (:mod:`amp_cli.follow`): everything from its start, then what
 comes until the run ends, and then exits as ``amp run`` does. ``--json`` prints the entries as
@@ -74,9 +75,11 @@ from typing import TextIO, cast
 
 import httpx2
 from amp_common.ids import RUN_ID
+from amp_sandbox.repository_config import RepositoryConfigError
 from amp_sandbox.scenario_workspace import SCENARIO_BASE_COMMIT, SCENARIO_WORKSPACE
 
 from amp_cli.alerts import AlertmanagerError, alert_test, new_test_id
+from amp_cli.config_notice import check_repository_config
 from amp_cli.evidence import main as evidence_main
 from amp_cli.follow import entries_until_the_end, show
 from amp_cli.handover import LocalRepositoryError, find_start_commit, hand_over
@@ -274,7 +277,7 @@ def main(
         if args.command == "follow":
             return _follow(http, args, out, err)
         return _kill(http, args, out, err)
-    except (_RefusedError, LocalRepositoryError) as refused:
+    except (_RefusedError, LocalRepositoryError, RepositoryConfigError) as refused:
         print(f"amp: {refused}", file=err)
         return _EXIT_REFUSED
     except httpx2.TransportError as error:
@@ -447,6 +450,7 @@ def _run(http: httpx2.Client, args: argparse.Namespace, out: TextIO, err: TextIO
         if start.uncommitted:
             changes = "change is" if start.uncommitted == 1 else "changes are"
             print(f"amp: {start.uncommitted} uncommitted {changes} left out", file=err)
+        check_repository_config(start, err)
         body |= {"repository_id": hand_over(http, start, _json), "base_commit": start.commit}
     accepted = cast(dict[str, object], _json(http.post(f"{RUN_INTERFACE}/runs", json=body)))
     if args.no_wait:

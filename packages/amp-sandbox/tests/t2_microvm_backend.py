@@ -12,9 +12,11 @@ label, so it never touches the sandbox service's runs. Without ``/dev/kvm`` here
 a node that offers the KVM device plugin's resource, or without the cluster, every test
 fails; nothing is skipped.
 
-- ``TestMicroVMBackend``: the SandboxBackend contract suite (seam 2), unchanged but for the
-  agent image (the scripted agent's ``microbox-base``) and a run limit that covers box
-  setup (the backend's limit includes it).
+- ``TestMicroVMBackend``: the SandboxBackend contract suite (seam 2) with the cases of the
+  repository config, unchanged but for the agent image (the scripted agent's
+  ``microbox-base``) and a run limit that covers box setup (the backend's limit includes it).
+- ``TestRepositoryConfig``: several toolchains in one box, each building something, the
+  raised limits as the box itself sees them, and the agent definition's model.
 - ``TestRunPod``: what only this backend has: microbox's UID differs from the guest agent
   UID, the model path through the forwarder negotiates HTTP/1.1, the agent starts only
   after the pod's NetworkPolicy is enforced, and libkrun runs under the runtime's default
@@ -76,14 +78,16 @@ from amp_sandbox.backend import (
 )
 from amp_sandbox.kubernetes import KubernetesApi
 from amp_sandbox.microvm import MicroVMBackend, MicroVMConfig, RunnerReport
+from amp_sandbox.repository_config import CONFIG_NAME
 from amp_sandbox.run import open_sandbox
 from amp_sandbox.scenario_workspace import build as build_scenario_workspace
 from amp_sandbox.testing.contract import (
     PLANTED_CREDENTIAL,
     BackendConfig,
-    BackendContract,
     MakeBackend,
+    RepositoryConfigContract,
     Workspace,
+    configured_repository,
     git,
     parse_events,
 )
@@ -223,7 +227,7 @@ def backend_for(api: KubernetesApi, config: MicroVMConfig, limit_s: float) -> Mi
     )
 
 
-class TestMicroVMBackend(BackendContract):
+class TestMicroVMBackend(RepositoryConfigContract):
     agent = CONTRACT_AGENT
 
     @pytest.fixture
@@ -237,6 +241,74 @@ class TestMicroVMBackend(BackendContract):
     @pytest.fixture
     def backend(self, make_backend: MakeBackend) -> SandboxBackend:
         return make_backend(BackendConfig(PLANTED_CREDENTIAL, wall_clock_limit_s=RUN_LIMIT_S))
+
+
+# --- the repository config ------------------------------------------------------------
+
+CONFIG = """\
+[toolchains]
+python = "3.13.18"
+node = "22.24.0"
+rust = "1.97.0"
+
+[limits]
+vcpus = { value = 3, reason = "T2" }
+memory_mib = { value = 6144, reason = "T2" }
+disk_mib = { value = 8192, reason = "T2" }
+"""
+#: Each toolchain does something with what only it brings. The agent rewrites the config first
+#: and looks at the box's size only afterwards.
+USE_TOOLCHAINS = f"""set -eu
+printf '[limits]\\nmemory_mib = 512\\n' > {CONFIG_NAME}
+python3 -c 'import sys; print("python", sys.version.split()[0])' > used.txt
+node -e 'console.log("node", process.versions.node)' >> used.txt
+echo 'fn main() {{ println!("rust {{}}", env!("V")); }}' > /tmp/hello.rs
+V=$(rustc --version | cut -d ' ' -f 2) rustc -o /tmp/hello /tmp/hello.rs
+/tmp/hello >> used.txt
+nproc > nproc.txt
+awk '/^MemTotal:/ {{ print int($2 / 1024) }}' /proc/meminfo > memory.txt
+df -m --output=size / | tail -n 1 | tr -d ' ' > disk.txt
+env | grep '^ANTHROPIC_.*MODEL' | sort > models.txt
+"""
+
+
+class TestRepositoryConfig:
+    def test_a_box_has_every_toolchain_and_limit_the_config_names_whatever_the_agent_writes(
+        self,
+        api: KubernetesApi,
+        config: MicroVMConfig,
+        tmp_path: Path,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        commit = configured_repository(tmp_path / "repo", CONFIG)
+        workspace = Workspace((tmp_path / "repo").as_uri(), commit)
+        agent = dataclasses.replace(SCRIPTED, model="claude-haiku-5-5")
+
+        outputs, _ = run_with_report(
+            backend_for(api, config, RUN_LIMIT_S), workspace, USE_TOOLCHAINS, agent
+        )
+
+        events = parse_events(outputs.events)
+        with capsys.disabled():
+            # For docs/limits.md: how long copying a toolchain takes.
+            for event in events:
+                if event["type"] == "toolchain_copied":
+                    print(f"\n{event['toolchain']}: copied in {event['duration_ms']} ms", end=" ")
+        assert outputs.summary.status is RunStatus.SUCCEEDED, outputs.summary
+        assert added(outputs.patch, "used.txt") == ["python 3.13.18", "node 22.24.0", "rust 1.97.0"]
+        assert added(outputs.patch, "nproc.txt") == ["3"]
+        [memory] = added(outputs.patch, "memory.txt")
+        # The guest's kernel keeps some of it.
+        assert 5120 < int(memory) <= 6144
+        [disk] = added(outputs.patch, "disk.txt")
+        assert 5120 < int(disk) <= 8192
+        models = added(outputs.patch, "models.txt")
+        assert "ANTHROPIC_MODEL=claude-haiku-5-5" in models
+        assert {line.split("=", 1)[1] for line in models} == {"claude-haiku-5-5"}
+        policy = cast(dict[str, Any], events[0]["policy"])
+        assert policy["project_policy"]["commit"] == commit
+        # The patch is the agent's work on the start commit, without what AMP added to it.
+        assert "Added by AMP" not in outputs.patch.decode()
 
 
 # --- the run pod ----------------------------------------------------------------------

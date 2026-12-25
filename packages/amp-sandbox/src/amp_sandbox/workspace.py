@@ -9,6 +9,7 @@
 - :func:`workspace_bundle` is what a backend starts from: the bundle the caller handed over,
   or one of the repository the run names. Fetching that one has a time limit too, and never
   reads a bundle: a repository on this machine is a directory.
+- :func:`read_start_file` reads one file of the start commit, for the platform itself.
 - :func:`unpack_start_commit` checks a bundle out. A bundle is untrusted: its objects are
   checked by git (no ``..``, ``.git`` or absolute path, no special file, no path twice), a
   commit that would unpack to more than the limits is refused before a file is written, and
@@ -39,7 +40,7 @@ from amp_sandbox.backend import BackendError, RunRequest, SandboxGoneError
 #: The one ref of a bundle: the run's base commit.
 BASE_REF = "refs/amp/base"
 #: What a workspace may unpack to. The box's disk (5 GiB by default) holds it twice, and
-#: the run pod's volume (12 GiB) as often again.
+#: the run pod's volume (24 GiB) as often again.
 MAX_UNPACKED_BYTES = 1024 * 1024 * 1024
 MAX_FILES = 200_000  # directories included
 #: How long unpacking may take. In lite mode the service gives up on a start after 300 s, and
@@ -47,6 +48,8 @@ MAX_FILES = 200_000  # directories included
 MAX_UNPACK_SECONDS = 240
 #: How long fetching a run's ``workspace_repository`` and packing its start commit may take.
 MAX_FETCH_SECONDS = 240
+#: How long reading one file of the start commit may take.
+MAX_READ_SECONDS = 30
 #: Linux opens no longer path (PATH_MAX), and the work on a path grows faster than its length.
 _MAX_PATH_BYTES = 4096
 
@@ -68,6 +71,10 @@ class BundleError(BackendError):
 
 class WorkspaceTooLargeError(BackendError):
     """The start commit is more, or more work, than a run may ask for."""
+
+
+class StartFileError(BackendError):
+    """A file of the start commit that the platform reads is not one it may read."""
 
 
 class _Limit:
@@ -204,6 +211,65 @@ def unpack_start_commit(
     _git(git_dir, "checkout", "--quiet", "--detach", commit, work_tree=work_tree, limit=limit)
 
 
+def read_start_file(
+    git_dir: Path,
+    commit: str,
+    name: str,
+    *,
+    max_bytes: int,
+    max_seconds: float = MAX_READ_SECONDS,
+    stopped: threading.Event | None = None,
+) -> bytes | None:
+    """The file ``name`` at the root of ``commit``, from git's objects and never from a working
+    tree; None when the commit has none. Raises :class:`StartFileError` for a link, a directory
+    or a submodule, and for a file of more than ``max_bytes``."""
+    limit = _Limit(max_seconds, f"reading {name} of the start commit", stopped)
+    entry = "--format=%(objectmode) %(objectsize) %(objectname)"
+    # Reading the commit first: ls-tree says nothing of a path that is not there.
+    listed = _output(
+        git_dir, "ls-tree", "--full-tree", "-z", entry, commit, "--", name, limit=limit
+    )
+    if not listed:
+        return None
+    mode, size, blob = listed.decode("ascii").rstrip("\0").split(" ")
+    if mode not in ("100644", "100755"):
+        raise StartFileError(f"{name} must be a regular file, not a link or a directory")
+    if int(size) > max_bytes:
+        raise StartFileError(f"{name} is {size} bytes, larger than the limit of {max_bytes}")
+    return _output(git_dir, "cat-file", "blob", blob, limit=limit)
+
+
+def commit_with_file(git_dir: Path, work_tree: Path, commit: str, name: str, content: bytes) -> str:
+    """Commit ``commit`` with the file ``name`` at its root set to ``content``, in the checkout
+    that :func:`unpack_start_commit` made of it, and check it out. Returns the new commit, which
+    has no parent and exists in this repository only."""
+    limit = _Limit(MAX_UNPACK_SECONDS, "committing the start commit's policy")
+    (git_dir / "amp-file").write_bytes(content)
+    file = str((git_dir / "amp-file").absolute())
+    blob = _output(git_dir, "hash-object", "-w", "--no-filters", file, limit=limit)
+    entry = f"100644,{blob.decode('ascii').strip()},{name}"
+    _git(git_dir, "update-index", "--add", "--cacheinfo", entry, work_tree=work_tree, limit=limit)
+    tree = _output(git_dir, "write-tree", limit=limit).decode("ascii").strip()
+    identity = ("-c", "user.name=AMP", "-c", "user.email=amp@invalid")
+    message = f"{commit} with AMP's {name}"
+    made = _output(git_dir, *identity, "commit-tree", tree, "-m", message, limit=limit)
+    derived = made.decode("ascii").strip()
+    checkout = ("checkout", "--quiet", "--force", "--detach", derived)
+    _git(git_dir, *checkout, work_tree=work_tree, limit=limit)
+    return derived
+
+
+def patch_applies(git_dir: Path, commit: str, patch: Path) -> bool:
+    """Whether ``patch`` applies to ``commit``. Replaces the index of the repository."""
+    limit = _Limit(MAX_UNPACK_SECONDS, "checking the patch")
+    _git(git_dir, "read-tree", commit, limit=limit)
+    try:
+        _git(git_dir, "apply", "--cached", "--check", str(patch.absolute()), limit=limit)
+    except GitError:
+        return False
+    return True
+
+
 def remove_directory(directory: Path) -> None:
     """Delete a directory of the hand-over storage, if it is there. Raises OSError."""
     with contextlib.suppress(FileNotFoundError):
@@ -270,36 +336,47 @@ def _environment(home: Path) -> dict[str, str]:
 
 
 def _git(git_dir: Path, *args: str, work_tree: Path | None = None, limit: _Limit) -> None:
-    step = next(arg for arg in args if arg != "-c" and "=" not in arg)
     cwd = git_dir.parent if work_tree is None else work_tree
-    _run(_command(git_dir, args, work_tree), step, cwd, git_dir.parent, limit)
+    _run(_command(git_dir, args, work_tree), _step(args), cwd, git_dir.parent, limit)
 
 
-def _run(command: list[str], step: str, cwd: Path, home: Path, limit: _Limit) -> None:
-    """Run a git command that says nothing, until ``limit``."""
+def _step(args: tuple[str, ...]) -> str:
+    """The git command in ``args``, for a message."""
+    return next(arg for arg in args if arg != "-c" and "=" not in arg)
+
+
+def _output(git_dir: Path, *args: str, limit: _Limit) -> bytes:
+    """What a git command that says little prints."""
+    return _run(_command(git_dir, args, None), _step(args), git_dir.parent, git_dir.parent, limit)
+
+
+def _run(command: list[str], step: str, cwd: Path, home: Path, limit: _Limit) -> bytes:
+    """Run a git command, until ``limit``; what it printed, which is held in memory."""
     process = subprocess.Popen(  # noqa: S603 - fixed git arguments
         command,
         cwd=cwd,
         env=_environment(home),
         stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         start_new_session=True,
     )
     try:
-        stderr = _wait(process, limit)
+        stdout, stderr = _wait(process, limit)
     finally:
         _end(process)
     if process.returncode != 0:
         raise GitError(f"git {step} failed: {stderr.decode(errors='replace').strip()}")
+    return stdout
 
 
-def _wait(process: "subprocess.Popen[bytes]", limit: _Limit) -> bytes:
-    """What ``process`` wrote to its stderr, if that is a pipe, once it has ended."""
+def _wait(process: "subprocess.Popen[bytes]", limit: _Limit) -> tuple[bytes, bytes]:
+    """What ``process`` wrote to its stdout and stderr, if they are pipes, once it has
+    ended."""
     while True:
         limit.check()
         with contextlib.suppress(subprocess.TimeoutExpired):
-            return process.communicate(timeout=_POLL_S)[1]
+            return process.communicate(timeout=_POLL_S)
 
 
 @contextlib.contextmanager
@@ -346,5 +423,6 @@ def _end(process: "subprocess.Popen[bytes]") -> None:
         with contextlib.suppress(ProcessLookupError):
             os.killpg(process.pid, signal.SIGKILL)
         process.wait()
-    if process.stderr is not None:
-        process.stderr.close()
+    for pipe in (process.stdout, process.stderr):
+        if pipe is not None:
+            pipe.close()

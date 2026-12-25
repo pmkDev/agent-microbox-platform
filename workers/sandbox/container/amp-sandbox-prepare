@@ -62,5 +62,12 @@ if [ "$counted" = 5 ]; then
   echo "amp-sandbox-prepare: the workspace unpacks to more than 1073741824 bytes or 200000 files and directories" >&2
 fi
 [ "$counted" = 0 ] || exit "$counted"
+# Lite mode has no toolchains and no limits to set (ADR-0018), and a run must not go on as if
+# it had. The Worker knows this exit code.
+config=$(g ls-tree --name-only "$base" -- .amp.toml)
+if [ -n "$config" ]; then
+  echo "the repository has an .amp.toml, and lite mode offers no toolchains or limits yet: start the run in full mode, or from a commit without the file" >&2
+  exit 6
+fi
 g -c advice.detachedHead=false checkout --quiet --detach "$base"
 chown -R agent:agent /workspace

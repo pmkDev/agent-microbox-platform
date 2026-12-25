@@ -43,8 +43,11 @@ class RunStatus(IntEnum):
     LIMIT_REACHED = 5
     PATCH_REJECTED = 6
     AGENT_FAILED = 7
+    HOOK_BLOCKED = 8
     IMAGE_REJECTED = 9
     LOGIN_STATE_FOUND = 10
+    TOOLCHAIN_REJECTED = 11
+    PACKAGES_REJECTED = 12
 
     @property
     def label(self) -> str:
@@ -60,6 +63,8 @@ class AgentDefinition:
     image: str
     profiles: tuple[str, ...]
     secret_source: str
+    #: The one model the agent works with; None for an agent that names its own, or none.
+    model: str | None = None
 
 
 @dataclass(frozen=True)
@@ -165,7 +170,17 @@ class RunOutputs:
 
 
 class BackendError(Exception):
-    """A backend step failed. The run ends as ``internal_error``."""
+    """A backend step failed. The run ends as ``internal_error``, unless it is a
+    :class:`RunRefusedError`."""
+
+
+class RunRefusedError(BackendError):
+    """The run was refused before its agent started, for what it asks for: it ends with
+    ``status`` instead of ``internal_error``."""
+
+    def __init__(self, status: RunStatus, message: str) -> None:
+        super().__init__(message)
+        self.status = status
 
 
 class SandboxGoneError(BackendError):
@@ -182,6 +197,10 @@ class SandboxBackend(Protocol):
 
     def start(self, request: RunRequest) -> SandboxId:
         """Create a sandbox holding the workspace at the base commit.
+
+        The base commit's repository config (:mod:`amp_sandbox.repository_config`) decides the
+        toolchains and limits. A config that is refused ends the run before its agent starts:
+        with :class:`RunRefusedError` here, or in the run's summary.
 
         A start that fails leaves no sandbox behind. What the backend itself does with the
         workspace is bounded in time, and ends with :class:`SandboxGoneError` once the

@@ -49,6 +49,8 @@ STATUSES = (
     "patch_rejected",
     "image_rejected",
     "login_state_found",
+    "toolchain_rejected",
+    "packages_rejected",
     "internal_error",
 )
 DENIAL_KINDS = ("dns", "tcp")

@@ -69,6 +69,8 @@ interface SandboxProps {
 const CA_PATH = "/etc/cloudflare/certs/cloudflare-containers-ca.crt";
 const AGENT_USER = "agent";
 const WORKSPACE = "/workspace";
+/** How amp-sandbox-prepare says that the repository has a repository config (.amp.toml). */
+const REPOSITORY_CONFIG_EXIT = 6;
 const MAX_PATCH_BYTES = 16 * 1024 * 1024;
 // A container without a request for longer than the longest run plus this is stopped.
 const INACTIVITY_MARGIN_MS = 10 * 60 * 1000;
@@ -141,7 +143,7 @@ interface ExecRecord extends ExecOutcome {
   wallClockLimitMs: number;
 }
 
-export type Result<T> = { ok: true; value: T } | { ok: false; error: "gone" | "conflict" | "start_failed"; message: string };
+export type Result<T> = { ok: true; value: T } | { ok: false; error: "gone" | "conflict" | "start_failed" | "repository_config"; message: string };
 
 /** The model requests the PII service scanned for a run, and the PII values it detected. */
 export interface PiiCounts {
@@ -207,6 +209,10 @@ export class RunSandbox extends DurableObject<Env> {
       await this.#container.interceptAllOutboundHttp(this.#exports.DeniedOutbound(props));
       await this.#container.setInactivityTimeout(MAX_WALL_CLOCK_LIMIT_MS + INACTIVITY_MARGIN_MS);
       const prepared = await this.#run(["/usr/local/bin/amp-sandbox-prepare", request.baseCommit], "root", "/", {}, request.bundle);
+      if (prepared.exitCode === REPOSITORY_CONFIG_EXIT) {
+        await this.destroy();
+        return { ok: false, error: "repository_config", message: prepared.stderr.trim().slice(-2000) };
+      }
       if (prepared.exitCode !== 0) {
         throw new Error(`the workspace could not be prepared: ${prepared.stderr.slice(-2000)}`);
       }

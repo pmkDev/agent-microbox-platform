@@ -16,16 +16,18 @@ Two commands, both in the runner image (``packages/amp-sandbox/Dockerfile.microv
     the untrusted workspace bundle out at the base commit
     (:func:`amp_sandbox.workspace.unpack_start_commit`), waits for the forwarder on the pod's
     loopback, and runs ``microbox run`` with the agent definition's image and profiles,
-    ``--base`` the base commit and the task. The sandbox service's wall-clock limit covers
-    the whole run, setup included: when it is reached the runner kills microbox and
-    destroys the box with ``microbox stop --all``. It prints one result line on stdout
-    (:data:`RESULT_MARKER`), which the backend reads from the container's log.
+    ``--base`` the base commit and the task. The base commit's repository config
+    (:mod:`amp_sandbox.repository_config`) adds the toolchains and the box's limits; one that is
+    refused ends the run as ``policy_rejected`` before microbox starts. The sandbox service's
+    wall-clock limit covers the whole run, setup included: when it is reached the runner kills
+    microbox and destroys the box with ``microbox stop --all``. It prints one result line on
+    stdout (:data:`RESULT_MARKER`), which the backend reads from the container's log.
 
 The event file is microbox's, with one change: every record's ``run_id`` is AMP's run id,
 and microbox's own id moves to ``microbox_run_id`` (additive, the schema version stays).
-When the runner itself ends the run (its UID guard, a failed checkout, the wall-clock
-limit), it writes the records microbox would have written, ``limit_reached`` and
-``run_finished``, marked ``"recorded_by": "amp-microvm-runner"``.
+When the runner itself ends the run (its UID guard, a failed checkout, a refused repository
+config, the wall-clock limit), it writes the records microbox would have written,
+``limit_reached`` and ``run_finished``, marked ``"recorded_by": "amp-microvm-runner"``.
 """
 
 import argparse
@@ -40,6 +42,8 @@ import ssl
 import subprocess
 import sys
 import time
+import tomllib
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -47,8 +51,23 @@ from typing import cast
 
 from amp_common.ids import DUMMY_CREDENTIAL
 
-from amp_sandbox.backend import BackendError
-from amp_sandbox.workspace import unpack_start_commit
+from amp_sandbox.backend import BackendError, RunStatus
+from amp_sandbox.repository_config import (
+    CONFIG_NAME,
+    DEFAULT_LIMITS,
+    BoxLimit,
+    RepositoryConfig,
+    RepositoryConfigError,
+    check_limits,
+    read_repository_config,
+)
+from amp_sandbox.workspace import (
+    StartFileError,
+    commit_with_file,
+    patch_applies,
+    read_start_file,
+    unpack_start_commit,
+)
 
 #: The line the result is printed on: this prefix, then base64 of the result JSON.
 RESULT_MARKER = "AMP-MICROVM-RESULT "
@@ -76,6 +95,9 @@ FORWARDER_NAME = "host.microsandbox.internal"
 #: What the agent in the box sees: the dummy key, and the forwarder as its model API.
 MODEL_KEY = DUMMY_CREDENTIAL
 MODEL_BASE_URL = "https://host.microsandbox.internal:8443"
+#: microbox's project policy: the only place it takes a run's limits from.
+MICROBOX_POLICY = ".microbox.toml"
+_MAX_POLICY_BYTES = 1024 * 1024
 RECORDED_BY = "amp-microvm-runner"
 EVENT_SCHEMA_VERSION = 1
 
@@ -83,6 +105,17 @@ _FORWARDER_WAIT_S = 60.0
 _STOP_TIMEOUT_S = 90.0
 _EXIT_INTERNAL_ERROR = 1
 _EXIT_LIMIT_REACHED = 5
+
+#: The names under which Claude Code asks for a model (its docs, model configuration): the
+#: session's, what each alias means, and the one for its helpers, new and deprecated.
+_MODEL_VARIABLES = (
+    "ANTHROPIC_MODEL",
+    "ANTHROPIC_DEFAULT_FABLE_MODEL",
+    "ANTHROPIC_DEFAULT_OPUS_MODEL",
+    "ANTHROPIC_DEFAULT_SONNET_MODEL",
+    "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+    "ANTHROPIC_SMALL_FAST_MODEL",
+)
 
 
 def _now() -> str:
@@ -142,6 +175,10 @@ class RunInput:
     profiles: tuple[str, ...]
     agent_uid: int
     wall_clock_limit_ms: int
+    #: The highest limits a repository config can set.
+    max_limits: Mapping[str, int] = field(default_factory=lambda: dict(DEFAULT_LIMITS))
+    #: The agent definition's one model.
+    model: str | None = None
 
     @classmethod
     def load(cls, path: Path) -> "RunInput":
@@ -166,6 +203,16 @@ class RunInput:
             value = values[name]
             if type(value) is not int or value < 0:
                 raise ValueError(f"{name} must be a non-negative integer")
+        model = document["model"]
+        if model is not None and (not isinstance(model, str) or not model):
+            raise ValueError("model must be null or a non-empty string")
+        max_limits = document["max_limits"]
+        if (
+            not isinstance(max_limits, dict)
+            or set(cast(dict[str, object], max_limits)) != set(DEFAULT_LIMITS)
+            or not all(type(v) is int for v in cast(dict[str, object], max_limits).values())
+        ):
+            raise ValueError(f"max_limits must have an integer for each of {list(DEFAULT_LIMITS)}")
         return cls(
             run_id=cast(str, values["run_id"]),
             base_commit=cast(str, values["base_commit"]),
@@ -174,6 +221,8 @@ class RunInput:
             profiles=tuple(cast(list[str], profiles)),
             agent_uid=cast(int, values["agent_uid"]),
             wall_clock_limit_ms=cast(int, values["wall_clock_limit_ms"]),
+            max_limits=cast(dict[str, int], max_limits),
+            model=model,
         )
 
 
@@ -309,15 +358,42 @@ done"""
 ACTIVITY_EVERY_S = 20
 
 
-def agent_command(task: str, *, every_s: float = ACTIVITY_EVERY_S, proc: str = "/proc") -> str:
-    """The command microbox runs in the box: the task, with the dummy key and the forwarder,
-    and :data:`_ACTIVITY` next to it. It exits as the task does."""
+def agent_command(
+    task: str,
+    *,
+    model: str | None = None,
+    every_s: float = ACTIVITY_EVERY_S,
+    proc: str = "/proc",
+) -> str:
+    """The command microbox runs in the box: the task, with the dummy key, the forwarder and
+    the agent's ``model``, and :data:`_ACTIVITY` next to it. It exits as the task does."""
+    models = (
+        ""
+        if model is None
+        else "".join(f" {name}={shlex.quote(model)}" for name in _MODEL_VARIABLES)
+    )
     return (
         f"(\n{_ACTIVITY.format(every_s=every_s, proc=proc)}\n) </dev/null &\n"
-        f"ANTHROPIC_API_KEY={MODEL_KEY} ANTHROPIC_BASE_URL={MODEL_BASE_URL}"
+        f"ANTHROPIC_API_KEY={MODEL_KEY} ANTHROPIC_BASE_URL={MODEL_BASE_URL}{models}"
         f" /bin/sh -c {shlex.quote(task)}\n"
         "status=$?; kill $! 2>/dev/null; exit $status"
     )
+
+
+def limits_policy(limits: tuple[BoxLimit, ...]) -> str:
+    """``limits`` as microbox's project policy states them."""
+
+    def text(value: str) -> str:
+        # A JSON string is a TOML basic string but for DEL, which TOML wants escaped.
+        return json.dumps(value, ensure_ascii=False).replace("\x7f", "\\u007f")
+
+    lines = [
+        f"{limit.name} = {limit.value}"
+        if limit.reason is None
+        else f"{limit.name} = {{ value = {limit.value}, reason = {text(limit.reason)} }}"
+        for limit in limits
+    ]
+    return "\n".join([f"# Added by AMP from {CONFIG_NAME}.", "[limits]", *lines, ""])
 
 
 class Runner:
@@ -354,6 +430,9 @@ class Runner:
         self.repo = work_dir / "repo"
         self.events_dir = work_dir / "out"
         self.state_dir = work_dir / "state"
+        self.config = RepositoryConfig()
+        #: The commit microbox starts from: the start commit, or it with the config's limits.
+        self.microbox_base = run.base_commit
         self.outcome = Outcome(run.run_id, runner_uid=self.uid)
         self.started = time.monotonic()
 
@@ -374,6 +453,11 @@ class Runner:
             return self.outcome
         try:
             self._prepare()
+            self._configure()
+        except RepositoryConfigError as error:
+            refused = RunStatus.POLICY_REJECTED
+            self.outcome.finish(refused.label, int(refused), str(error), self.elapsed_ms())
+            return self.outcome
         except (OSError, BackendError) as error:
             self.outcome.finish(
                 "internal_error",
@@ -423,6 +507,32 @@ class Runner:
             self.bundle, self.run.base_commit, git_dir=self.repo / ".git", work_tree=self.repo
         )
 
+    def _configure(self) -> None:
+        """Read the start commit's repository config, before anything of the run has started.
+        Raises :class:`RepositoryConfigError`."""
+        git_dir, start = self.repo / ".git", self.run.base_commit
+        self.config = read_repository_config(git_dir, start) or RepositoryConfig()
+        check_limits(self.config, self.run.max_limits)
+        if not self.config.limits:
+            return
+        # microbox has no option for limits: it reads them from the project policy of the
+        # commit it starts from. So it gets a commit that is the start commit with that policy,
+        # made here and gone with the pod.
+        try:
+            policy = read_start_file(git_dir, start, MICROBOX_POLICY, max_bytes=_MAX_POLICY_BYTES)
+            text = (policy or b"").decode("utf-8")
+            existing = tomllib.loads(text)
+        except (StartFileError, ValueError, RecursionError) as e:
+            raise RepositoryConfigError(
+                f"its limits cannot be added to {MICROBOX_POLICY}: {e}"
+            ) from e
+        if "limits" in existing:
+            raise RepositoryConfigError(
+                f"{MICROBOX_POLICY} sets limits too; keep them in one of the two files"
+            )
+        content = f"{text}\n{limits_policy(self.config.limits)}".encode()
+        self.microbox_base = commit_with_file(git_dir, self.repo, start, MICROBOX_POLICY, content)
+
     def _forwarder_listens(self) -> bool:
         """The forwarder answers: a TLS handshake as the runtime makes it, verified for the
         host-service name against the forwarder's CA (a plain connection where there is no
@@ -445,12 +555,19 @@ class Runner:
             time.sleep(0.5)
 
     def microbox_command(self) -> list[str]:
-        command = [self.microbox, "run", "--task", agent_command(self.run.task)]
+        command = [
+            self.microbox,
+            "run",
+            "--task",
+            agent_command(self.run.task, model=self.run.model),
+        ]
         for profile in self.run.profiles:
             command += ["--profile", profile]
+        for toolchain in self.config.toolchains:
+            command += ["--toolchain", str(toolchain)]
         return [
             *command,
-            "--base", self.run.base_commit,
+            "--base", self.microbox_base,
             "--image", self.run.microbox_image,
             "--events-dir", str(self.events_dir),
             "--state-dir", str(self.state_dir),
@@ -476,10 +593,10 @@ class Runner:
         summary = _json_object(stdout)
         self.outcome.microbox = {"exit_code": process.returncode, "summary": summary}
         events_file = summary.get("events_file") if summary else None
-        self.outcome.events = relabel(self._read_events(events_file), self.run.run_id)
+        self.outcome.events = self._relabel(self._read_events(events_file))
         patch_file = summary.get("patch_file") if summary else None
         if isinstance(patch_file, str) and summary and summary.get("status") == "succeeded":
-            self.outcome.patch = self._resolve(patch_file).read_bytes()
+            self._take_patch(self._resolve(patch_file))
         if not any(e.get("type") == "run_finished" for e in self.outcome.events):
             self.outcome.finish(
                 "internal_error",
@@ -487,6 +604,36 @@ class Runner:
                 f"microbox exited {process.returncode} without a run_finished event",
                 self.elapsed_ms(),
             )
+
+    def _take_patch(self, patch: Path) -> None:
+        """Keep the box's patch, which must be one against the run's start commit."""
+        start = self.run.base_commit
+        if self.microbox_base == start or patch_applies(self.repo / ".git", start, patch):
+            self.outcome.patch = patch.read_bytes()
+            return
+        self.outcome.events = [e for e in self.outcome.events if e.get("type") != "run_finished"]
+        rejected = RunStatus.PATCH_REJECTED
+        self.outcome.finish(
+            rejected.label,
+            int(rejected),
+            f"the patch does not apply to the start commit: the agent changed {MICROBOX_POLICY},"
+            f" to which AMP had added the limits of {CONFIG_NAME}",
+            self.elapsed_ms(),
+        )
+
+    def _relabel(self, event_file: bytes) -> list[dict[str, object]]:
+        """:func:`relabel`; and the policy's commit is the run's start commit, with the one
+        AMP made of it for microbox as ``microbox_commit``."""
+        records = relabel(event_file, self.run.run_id)
+        if self.microbox_base != self.run.base_commit:
+            for record in records:
+                policy = record.get("policy")
+                if isinstance(policy, dict):
+                    cast(dict[str, object], policy)["project_policy"] = {
+                        "commit": self.run.base_commit,
+                        "microbox_commit": self.microbox_base,
+                    }
+        return records
 
     def _limit_reached(self, process: "subprocess.Popen[bytes]") -> None:
         with contextlib.suppress(ProcessLookupError, PermissionError):
@@ -507,7 +654,7 @@ class Runner:
         }
         written = sorted(self.events_dir.glob("*.jsonl"))
         if written:
-            records = relabel(written[0].read_bytes(), self.run.run_id)
+            records = self._relabel(written[0].read_bytes())
             # A record microbox did not finish writing when it was killed is dropped.
             self.outcome.events = [e for e in records if e.get("type") != "run_finished"]
         limit_ms = self.run.wall_clock_limit_ms

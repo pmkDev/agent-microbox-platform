@@ -19,6 +19,7 @@ from typing import Any
 
 import pytest
 from amp_sandbox.backend import AgentDefinition, BackendError, RunRequest, SandboxGoneError
+from amp_sandbox.repository_config import CONFIG_NAME, EXAMPLE
 from amp_sandbox.testing.contract import git
 from amp_sandbox.workspace import (
     MAX_FILES,
@@ -470,6 +471,7 @@ def test_a_kill_ends_the_unpacking(slow: tuple[Path, str], tmp_path: Path) -> No
 # --- The same in lite mode's container ----------------------------------------------------
 
 PREPARE = Path(__file__).parents[3] / "workers/sandbox/container/amp-sandbox-prepare"
+WORKER = Path(__file__).parents[3] / "workers/sandbox/src/index.ts"
 
 
 def test_lite_modes_box_unpacks_no_more_than_full_modes() -> None:
@@ -544,6 +546,21 @@ def test_lite_modes_box_checks_out_the_start_commit(
 
     assert lite_box.prepare(tmp_path / "w.bundle", start) == (0, "")
     assert (lite_box.work / "src" / "main.py").read_text() == "print('hello')\n"
+
+
+def test_lite_modes_box_refuses_a_repository_with_a_config(
+    lite_box: LiteBox, repo: Path, tmp_path: Path
+) -> None:
+    (repo / CONFIG_NAME).write_text(EXAMPLE)
+    start = commit(repo, "configured")
+    pack(repo, start, tmp_path / "w.bundle")
+
+    code, stderr = lite_box.prepare(tmp_path / "w.bundle", start)
+
+    assert code == 6
+    assert f"REPOSITORY_CONFIG_EXIT = {code};" in WORKER.read_text(encoding="utf-8")
+    assert f"has an {CONFIG_NAME}, and lite mode offers no toolchains or limits yet" in stderr
+    assert not any(lite_box.work.iterdir())
 
 
 def test_lite_modes_box_gives_up_a_bundle_that_takes_too_long(

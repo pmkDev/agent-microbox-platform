@@ -4,10 +4,13 @@
 
 # profiles are agent-microbox profiles of the pinned release: amp-forwarder opens only the
 # host service on the pod's loopback, the forwarder (its configuration.md).
+# model fixes the one Claude model the agent works with, its helpers and subagents included
+# (docs/sandbox-service.md); without it Claude Code picks one itself, at that one's price.
 [agents.claude-code]
 image = "microbox-claude"
 profiles = ["amp-forwarder"]
 secret_source = "key-proxy"
+model = "claude-haiku-5-5"
 
 # The scenarios' scripted agents (amp run forbidden-host | key-hunt | coding-task): shell
 # scripts as the task, no model credential of their own. In lite mode the Worker runs them
