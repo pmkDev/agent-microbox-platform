@@ -1,5 +1,6 @@
 """Driving a run through a SandboxBackend, with destroy on every exit path."""
 
+import dataclasses
 from collections.abc import Generator
 from contextlib import contextmanager
 
@@ -10,6 +11,20 @@ from amp_sandbox.backend import (
     SandboxGoneError,
     SandboxId,
 )
+
+
+@contextmanager
+def with_packages(backend: SandboxBackend, request: RunRequest) -> Generator[RunRequest]:
+    """``request`` with the packages its lockfiles name, for all the sandboxes of one run. They
+    are deleted however the block ends."""
+    packages = backend.fetch_packages(request)
+    if packages is None:
+        yield request
+        return
+    try:
+        yield dataclasses.replace(request, packages=packages)
+    finally:
+        backend.remove_packages(packages)
 
 
 @contextmanager

@@ -15,8 +15,13 @@ from typing import Any, cast
 import pytest
 from amp_charts import Address, Pod, Policies, Renderer, helm_binary, state_values, workload_pods
 from amp_charts.render import DEPLOY
-from amp_sandbox.backend import AgentDefinition, RunRequest
-from amp_sandbox.microvm import MicroVMConfig, job_manifest, new_sandbox_id
+from amp_sandbox.backend import AgentDefinition, PackagesId, RunRequest
+from amp_sandbox.microvm import (
+    MicroVMConfig,
+    fetch_job_manifest,
+    job_manifest,
+    new_sandbox_id,
+)
 
 API = Address("10.0.0.4")
 API_PORT = 6443
@@ -215,6 +220,43 @@ def test_the_pod_of_a_check_box_reaches_public_https_and_no_model_path(
         (NODE, 443),
     ]:
         assert not policies.connects(pod, destination, port), (destination, port)
+
+
+def fetch_pod(config: MicroVMConfig) -> Pod:
+    job = cast(Manifest, fetch_job_manifest(config, PackagesId("pkg-0123456789abcdef")))
+    labels = cast(dict[str, str], job["spec"]["template"]["metadata"]["labels"])
+    return Pod("package-fetch", config.namespace, labels)
+
+
+def test_the_package_fetch_reaches_public_https_and_nothing_else(
+    manifests: list[Manifest], config: MicroVMConfig
+) -> None:
+    policies = Policies(manifests)
+    pod = fetch_pod(config)
+
+    assert policies.connects(pod, OUTSIDE, 443)
+    assert not policies.connects(pod, OUTSIDE, 80)
+    assert not policies.connects(pod, API, API_PORT)
+    # Every pod of every chart: no way to a model, and no service of the cluster.
+    for name, other in workload_pods(manifests).items():
+        for port in (80, 443, 5432, 6379, 6443, 8080, 9090):
+            assert not policies.connects(pod, other, port), (name, port)
+    # The node, clusters' pod and service ranges, the metadata address, and the rest of what
+    # is not public.
+    for address in [
+        *(NODE.ip, "10.42.0.9", "10.43.0.1", "169.254.169.254", "192.168.1.1", "172.16.0.1"),
+        *("100.64.0.1", "127.0.0.1", "0.0.0.1", "192.0.0.1", "198.18.0.1", "224.0.0.1"),
+        *("192.0.2.1", "198.51.100.1", "203.0.113.1", "240.0.0.1", "255.255.255.255"),
+    ]:
+        assert not policies.connects(pod, Address(address), 443), address
+
+
+def test_no_pod_can_connect_to_the_package_fetch(
+    manifests: list[Manifest], config: MicroVMConfig
+) -> None:
+    policies = Policies(manifests)
+    for other in [run_pod(config), *workload_pods(manifests).values()]:
+        assert not policies.connects(other, fetch_pod(config), 8080)
 
 
 def test_with_the_microvm_backend_the_sandbox_service_reaches_the_api_server_and_pii_service(

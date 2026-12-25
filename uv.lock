@@ -253,10 +253,14 @@ version = "0.1.0"
 source = { editable = "packages/amp-sandbox" }
 dependencies = [
     { name = "amp-common" },
+    { name = "packaging" },
 ]
 
 [package.metadata]
-requires-dist = [{ name = "amp-common", editable = "packages/amp-common" }]
+requires-dist = [
+    { name = "amp-common", editable = "packages/amp-common" },
+    { name = "packaging", specifier = ">=26,<27" },
+]
 
 [[package]]
 name = "amp-sandbox-service"

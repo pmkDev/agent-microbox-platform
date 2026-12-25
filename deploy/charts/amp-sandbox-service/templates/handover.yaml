@@ -6,7 +6,9 @@
 # One directory of the node (created by ./setup, deploy/microvm.sh), which two namespaces
 # claim, because a claim cannot be used from another one: here the service writes, and in the
 # run namespace each run pod mounts the one directory in it that belongs to its run,
-# read-only (amp_sandbox.microvm.job_manifest). A hostPath volume, because k3s's local-path
+# read-only (amp_sandbox.microvm.job_manifest). The pod of a package fetch writes into one of
+# its own (fetch_job_manifest, ADR-0020); the access modes only match a claim with its volume,
+# the mounts and the directories' modes decide who writes. A hostPath volume, because k3s's local-path
 # gives every claim a directory of its own. The size is a formality: nothing enforces it.
 {{- range $volume := list
   (dict "name" $service "namespace" .Release.Namespace "mode" "ReadWriteOnce")

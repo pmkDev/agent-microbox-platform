@@ -1,15 +1,32 @@
 """The SandboxBackend contract suite against the fake backend (T1)."""
 
+import contextlib
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
+from amp_sandbox.backend import CheckStatus, RunStatus, SandboxBackend, SandboxGoneError
 from amp_sandbox.fake import FakeBackend
-from amp_sandbox.repository_config import Toolchain
+from amp_sandbox.repository_config import CONFIG_NAME, Toolchain
+from amp_sandbox.run import with_packages
 from amp_sandbox.testing.contract import (
     BackendConfig,
     MakeBackend,
     RepositoryConfigContract,
 )
+from amp_sandbox.testing.packages_contract import (
+    INICONFIG_URL,
+    PackageHashes,
+    PackagesContract,
+    config,
+    rust_project,
+)
+from amp_sandbox.testing.registry import STAND_INS, Answer, Registry, archive, integrity, sha256
 
 
 class TestFakeBackend(RepositoryConfigContract):
@@ -39,3 +56,122 @@ def stand_in(directories: pytest.TempPathFactory, version: str) -> Path:
     python.write_text(f"#!/bin/sh\necho Python {version}\n")
     python.chmod(0o755)
     return programs
+
+
+class TestFakeBackendPackages(PackagesContract):
+    """With the real pip, npm and cargo of this machine, and a registry on it."""
+
+    packages = PackageHashes(
+        iniconfig=sha256(STAND_INS["iniconfig"]),
+        ms=integrity(STAND_INS["ms"]),
+        esbuild=integrity(STAND_INS["esbuild"]),
+        itoa=sha256(STAND_INS["itoa"]),
+    )
+
+    @pytest.fixture
+    def registry(self, tmp_path_factory: pytest.TempPathFactory) -> Iterator[Registry]:
+        with Registry(tmp_path_factory.mktemp("registry")).serving() as registry:
+            registry.answers = {
+                INICONFIG_URL: Answer(STAND_INS["iniconfig"]),
+                "https://registry.npmjs.org/ms/-/ms-2.1.3.tgz": Answer(STAND_INS["ms"]),
+                "https://registry.npmjs.org/esbuild/-/esbuild-0.8.57.tgz": Answer(
+                    STAND_INS["esbuild"]
+                ),
+                "https://static.crates.io/crates/itoa/itoa-1.0.19.crate": Answer(STAND_INS["itoa"]),
+            }
+            yield registry
+
+    @pytest.fixture
+    def make_backend(self, registry: Registry) -> MakeBackend:
+        def make(config: BackendConfig) -> FakeBackend:
+            return FakeBackend(
+                model_credential=config.model_credential,
+                wall_clock_limit_s=120.0,
+                toolchains={
+                    Toolchain("python", "3.13.18"): Path(sys.base_prefix) / "bin",
+                    Toolchain("node", "22.24.0"): node_programs(),
+                    Toolchain("rust", "1.97.0"): rust_programs(),
+                },
+                downloads=registry.downloads(),
+            )
+
+        return make
+
+    def test_checks_that_cannot_have_the_packages_say_why(
+        self, backend: SandboxBackend, tmp_path: Path
+    ) -> None:
+        files = self.projects()["node"]
+        files[CONFIG_NAME] = config("node", checks={"first": "true", "second": "true"})
+        # The lockfile no longer fits: npm refuses it.
+        change = 'printf \'{"name":"web","dependencies":{"ms":"1.0.0"}}\' > web/package.json'
+
+        outputs, results = self.work(backend, self.commit(tmp_path / "repo", files), change)
+
+        assert outputs.summary.status is RunStatus.SUCCEEDED
+        assert [result.status for result in results] == [CheckStatus.ERROR] * 2
+        assert all("could not be installed" in (result.error or "") for result in results)
+
+    def test_a_crate_whose_build_script_fails_offline_is_named(
+        self, backend: SandboxBackend, registry: Registry, tmp_path: Path
+    ) -> None:
+        manifest = '[package]\nname = "itoa"\nversion = "1.0.19"\nedition = "2021"\n'
+        script = 'fn main() { eprintln!("no internet"); std::process::exit(1) }\n'
+        crate = archive(
+            "itoa-1.0.19", {"Cargo.toml": manifest, "build.rs": script, "src/lib.rs": ""}
+        )
+        [url] = [url for url in registry.answers if url.endswith(".crate")]
+        registry.answers[url] = Answer(crate)
+        files = {**rust_project(sha256(crate)), CONFIG_NAME: config("rust")}
+
+        outputs = self.rejected(
+            backend, self.commit(tmp_path / "repo", files), "cd native && cargo build"
+        )
+
+        error = outputs.summary.error or ""
+        assert "the package itoa 1.0.19 could not be installed offline" in error
+        assert "no internet" in error
+
+    def test_the_packages_are_gone_after_the_run(
+        self, backend: SandboxBackend, registry: Registry, tmp_path: Path
+    ) -> None:
+        files = {**self.projects()["python"], CONFIG_NAME: config("python")}
+        request = self.request(self.commit(tmp_path / "repo", files), "true")
+
+        def fetched() -> set[Path]:
+            return set(Path(tempfile.gettempdir()).glob("amp-fake-packages-*"))
+
+        before = fetched()
+        with contextlib.suppress(KeyboardInterrupt), with_packages(backend, request):
+            assert fetched() - before
+            raise KeyboardInterrupt
+
+        assert fetched() <= before
+        # The lockfile's file and nothing else.
+        assert registry.requests == [INICONFIG_URL]
+
+    def test_a_stopped_run_ends_its_fetch(self, backend: SandboxBackend, tmp_path: Path) -> None:
+        files = {**self.projects()["python"], CONFIG_NAME: config("python")}
+        request = self.request(self.commit(tmp_path / "repo", files), "true")
+        request.stopped.set()
+
+        with pytest.raises(SandboxGoneError):
+            backend.fetch_packages(request)
+
+
+def node_programs() -> Path:
+    node = shutil.which("node")
+    assert node, "the packages contract needs node and npm"
+    return Path(node).resolve().parent
+
+
+def rust_programs() -> Path:
+    """The toolchain itself: rustup's stand-ins look for it in the user's home, which a box has
+    not."""
+    done = subprocess.run(
+        ["rustc", "--print", "sysroot"],  # noqa: S607
+        cwd=os.path.dirname(__file__),
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return Path(done.stdout.strip()) / "bin"

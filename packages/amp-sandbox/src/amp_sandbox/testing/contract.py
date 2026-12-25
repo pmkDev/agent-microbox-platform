@@ -161,8 +161,8 @@ def parse_events(events: bytes) -> list[dict[str, object]]:
     return [json.loads(line) for line in events.decode().splitlines()]
 
 
-class BackendContract:
-    """The cases every SandboxBackend must pass."""
+class BackendCases:
+    """What the cases of every contract have: a backend and a request to it."""
 
     agent: ClassVar[AgentDefinition] = AGENT
     box_root: ClassVar[str] = "/"
@@ -205,6 +205,10 @@ class BackendContract:
             base_commit=workspace.base_commit,
             task=task,
         )
+
+
+class BackendContract(BackendCases):
+    """The cases every SandboxBackend must pass."""
 
     def hand_over(self, backend: SandboxBackend, repo: Path, commit: str, task: str) -> RunOutputs:
         """Run ``task`` on ``commit`` of ``repo`` as a repository the caller hands over."""

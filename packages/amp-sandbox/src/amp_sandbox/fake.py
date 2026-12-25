@@ -18,6 +18,7 @@ observable behaviour for well-behaved tools, which is what the contract suite ne
 import contextlib
 import json
 import os
+import shlex
 import shutil
 import signal
 import socketserver
@@ -38,6 +39,7 @@ from amp_sandbox.backend import (
     CheckResult,
     DenialCounts,
     ExecResult,
+    PackagesId,
     RunOutputs,
     RunRefusedError,
     RunRequest,
@@ -47,13 +49,17 @@ from amp_sandbox.backend import (
     SandboxId,
 )
 from amp_sandbox.checks import BoxedChecks, check_seconds
+from amp_sandbox.lockfiles import MAX_LOCKFILE_BYTES, LockfileError, locked_packages
+from amp_sandbox.package_fetch import Downloads, HttpsDownloads, PackageError, fetch_packages
+from amp_sandbox.package_folder import BoxedPackages, prepare_folder, problem_message
 from amp_sandbox.repository_config import (
     RepositoryConfig,
     RepositoryConfigError,
     Toolchain,
+    read_lockfiles,
     read_repository_config,
 )
-from amp_sandbox.workspace import unpack_start_commit, workspace_bundle
+from amp_sandbox.workspace import start_commit_objects, unpack_start_commit, workspace_bundle
 
 
 def _now(precision: str = "milli") -> str:
@@ -127,6 +133,7 @@ class _Sandbox:
     config: RepositoryConfig = field(default_factory=RepositoryConfig)
     #: Set in a check box.
     checks: BoxedChecks | None = None
+    packages: BoxedPackages | None = None
     exec_result: ExecResult | None = None
     lock: threading.Lock = field(default_factory=threading.Lock)
     process: subprocess.Popen[bytes] | None = None
@@ -161,6 +168,10 @@ class _Sandbox:
             )
 
 
+def _versions(config: RepositoryConfig) -> dict[str, str]:
+    return {toolchain.name: toolchain.version for toolchain in config.toolchains}
+
+
 def _kill_group(process: subprocess.Popen[bytes]) -> None:
     """Kill the task and everything it started, and reap it."""
     with contextlib.suppress(ProcessLookupError, PermissionError):
@@ -183,6 +194,7 @@ class FakeBackend:
         model_credential: str,
         wall_clock_limit_s: float,
         toolchains: Mapping[Toolchain, Path] | None = None,
+        downloads: Downloads | None = None,
     ) -> None:
         #: What a repository config can name, each with its directory of programs.
         self._toolchains = dict(toolchains or {})
@@ -190,7 +202,42 @@ class FakeBackend:
         self._model_credential = model_credential
         self._wall_clock_limit_s = wall_clock_limit_s
         self._sandboxes: dict[SandboxId, _Sandbox] = {}
+        self._downloads = downloads or HttpsDownloads()
+        self._packages: dict[PackagesId, Path] = {}
         self._lock = threading.Lock()
+
+    def fetch_packages(self, request: RunRequest) -> PackagesId | None:
+        with (
+            workspace_bundle(request, self.max_bundle_bytes) as bundle,
+            start_commit_objects(bundle, request.base_commit, stopped=request.stopped) as git_dir,
+        ):
+            config = self._config(git_dir, request.base_commit)
+            lockfiles = self._lockfiles(git_dir, request.base_commit, config)
+        if not lockfiles:
+            return None
+
+        def check() -> None:
+            if request.stopped.is_set():
+                raise SandboxGoneError("stopped while the packages were fetched")
+
+        directory = Path(tempfile.mkdtemp(prefix="amp-fake-packages-"))
+        try:
+            packages = locked_packages(lockfiles, _versions(config))
+            fetch_packages(packages, directory, self._downloads, check=check)
+        except (LockfileError, PackageError) as error:
+            shutil.rmtree(directory)
+            raise RunRefusedError(RunStatus.PACKAGES_REJECTED, str(error)) from error
+        except BaseException:
+            shutil.rmtree(directory)
+            raise
+        found = PackagesId(directory.name)
+        self._packages[found] = directory
+        return found
+
+    def remove_packages(self, packages: PackagesId) -> None:
+        directory = self._packages.pop(packages, None)
+        if directory is not None:
+            shutil.rmtree(directory)
 
     def start(self, request: RunRequest) -> SandboxId:
         sandbox_id = SandboxId(f"fake-{uuid.uuid4().hex}")
@@ -198,7 +245,8 @@ class FakeBackend:
         box = _Sandbox(request=request, root=root, started=time.monotonic())
         try:
             self._check_out(box)
-            box.config = self._config(box)
+            box.config = self._config(box.git_dir, request.base_commit)
+            box.packages = self._put_packages(box)
             if request.patch is not None:
                 box.checks = self._put_checks(box, request.patch)
         except (BackendError, OSError):
@@ -245,6 +293,9 @@ class FakeBackend:
         }
         if box.checks is None:
             command = ("/bin/sh", "-c", box.request.task)
+            if box.packages is not None:
+                task = box.packages.around(shlex.join(command))
+                command = ("/bin/sh", "-c", f"{task}\n{box.packages.end}")
             env["ANTHROPIC_API_KEY"] = DUMMY_MODEL_KEY
         else:
             command = box.checks.script(check_seconds(self._wall_clock_limit_s))
@@ -287,6 +338,8 @@ class FakeBackend:
         if result.limit_reached:
             status = RunStatus.LIMIT_REACHED
             error = f"wall-clock limit of {int(self._wall_clock_limit_s * 1000)} ms reached"
+        elif (problem := self._problem(box)) is not None:
+            status, error = RunStatus.PACKAGES_REJECTED, problem_message(problem)
         elif result.exit_code != 0:
             status = RunStatus.AGENT_FAILED
             error = f"the agent exited with code {result.exit_code}"
@@ -354,10 +407,10 @@ class FakeBackend:
                 stopped=box.request.stopped,
             )
 
-    def _config(self, box: _Sandbox) -> RepositoryConfig:
+    def _config(self, git_dir: Path, commit: str) -> RepositoryConfig:
         """What the start commit's repository config asks for, if it is on offer."""
         try:
-            config = read_repository_config(box.git_dir, box.request.base_commit)
+            config = read_repository_config(git_dir, commit)
         except RepositoryConfigError as error:
             raise RunRefusedError(RunStatus.POLICY_REJECTED, str(error)) from error
         config = config or RepositoryConfig()
@@ -370,17 +423,47 @@ class FakeBackend:
                 )
         return config
 
+    def _lockfiles(self, git_dir: Path, commit: str, config: RepositoryConfig) -> dict[str, bytes]:
+        try:
+            return read_lockfiles(git_dir, commit, config, max_bytes=MAX_LOCKFILE_BYTES)
+        except RepositoryConfigError as error:
+            raise RunRefusedError(RunStatus.POLICY_REJECTED, str(error)) from error
+
+    def _put_packages(self, box: _Sandbox) -> BoxedPackages | None:
+        """Copy the run's fetched packages into the box."""
+        if not box.config.lockfiles:
+            return None
+        directory = self._packages.get(box.request.packages or PackagesId(""))
+        if directory is None:
+            raise BackendError("the packages of the repository's lockfiles were not fetched")
+        lockfiles = self._lockfiles(box.git_dir, box.request.base_commit, box.config)
+        folder = box.root / "packages"
+        try:
+            packages = locked_packages(lockfiles, _versions(box.config))
+            prepare_folder(packages, box.config.lockfiles, directory, folder)
+        except (LockfileError, PackageError) as error:
+            raise RunRefusedError(RunStatus.PACKAGES_REJECTED, str(error)) from error
+        return BoxedPackages(str(folder))
+
+    def _problem(self, box: _Sandbox) -> bytes | None:
+        if box.packages is None or box.checks is not None:
+            return None
+        try:
+            return (box.workspace / box.packages.report).read_bytes()
+        except FileNotFoundError:
+            return None
+
     def _put_checks(self, box: _Sandbox, patch: bytes) -> BoxedChecks:
         """Make ``box`` a check box: the start commit with ``patch``, and its checks."""
         file = box.root / "agent.patch"
         file.write_bytes(patch)
-        checks = BoxedChecks(box.config.checks)
+        checks = BoxedChecks(box.config.checks, box.packages)
         checks.commit(box.git_dir, box.workspace, box.request.base_commit, file, policy=b"")
         return checks
 
     def _diff(self, box: _Sandbox) -> bytes:
         """``git diff --binary`` of everything in the workspace against the base commit."""
-        self._git(box, "add", "--all", "--force", "--", ".")
+        self._git(box, "add", "--all", "--", ".")
         return self._git(
             box,
             "diff",

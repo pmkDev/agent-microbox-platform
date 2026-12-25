@@ -27,6 +27,9 @@ from amp_common.ids import DUMMY_CREDENTIAL
 #: Identifies one sandbox of a backend (a Job name, a Worker sandbox id, ...).
 SandboxId = NewType("SandboxId", str)
 
+#: Identifies the fetched packages of one run at the backend that fetched them.
+PackagesId = NewType("PackagesId", str)
+
 #: The model key every agent sees. The real credential never enters a sandbox.
 DUMMY_MODEL_KEY = DUMMY_CREDENTIAL
 
@@ -115,6 +118,10 @@ class RunRequest:
     that patch, it runs the base commit's checks and not the task, and it reaches neither the
     model nor any host, whatever the agent's profiles allow.
 
+    ``packages`` are those that the base commit's lockfiles name, from the backend's own
+    ``fetch_packages``. :func:`amp_sandbox.run.with_packages` puts them here, once for a run, so
+    that its check box gets the ones its agent had.
+
     ``stopped`` is set when the run is to end. ``destroy`` ends whatever has a sandbox;
     this ends what a backend does before there is one.
     """
@@ -126,6 +133,7 @@ class RunRequest:
     task: str
     workspace_bundle: Path | None = None
     patch: bytes | None = None
+    packages: PackagesId | None = None
     stopped: threading.Event = field(default_factory=threading.Event, compare=False, repr=False)
 
     def __post_init__(self) -> None:
@@ -240,6 +248,21 @@ class SandboxBackend(Protocol):
     @property
     def max_bundle_bytes(self) -> int:
         """The largest git bundle of a base commit this backend starts a run on."""
+        ...
+
+    def fetch_packages(self, request: RunRequest) -> PackagesId | None:
+        """Download the packages that the lockfiles of the base commit's repository config name,
+        before the run has a sandbox; None when it names none (:mod:`amp_sandbox.package_fetch`).
+
+        No code of a package runs, and only files with the hash of their lockfile are kept.
+        Raises :class:`RunRefusedError` with ``PACKAGES_REJECTED`` for a package that cannot be
+        had like that, and leaves nothing behind then. A backend that cannot do this answers
+        None, and its ``start`` refuses a repository config with lockfiles.
+        """
+        ...
+
+    def remove_packages(self, packages: PackagesId) -> None:
+        """Delete fetched packages. Idempotent."""
         ...
 
     def start(self, request: RunRequest) -> SandboxId:

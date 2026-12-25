@@ -18,6 +18,7 @@ from amp_sandbox.backend import (
     CheckStatus,
     DenialCounts,
     ExecResult,
+    PackagesId,
     RunOutputs,
     RunRequest,
     RunStatus,
@@ -108,6 +109,10 @@ class Box:
         return self._ends
 
     def destroy(self, sandbox: SandboxId) -> None: ...
+
+    def fetch_packages(self, request: RunRequest) -> PackagesId | None: ...
+
+    def remove_packages(self, packages: PackagesId) -> None: ...
 
     def live(self) -> frozenset[SandboxId]:
         return frozenset()

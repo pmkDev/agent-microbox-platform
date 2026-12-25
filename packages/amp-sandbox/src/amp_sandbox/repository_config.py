@@ -1,7 +1,10 @@
 """The repository config: ``.amp.toml`` at the root of a repository (ADR-0018).
 
 It names the toolchains the repository's agents need, in exact versions, and the checks that
-the platform runs on an agent's patch, and can raise the box's limits with a reason::
+the platform runs on an agent's patch, the lockfiles whose packages both have (ADR-0020), and
+can raise the box's limits with a reason::
+
+    lockfiles = ["uv.lock"]
 
     [toolchains]
     python = "3.13.18"
@@ -74,6 +77,14 @@ _RESERVED = {
     "limits.wall_clock": "a repository cannot set the time limit yet: every run has the"
     " platform's, so remove it",
 }
+#: What a lockfile AMP can read is called, and the toolchain that installs its packages.
+LOCKFILES: Mapping[str, str] = {
+    "uv.lock": "python",
+    "package-lock.json": "node",
+    "Cargo.lock": "rust",
+}
+_MAX_LOCKFILES = 16
+_MAX_LOCKFILE_PATH = 512
 
 # As microbox takes them on its command line (its crates/microbox/src/toolchain).
 _NAME = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?")
@@ -125,6 +136,8 @@ class RepositoryConfig:
     toolchains: tuple[Toolchain, ...] = ()
     limits: tuple[BoxLimit, ...] = ()
     checks: tuple[Check, ...] = ()
+    #: Paths from the root of the repository.
+    lockfiles: tuple[str, ...] = ()
 
 
 def read_repository_config(
@@ -154,6 +167,28 @@ def read_repository_config(
     except UnicodeDecodeError as error:
         raise RepositoryConfigError("not UTF-8 text") from error
     return parse_repository_config(text)
+
+
+def read_lockfiles(
+    git_dir: Path,
+    commit: str,
+    config: RepositoryConfig,
+    *,
+    max_bytes: int,
+    stopped: threading.Event | None = None,
+) -> dict[str, bytes]:
+    """The lockfiles that ``config`` names, from ``commit``'s objects. Raises
+    :class:`RepositoryConfigError` and BackendError."""
+    found: dict[str, bytes] = {}
+    for path in config.lockfiles:
+        try:
+            content = read_start_file(git_dir, commit, path, max_bytes=max_bytes, stopped=stopped)
+        except StartFileError as error:
+            raise RepositoryConfigError(f"`lockfiles`: {error}") from error
+        if content is None:
+            raise RepositoryConfigError(f"`lockfiles` has {path}, which the start commit has not")
+        found[path] = content
+    return found
 
 
 def read_microbox_policy(git_dir: Path, commit: str) -> MicroboxPolicy:
@@ -207,7 +242,7 @@ def parse_repository_config(text: str) -> RepositoryConfig:
 
 def repository_config(document: Mapping[str, object]) -> RepositoryConfig:
     """The config that a parsed file holds. Raises :class:`RepositoryConfigError`."""
-    _known(document, ("toolchains", "checks", "limits"))
+    _known(document, ("lockfiles", "toolchains", "checks", "limits"))
     toolchains = _table(document, "toolchains")
     checks = _table(document, "checks")
     limits = _table(document, "limits")
@@ -218,6 +253,7 @@ def repository_config(document: Mapping[str, object]) -> RepositoryConfig:
         toolchains=tuple(_toolchain(name, version) for name, version in toolchains.items()),
         limits=tuple(_limit(name, entry) for name, entry in limits.items()),
         checks=tuple(_check(name, command) for name, command in checks.items()),
+        lockfiles=_lockfiles(document.get("lockfiles", []), toolchains),
     )
 
 
@@ -269,6 +305,47 @@ def _toolchain(name: str, version: object) -> Toolchain:
             f' "3.13.18", not {_shown(version)}'
         )
     return Toolchain(name, version)
+
+
+def _lockfiles(entry: object, toolchains: Mapping[str, object]) -> tuple[str, ...]:
+    if not isinstance(entry, list) or len(cast(list[object], entry)) > _MAX_LOCKFILES:
+        raise RepositoryConfigError(
+            f"`lockfiles` must be a list of at most {_MAX_LOCKFILES} paths, before the first"
+            ' [table], such as lockfiles = ["uv.lock"]'
+        )
+    found: list[str] = []
+    for path in cast(list[object], entry):
+        if not isinstance(path, str) or not _is_plain_path(path):
+            raise RepositoryConfigError(
+                f"`lockfiles` has {_shown(path)}, which is not a plain path from the root of the"
+                " repository"
+            )
+        name = path.rsplit("/", 1)[-1]
+        if name not in LOCKFILES:
+            raise RepositoryConfigError(
+                f"`lockfiles` has {_shown(path)}; AMP reads {', '.join(LOCKFILES)}"
+            )
+        if LOCKFILES[name] not in toolchains:
+            raise RepositoryConfigError(
+                f"`lockfiles` has {_shown(path)}, whose packages need"
+                f" `toolchains.{LOCKFILES[name]}`"
+            )
+        if path in found:
+            raise RepositoryConfigError(f"`lockfiles` has {_shown(path)} twice")
+        found.append(path)
+    if sum(path.rsplit("/", 1)[-1] == "uv.lock" for path in found) > 1:
+        # Their packages would share one environment, in versions that nobody locked together.
+        raise RepositoryConfigError("`lockfiles` can have one uv.lock only")
+    return tuple(found)
+
+
+def _is_plain_path(path: str) -> bool:
+    return (
+        len(path) <= _MAX_LOCKFILE_PATH
+        and path.isprintable()
+        and "\\" not in path
+        and all(part not in ("", ".", "..") for part in path.split("/"))
+    )
 
 
 def _check(name: str, command: object) -> Check:

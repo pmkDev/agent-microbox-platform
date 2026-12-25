@@ -1,0 +1,58 @@
+# ADR-0020: Locked packages are downloaded by AMP's own code in a pod of its own, and installed in the box
+
+- Status: proposed (ticket [#55](https://github.com/pmkDev/agent-microbox-platform/issues/55); the maintainer decides before the merge. That the fetch runs before the agent in a pod without credential, agent and model access, gets only lockfiles and manifests, runs no code of a package, keeps only files with the lockfile's hash, and may reach any public HTTPS address is the spec's; how it is built was decided with the ticket)
+- Date: 2026-12-25
+- Spec: [Package fetch](../spec/repository-runs.md#package-fetch); builds on [ADR-0011](0011-kvm-device-plugin-runtime-default-profiles.md), [ADR-0012](0012-microvm-run-pods-fetch-their-image.md), [ADR-0018](0018-repository-config.md), [ADR-0019](0019-checks-in-a-second-sandbox.md) and agent-microbox's INV-05 and INV-31
+
+## Context
+
+A box is offline, and a real project needs packages. Somebody has to download them, and that somebody reads a lockfile that a stranger may have written and receives archives that a stranger did write. Package managers are bad at both: an install runs scripts, a source build runs a build system, and files such as `.npmrc`, `pip.conf` or `.cargo/config.toml` can name other registries and programs to start.
+
+agent-microbox v0.2.0 copies a folder of prepared packages into the box and leaves the responsibility for its content to the caller (INV-05).
+
+## Decision
+
+- **A repository names its lockfiles,** `lockfiles = ["uv.lock", "web/package-lock.json"]` in `.amp.toml`, read from the start commit. AMP knows `uv.lock` (Python), `package-lock.json` (Node, version 2 or 3) and `Cargo.lock` (Rust). Each has a hash for every file. The [reference](../repository-config.md#lockfiles) has the rules.
+- **No package manager runs in the fetch.** AMP's own code reads the lockfiles as text, works out which files a Linux x86_64 box needs, and downloads them. It opens no archive. So there is nothing that a package or a configuration file of the repository could start, and none of those files gets there.
+- **Only the three public registries,** `files.pythonhosted.org`, `registry.npmjs.org` and `static.crates.io`, over HTTPS, without following a redirect. A package from another registry, a git or URL source, or without a SHA-256, SHA-384 or SHA-512 hash ends the run and is named. Leaving it out would only show later as a riddle.
+- **A pod of its own** (`amp-package-fetch`) holds the lockfiles and nothing else of the run: no source, no task. It has no credential, no service-account token, no `/dev/kvm` and no forwarder, runs under restricted Pod Security, and is gone before the box exists. It uses the run image, so there is no new one.
+- **The cluster bounds it.** A NetworkPolicy of its own allows HTTPS to public addresses, next to the namespace's DNS. Not the PII service, so no model; no service of the cluster; no private, link-local or other special address. The policy gate of the run pods runs first. The program refuses private addresses too and connects to exactly the address it has judged, but that is for the message: the policy is the limit.
+- **Files are kept by their hash, and checked twice.** The fetch writes them into a directory of the hand-over storage that only this run's pods mount, named by algorithm and hash. The runner of the agent's box, and later that of the check box, reads the start commit's lockfiles again and copies out only the files they name, each checked again. So a fetch that was taken over could withhold a package and not swap one.
+- **Installing happens in the box,** offline, as the agent's user, before the task and before the checks. This is the first time a package's code can run. npm's install scripts do run there; one that calls out is a denial event, and when it fails without its answer, the run ends and names the package.
+- **A missing package ends the run with a reason.** The agent runs `amp-need-package <package> [<version>] "<why>"`, and the run ends as `packages_rejected` with that message. When `pip`, `npm` or `cargo` fails for a package that is not there, they say so and name this command. If the task then fails, the run names the package by itself.
+- **The message leaves the box in its patch** (INV-31), as the report of a check box does. A run that ends like this keeps no other patch.
+
+## Accepted limit: the fetch can reach any public HTTPS address
+
+A NetworkPolicy cannot filter by host name, so the pod could connect to any public address on port 443. The registries' addresses belong to content networks, change, and are shared with other sites, so a list of them would be neither stable nor narrow.
+
+What it is worth to an attacker: the pod holds the lockfiles, which the repository's owner handed over, and no secret. An attacker has to take over AMP's downloader first, which is Python's `http.client`, `ssl`, `json` and `tomllib` with the `packaging` library, through a lockfile or a registry's answer. He could then send the lockfiles anywhere, download anything, and put it where the hashes keep it from being used. An address of the cluster's own node counts as public when the node has one, and only for port 443.
+
+## Trade-offs to decide on
+
+- **AMP now has three lockfile readers of its own.** That is code to maintain: a new lockfile version or package source needs a change here, and until then the run is refused. In return nothing that executes foreign code runs outside a box.
+- **Everything the lockfile names is downloaded,** every extra and dependency group for Python, development dependencies for Node, all targets for Rust. It takes longer than a chosen part would, and never lacks something the checks need. The limits are 1000 MiB, 10,000 packages and 10 minutes for one run.
+- **Install scripts run in the agent's box with the agent's rights.** They can reach the model through the forwarder, as the agent can, and could change the workspace or fake a check. That is no more than an agent's own `npm test` would allow.
+- **Public registries only.** A repository with a private registry cannot run yet. That needs a credential, and so a decision of its own.
+- **An agent cannot add a package.** The run ends, and a person changes the lockfile. That is the ticket's rule, and it costs a second run.
+- **`packaging` is a new direct dependency** of `amp-sandbox`. It decides which wheel fits and which condition of a dependency holds, as pip does with a copy of the same library. It is pure Python without dependencies and was in `uv.lock` already.
+
+Rejected:
+
+- **The package managers with their safe switches** (`npm ci --ignore-scripts`, `pip download --only-binary`, `cargo fetch`). Their safety would rest on every switch and every configuration file being known and staying the same with each version. `pip download` builds the metadata of source distributions, which runs their code; without them some projects cannot be fetched. The image would also have to carry every toolchain version.
+- **A box for the fetch.** Only a patch may leave a box (INV-31), and a box with open egress would be a new kind of profile.
+- **An HTTPS proxy that allows three host names.** It is the way to close the accepted limit: one more service with its own configuration, and the fetch would only be as narrow as that proxy. It can be added later without a change to anything here.
+- **The registries' address ranges in the NetworkPolicy.** See above.
+- **The fetch in the sandbox service or in the run pod.** The service can start and kill runs. The run pod has the way to the model and the workspace.
+- **A volume of its own for packages.** It would need the right to create volumes, or another claim beside the hand-over storage with the same rules ([ADR-0011](0011-kvm-device-plugin-runtime-default-profiles.md#amendment-2026-12-25-the-package-fetch-writes-into-its-own-directory)).
+- **Finding lockfiles by itself.** A repository can hold lockfiles of examples and tests, and a run should not start to download because a file has a certain name.
+- **Fetching again for the check box.** The spec asks for the same packages, and a registry could answer differently.
+- **Leaving out what cannot be fetched, or ending the run with the first failed `npm install`.** The first hides the reason. The second would end runs whose agent finds another way.
+
+## Consequences
+
+- A run with lockfiles takes one more pod: about 10 s of start and gate, and the downloads. Nothing is kept for the next run until [#63](https://github.com/pmkDev/agent-microbox-platform/issues/63); the files are already named so that they could be.
+- The repository's own Python packages are not installed: that needs a build backend, which `uv.lock` does not name. Tests run with the packages' directories on the path ([limits](../limits.md#package-limits)).
+- The run pod's work volume may grow to 26 GiB instead of 24, because packages lie there up to twice.
+- A run refused in the fetch has a message and no events: no box was started. The same holds for a config that lite mode refuses.
+- Lite mode refuses every `.amp.toml`, and so every repository with lockfiles, until [#66](https://github.com/pmkDev/agent-microbox-platform/issues/66).

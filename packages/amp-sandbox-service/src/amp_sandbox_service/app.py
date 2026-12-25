@@ -20,6 +20,9 @@ When the agent has made a patch and the start commit's repository config names c
 on it in a second sandbox (:func:`amp_sandbox.checks.run_checks`), and only then the run ends.
 Its status stays the agent's; the checks' results are a field and an output of their own.
 
+The packages that the start commit's lockfiles name are fetched before the first sandbox, for
+both, and deleted when the run ends (:func:`amp_sandbox.run.with_packages`).
+
 A run's workspace is a repository the backend can clone, or one the caller handed over
 (:mod:`amp_sandbox_service.repositories`). That one is removed before the run's final status
 shows. A service that starts destroys the sandboxes and removes the repositories that one
@@ -27,6 +30,7 @@ before it left behind: it does not know their runs, so nobody else would.
 """
 
 import asyncio
+import dataclasses
 import json
 import logging
 import tempfile
@@ -54,7 +58,7 @@ from amp_sandbox.backend import (
     SandboxId,
 )
 from amp_sandbox.checks import run_checks
-from amp_sandbox.run import open_sandbox
+from amp_sandbox.run import open_sandbox, with_packages
 from amp_sandbox.workspace import local_repository
 from starlette.applications import Starlette
 from starlette.concurrency import run_in_threadpool
@@ -415,12 +419,25 @@ class _Runs:
             with self._lock:
                 run.log = log
             with collecting(self._model_traffic, log, run.request.run_id):
-                ended = self._run(run)
+                ended = self._run_with_packages(run)
         except Exception as error:
             return RunStatus.INTERNAL_ERROR, f"cannot store the run log: {error}"
         with self._lock:
             run.outputs = {**run.outputs, "log": log.key}
         return ended
+
+    def _run_with_packages(self, run: _Run) -> tuple[RunStatus, str | None]:
+        """:meth:`_run`, for the agent's box and the check box with the same fetched packages."""
+        if run.kill_requested:
+            return self._run(run)
+        try:
+            with with_packages(self._backend, run.request) as request:
+                run.submission = dataclasses.replace(run.submission, request=request)
+                return self._run(run)
+        except RunRefusedError as refused:
+            return refused.status, str(refused)
+        except BackendError as error:
+            return RunStatus.INTERNAL_ERROR, str(error)
 
     def _run(self, run: _Run) -> tuple[RunStatus, str | None]:
         """Run ``run`` in its sandbox and store its outputs; how it ended."""

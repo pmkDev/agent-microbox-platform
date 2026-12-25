@@ -15,6 +15,9 @@ fails; nothing is skipped.
 - ``TestMicroVMBackend``: the SandboxBackend contract suite (seam 2) with the cases of the
   repository config, unchanged but for the agent image (the scripted agent's
   ``microbox-base``) and a run limit that covers box setup (the backend's limit includes it).
+- ``TestPackages``: a repository's locked packages for Python, Node and Rust, fetched from the
+  public registries by a pod of their own and used offline by the agent and the checks; an
+  install script whose call is denied; a wrong hash; and a run that ends for a missing package.
 - ``TestRepositoryConfig``: several toolchains in one box, each building something, the
   raised limits as the box itself sees them, and the agent definition's model.
 - ``TestRunPod``: what only this backend has: microbox's UID differs from the guest agent
@@ -51,6 +54,7 @@ import re
 import shlex
 import stat
 import subprocess
+import tempfile
 import threading
 import time
 import uuid
@@ -77,6 +81,7 @@ from amp_exporter.metrics import RunHistoryCollector
 from amp_exporter.store import SandboxServiceRunStore
 from amp_sandbox.backend import (
     AgentDefinition,
+    PackagesId,
     PiiCounts,
     RunOutputs,
     RunRequest,
@@ -101,6 +106,7 @@ from amp_sandbox.testing.contract import (
     git,
     parse_events,
 )
+from amp_sandbox.testing.packages_contract import PackagesContract
 from prometheus_client import CollectorRegistry, generate_latest
 from prometheus_client.parser import text_string_to_metric_families
 
@@ -205,6 +211,12 @@ class ServicesStorage:
         "file = os.open(sys.argv[1], os.O_WRONLY | os.O_CREAT, 0o640); "
         "shutil.copyfileobj(sys.stdin.buffer, os.fdopen(file, 'wb'))"
     )
+    _PLACE_LOCKFILES = (
+        "import json, pathlib, sys; from amp_sandbox.microvm import HandoverDirectory; "
+        "sent = json.load(sys.stdin); path = pathlib.Path(sys.argv[1]); "
+        "files = {name: text.encode() for name, text in sent['lockfiles'].items()}; "
+        "HandoverDirectory(path.parent).place_lockfiles(path.name, files, sent['toolchains'])"
+    )
     _REMOVE = "import shutil, sys; shutil.rmtree(sys.argv[1], ignore_errors=True)"
     _LIST = "import os, sys; print(*sorted(os.listdir(sys.argv[1])))"
 
@@ -228,8 +240,22 @@ class ServicesStorage:
             file.write_bytes(patch)
             self._python(self._PLACE, f"{self.DIRECTORY}/{sandbox}/{PATCH_NAME}", file)
 
-    def remove(self, sandbox: SandboxId) -> None:
-        self._python(self._REMOVE, f"{self.DIRECTORY}/{sandbox}")
+    def place_lockfiles(
+        self, packages: PackagesId, lockfiles: dict[str, bytes], toolchains: dict[str, str]
+    ) -> None:
+        texts = {name: content.decode() for name, content in lockfiles.items()}
+        with tempfile.NamedTemporaryFile("w") as request:
+            json.dump({"lockfiles": texts, "toolchains": toolchains}, request)
+            request.flush()
+            path = f"{self.DIRECTORY}/{packages}"
+            self._python(self._PLACE_LOCKFILES, path, Path(request.name))
+
+    def remove(self, name: SandboxId | PackagesId) -> None:
+        self._python(self._REMOVE, f"{self.DIRECTORY}/{name}")
+
+    @property
+    def scratch(self) -> Path | None:
+        return None  # The objects are read on this machine.
 
     def names(self) -> list[str]:
         return self._python(self._LIST, self.DIRECTORY).split()
@@ -255,6 +281,16 @@ class TestMicroVMBackend(RepositoryConfigContract):
     @pytest.fixture
     def backend(self, make_backend: MakeBackend) -> SandboxBackend:
         return make_backend(BackendConfig(PLANTED_CREDENTIAL, wall_clock_limit_s=RUN_LIMIT_S))
+
+
+class TestPackages(PackagesContract):
+    """Real packages from the real registries, in a pod behind its real NetworkPolicy."""
+
+    agent = CONTRACT_AGENT
+
+    @pytest.fixture
+    def backend(self, api: KubernetesApi, config: MicroVMConfig) -> MicroVMBackend:
+        return backend_for(api, config, RUN_LIMIT_S)
 
 
 # --- the repository config ------------------------------------------------------------

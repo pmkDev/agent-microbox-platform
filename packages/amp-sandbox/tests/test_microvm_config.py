@@ -11,13 +11,14 @@ from pathlib import Path
 from typing import Any, cast
 
 import pytest
-from amp_sandbox.backend import AgentDefinition, BackendError, RunRequest
+from amp_sandbox.backend import AgentDefinition, BackendError, PackagesId, RunRequest
 from amp_sandbox.microvm import (
     FORWARDER_CA_DIR,
     AgentImage,
     AgentUidCollisionError,
     MicroVMConfig,
     MicroVMConfigError,
+    fetch_job_manifest,
     job_manifest,
     new_sandbox_id,
     run_input,
@@ -346,3 +347,86 @@ def test_a_container_that_cannot_start_is_reported_and_a_slow_one_is_not() -> No
     )
     assert stuck_container(pod("ContainerCreating")) is None
     assert stuck_container({"status": {}}) is None
+
+
+# --- the pod of the package fetch (ADR-0020) ------------------------------------------------
+
+PACKAGES = PackagesId("pkg-0123456789abcdef")
+
+
+@pytest.fixture
+def fetch(config: MicroVMConfig) -> dict[str, Any]:
+    return cast(dict[str, Any], fetch_job_manifest(config, PACKAGES))["spec"]["template"]
+
+
+def test_the_fetch_pod_holds_no_credential_and_nothing_of_the_run_but_its_lockfiles(
+    fetch: dict[str, Any],
+) -> None:
+    spec = fetch["spec"]
+
+    assert spec["automountServiceAccountToken"] is False
+    assert spec["serviceAccountName"] == "default"
+    # One volume: no Secret, no projected token, no ConfigMap with the task.
+    assert [set(volume) for volume in spec["volumes"]] == [{"name", "persistentVolumeClaim"}]
+    pod = containers(spec)
+    assert set(pod) == {"gate", "fetch"}
+    assert not any("env" in container or "envFrom" in container for container in pod.values())
+    assert "volumeMounts" not in pod["gate"]
+    assert pod["fetch"]["volumeMounts"] == [
+        {
+            "name": "handover",
+            "mountPath": "/var/run/amp/lockfiles",
+            "subPath": f"{PACKAGES}/lockfiles",
+            "readOnly": True,
+        },
+        {
+            "name": "handover",
+            "mountPath": "/var/run/amp/packages",
+            "subPath": f"{PACKAGES}/packages",
+        },
+    ]
+
+
+def test_the_fetch_pod_is_confined_and_starts_behind_its_policy(
+    config: MicroVMConfig, fetch: dict[str, Any]
+) -> None:
+    spec = fetch["spec"]
+
+    assert spec["securityContext"]["runAsNonRoot"] is True
+    assert spec["securityContext"]["seccompProfile"] == {"type": "RuntimeDefault"}
+    assert "supplementalGroups" not in spec["securityContext"]  # not the host's kvm group
+    for container in containers(spec).values():
+        security = container["securityContext"]
+        assert security["allowPrivilegeEscalation"] is False
+        assert security["readOnlyRootFilesystem"] is True
+        assert security["capabilities"] == {"drop": ["ALL"]}
+        assert config.kvm_resource not in container["resources"]["limits"]
+        assert "memory" in container["resources"]["limits"]
+    [gate] = spec["initContainers"]
+    assert gate["command"] == ["amp-microvm-runner", "gate", f"--canary={config.policy_canary}"]
+    # Another name than a run pod's: no policy of theirs is its, above all not the PII service's.
+    labels = fetch["metadata"]["labels"]
+    assert labels["app.kubernetes.io/name"] == "amp-package-fetch"
+    assert labels["app.kubernetes.io/component"] not in ("run", "check")
+
+
+@pytest.mark.parametrize("request_", [REQUEST, CHECK_REQUEST], ids=["run", "check"])
+def test_the_agents_box_and_the_check_box_get_the_same_packages_read_only(
+    config: MicroVMConfig, request_: RunRequest
+) -> None:
+    without = containers(pod_spec(config, request_))
+    pod = containers(pod_spec(config, dataclasses.replace(request_, packages=PACKAGES)))
+
+    [mount] = [m for m in pod["microbox"]["volumeMounts"] if m["mountPath"].endswith("packages")]
+    assert mount == {
+        "name": "workspace",
+        "mountPath": "/var/run/amp/packages",
+        "subPath": f"{PACKAGES}/packages",
+        "readOnly": True,
+    }
+    pod["microbox"]["volumeMounts"].remove(mount)
+    for name, container in pod.items():
+        assert not [m for m in container.get("volumeMounts", []) if "subPath" in m
+                    and str(PACKAGES) in m["subPath"]], name  # fmt: skip
+    assert pod["microbox"]["volumeMounts"][1]["subPath"].startswith("mvm-")
+    assert len(without["microbox"]["volumeMounts"]) == len(pod["microbox"]["volumeMounts"])

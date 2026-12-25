@@ -159,7 +159,7 @@ The example runs against the [scenario workspace](../GLOSSARY.md), at its pinned
 | `image_rejected` | 9 | The agent image failed its signature or digest check; no box started. |
 | `login_state_found` | 10 | An agent's login state was in the workspace, the image or the prepared packages; the agent did not run. |
 | `toolchain_rejected` | 11 | A toolchain the repository config names is not offered in that version (`error` lists what is), or its signature or digest was wrong; no box started. |
-| `packages_rejected` | 12 | agent-microbox refused the prepared packages; no box started. AMP prepares none yet. |
+| `packages_rejected` | 12 | A package that the [lockfiles](repository-config.md#lockfiles) name cannot be downloaded, has another hash or cannot be installed, or the agent needs one that they do not name. `error` names the package and the reason. |
 | `killed` | 1 | Ended by `POST /v1/kill` (`amp kill`). |
 
 ### Checks

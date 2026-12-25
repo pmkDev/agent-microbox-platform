@@ -1,13 +1,21 @@
 """The repository's checks in a run, at the service's HTTP interface with the fake backend (T1)."""
 
 import json
+import threading
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import cast
 
 import pytest
-from amp_sandbox.backend import RunRequest, SandboxId
+from amp_sandbox.backend import (
+    PackagesId,
+    RunRefusedError,
+    RunRequest,
+    RunStatus,
+    SandboxGoneError,
+    SandboxId,
+)
 from amp_sandbox.fake import FakeBackend
 from amp_sandbox.testing.contract import commit_all
 from amp_sandbox.workspace import bundle_start_commit
@@ -150,3 +158,73 @@ class TestWithoutACheckBox:
         [check] = cast(list[dict[str, object]], run["checks"])
         assert "no space left" in str(check["error"])
         assert client.get(f"/v1/runs/{run['run_id']}/outputs/patch").status_code == 200
+
+
+# --- packages (ADR-0020) --------------------------------------------------------------------
+
+
+class Fetching(FakeBackend):
+    """Counts what is fetched, and waits in the fetch as long as a test wants."""
+
+    def __init__(self, *, refuse: bool = False, wait: bool = False) -> None:
+        super().__init__(model_credential="dummy-planted-credential-0000", wall_clock_limit_s=30)
+        self.refuse = refuse
+        self.wait = wait
+        self.seen: list[tuple[str, PackagesId | None]] = []
+        self.fetching = threading.Event()
+
+    def fetch_packages(self, request: RunRequest) -> PackagesId | None:
+        self.fetching.set()
+        if self.wait:
+            assert request.stopped.wait(20)
+            raise SandboxGoneError("stopped")
+        if self.refuse:
+            raise RunRefusedError(RunStatus.PACKAGES_REJECTED, "ms 2.1.3 has another hash")
+        self.seen.append(("fetched", None))
+        return PackagesId("pkg-1")
+
+    def start(self, request: RunRequest) -> SandboxId:
+        self.seen.append(("agent" if request.patch is None else "checks", request.packages))
+        return super().start(request)
+
+    def remove_packages(self, packages: PackagesId) -> None:
+        self.seen.append(("removed", packages))
+
+
+@pytest.mark.parametrize("backend", [Fetching()])
+def test_both_boxes_of_a_run_get_the_packages_that_were_fetched_once(
+    client: TestClient, backend: Fetching, start_run: StartRun
+) -> None:
+    run = ended(client, start_run('test = "true"', "echo changed > README.md"))
+
+    assert run["status"] == "succeeded", run
+    assert backend.seen == [
+        ("fetched", None),
+        ("agent", "pkg-1"),
+        ("checks", "pkg-1"),
+        ("removed", "pkg-1"),
+    ]
+
+
+@pytest.mark.parametrize("backend", [Fetching(refuse=True)])
+def test_a_refused_package_ends_the_run_before_any_box(
+    client: TestClient, backend: Fetching, start_run: StartRun
+) -> None:
+    run = ended(client, start_run('test = "true"', "true"))
+
+    assert (run["status"], run["exit_code"]) == ("packages_rejected", 12)
+    assert run["error"] == "ms 2.1.3 has another hash"
+    assert backend.seen == []
+
+
+@pytest.mark.parametrize("backend", [Fetching(wait=True)])
+def test_a_kill_ends_a_run_that_is_fetching(
+    client: TestClient, backend: Fetching, start_run: StartRun
+) -> None:
+    run_id = start_run('test = "true"', "true")
+    assert backend.fetching.wait(20)
+
+    client.post("/v1/kill")
+
+    assert ended(client, run_id)["status"] == "killed"
+    assert backend.seen == []

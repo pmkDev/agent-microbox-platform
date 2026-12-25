@@ -24,3 +24,30 @@ runPods:
       - 169.254.0.0/16
       - 172.16.0.0/12
       - 192.168.0.0/16
+
+# The pods of the package fetch (amp_sandbox.microvm, FETCH_POD_NAME), which download what a
+# repository's lockfiles name from the public registries: HTTPS to public addresses, and DNS.
+# Not the PII service and so no model, nothing in the cluster, no private range. A
+# NetworkPolicy cannot name the registries' hosts, so any public HTTPS address is open to this
+# pod, which has no secret and runs nothing it downloads. ADR-0020.
+packageFetch:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: amp-package-fetch
+  port: 443
+  # Every range that is not public, by IANA's special-purpose registry.
+  notPublic:
+    - 0.0.0.0/8
+    - 10.0.0.0/8
+    - 100.64.0.0/10
+    - 127.0.0.0/8
+    - 169.254.0.0/16
+    - 172.16.0.0/12
+    - 192.0.0.0/24
+    - 192.0.2.0/24
+    - 192.168.0.0/16
+    - 198.18.0.0/15
+    - 198.51.100.0/24
+    - 203.0.113.0/24
+    - 224.0.0.0/4
+    - 240.0.0.0/4

@@ -50,6 +50,38 @@ def test_toolchains_combine_and_a_limit_is_raised_with_a_reason() -> None:
     )
 
 
+def test_lockfiles_are_named_by_their_paths_from_the_root() -> None:
+    config = parse_repository_config(
+        'lockfiles = ["uv.lock", "web/package-lock.json", "tools/a/Cargo.lock"]\n'
+        '[toolchains]\npython = "3.13.18"\nnode = "22.24.0"\nrust = "1.97.0"\n'
+    )
+
+    assert config.lockfiles == ("uv.lock", "web/package-lock.json", "tools/a/Cargo.lock")
+
+
+@pytest.mark.parametrize(
+    ("lockfiles", "said"),
+    [
+        ('"uv.lock"', "must be a list"),
+        ('["../uv.lock"]', "not a plain path"),
+        ('["/etc/uv.lock"]', "not a plain path"),
+        ('["a//uv.lock"]', "not a plain path"),
+        ('["a\\\\uv.lock"]', "not a plain path"),
+        ('["a\\nb/uv.lock"]', "not a plain path"),
+        ("[1]", "not a plain path"),
+        ('["poetry.lock"]', "AMP reads uv.lock, package-lock.json, Cargo.lock"),
+        ('["Cargo.lock"]', "need `toolchains.rust`"),
+        ('["uv.lock", "uv.lock"]', "twice"),
+        ('["uv.lock", "a/uv.lock"]', "one uv.lock only"),
+    ],
+)
+def test_lockfiles_that_cannot_be_honoured_are_refused(lockfiles: str, said: str) -> None:
+    message = refusal(f'lockfiles = {lockfiles}\n[toolchains]\npython = "3.13.18"\n')
+
+    assert said in message
+    assert "\n" not in message
+
+
 def test_an_empty_file_asks_for_nothing() -> None:
     assert parse_repository_config("# nothing yet\n") == RepositoryConfig()
 
