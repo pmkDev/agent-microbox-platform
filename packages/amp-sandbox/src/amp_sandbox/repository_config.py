@@ -37,7 +37,12 @@ from pathlib import Path
 from typing import cast
 
 from amp_sandbox.backend import Check
-from amp_sandbox.workspace import MAX_READ_SECONDS, StartFileError, read_start_file
+from amp_sandbox.workspace import (
+    MAX_READ_SECONDS,
+    StartFileError,
+    StartFileTooLargeError,
+    read_start_file,
+)
 
 CONFIG_NAME = ".amp.toml"
 MAX_CONFIG_BYTES = 64 * 1024
@@ -182,17 +187,25 @@ def read_lockfiles(
     max_bytes: int,
     stopped: threading.Event | None = None,
 ) -> dict[str, bytes]:
-    """The lockfiles that ``config`` names, from ``commit``'s objects. Raises
-    :class:`RepositoryConfigError` and BackendError."""
+    """The lockfiles that ``config`` names, from ``commit``'s objects, together at most
+    ``max_bytes``: they are in memory at once, also in the sandbox service, and a few KiB of git's
+    objects can hold them all. Raises :class:`RepositoryConfigError` and BackendError."""
     found: dict[str, bytes] = {}
+    left = max_bytes
     for path in config.lockfiles:
         try:
-            content = read_start_file(git_dir, commit, path, max_bytes=max_bytes, stopped=stopped)
+            content = read_start_file(git_dir, commit, path, max_bytes=left, stopped=stopped)
+        except StartFileTooLargeError as error:
+            raise RepositoryConfigError(
+                f"`lockfiles`: together they are larger than the limit of {max_bytes} bytes; {path}"
+                " is the one too many"
+            ) from error
         except StartFileError as error:
             raise RepositoryConfigError(f"`lockfiles`: {error}") from error
         if content is None:
             raise RepositoryConfigError(f"`lockfiles` has {path}, which the start commit has not")
         found[path] = content
+        left -= len(content)
     return found
 
 

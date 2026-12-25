@@ -49,7 +49,7 @@ from amp_sandbox.backend import (
     SandboxId,
 )
 from amp_sandbox.checks import BoxedChecks, check_seconds
-from amp_sandbox.lockfiles import MAX_LOCKFILE_BYTES, LockfileError, locked_packages
+from amp_sandbox.lockfiles import MAX_LOCKFILES_BYTES, LockfileError, locked_packages
 from amp_sandbox.package_fetch import Downloads, HttpsDownloads, PackageError, fetch_packages
 from amp_sandbox.package_folder import (
     NOT_FETCHED,
@@ -435,7 +435,7 @@ class FakeBackend:
 
     def _lockfiles(self, git_dir: Path, commit: str, config: RepositoryConfig) -> dict[str, bytes]:
         try:
-            return read_lockfiles(git_dir, commit, config, max_bytes=MAX_LOCKFILE_BYTES)
+            return read_lockfiles(git_dir, commit, config, max_bytes=MAX_LOCKFILES_BYTES)
         except RepositoryConfigError as error:
             raise RunRefusedError(RunStatus.POLICY_REJECTED, str(error)) from error
 

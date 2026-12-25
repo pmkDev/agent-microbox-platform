@@ -31,7 +31,8 @@ from packaging.version import Version
 
 from amp_sandbox.repository_config import LOCKFILES
 
-MAX_LOCKFILE_BYTES = 16 * 1024 * 1024
+#: All lockfiles of one run together.
+MAX_LOCKFILES_BYTES = 16 * 1024 * 1024
 MAX_PACKAGES = 10_000
 #: The one host that packages of a toolchain are fetched from.
 HOSTS: Mapping[str, str] = {

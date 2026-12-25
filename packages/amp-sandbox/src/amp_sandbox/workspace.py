@@ -82,6 +82,10 @@ class StartFileError(BackendError):
     """A file of the start commit that the platform reads is not one it may read."""
 
 
+class StartFileTooLargeError(StartFileError):
+    """It has more bytes than asked for."""
+
+
 class _Limit:
     """What ends the work done under it: ``seconds`` from now, or ``stopped``."""
 
@@ -280,7 +284,9 @@ def read_start_file(
     if mode not in ("100644", "100755"):
         raise StartFileError(f"{name} must be a regular file, not a link or a directory")
     if int(size) > max_bytes:
-        raise StartFileError(f"{name} is {size} bytes, larger than the limit of {max_bytes}")
+        raise StartFileTooLargeError(
+            f"{name} is {size} bytes, larger than the limit of {max_bytes}"
+        )
     return _output(git_dir, "cat-file", "blob", blob, limit=limit)
 
 

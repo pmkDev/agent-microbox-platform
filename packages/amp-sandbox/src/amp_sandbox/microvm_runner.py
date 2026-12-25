@@ -65,7 +65,7 @@ from typing import cast
 from amp_common.ids import DUMMY_CREDENTIAL
 
 from amp_sandbox.backend import BackendError, Check, CheckResult, RunStatus
-from amp_sandbox.lockfiles import MAX_LOCKFILE_BYTES, LockfileError, locked_packages
+from amp_sandbox.lockfiles import MAX_LOCKFILES_BYTES, LockfileError, locked_packages
 from amp_sandbox.package_fetch import PACKAGES_DIR, PackageError, run_fetch
 from amp_sandbox.package_folder import (
     MAX_PROBLEM_BYTES,
@@ -584,7 +584,7 @@ class Runner:
         if not config.lockfiles:
             return
         git_dir, start = self.repo / ".git", self.run.base_commit
-        lockfiles = read_lockfiles(git_dir, start, config, max_bytes=MAX_LOCKFILE_BYTES)
+        lockfiles = read_lockfiles(git_dir, start, config, max_bytes=MAX_LOCKFILES_BYTES)
         if not self.fetched.is_dir():
             raise BackendError(NOT_FETCHED)
         prepare_folder(

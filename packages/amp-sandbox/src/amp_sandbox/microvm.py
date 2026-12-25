@@ -75,7 +75,7 @@ from amp_sandbox.backend import (
     SandboxId,
 )
 from amp_sandbox.kubernetes import Answer, KubernetesApi, KubernetesError
-from amp_sandbox.lockfiles import MAX_LOCKFILE_BYTES, shown
+from amp_sandbox.lockfiles import MAX_LOCKFILES_BYTES, shown
 from amp_sandbox.microvm_runner import (
     BUNDLE_NAME,
     INPUT_DIR,
@@ -120,6 +120,9 @@ PACKAGES_SUBDIR = "packages"
 #: The pod's start, its gate and the downloads.
 _FETCH_DEADLINE_S = MAX_FETCH_SECONDS + 300
 _MAX_FETCH_ERROR = 4000
+#: What the service reads of a fetch's log: the result is its last line. More could only come from
+#: a fetch that was taken over, and would fill the service's memory.
+_FETCH_LOG = {"tailLines": "20", "limitBytes": str(64 * 1024)}
 #: How much longer than its limits a Job may live before Kubernetes ends it.
 _DEADLINE_GRACE_S = 120
 _DNS_LABEL = re.compile(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?")
@@ -889,7 +892,7 @@ class MicroVMBackend:
                 if config is None or not config.lockfiles:
                     return None
                 lockfiles = read_lockfiles(
-                    git_dir, commit, config, max_bytes=MAX_LOCKFILE_BYTES, stopped=stopped
+                    git_dir, commit, config, max_bytes=MAX_LOCKFILES_BYTES, stopped=stopped
                 )
         except RepositoryConfigError:
             # The runner refuses it, with the events of a refused run.
@@ -920,7 +923,7 @@ class MicroVMBackend:
                 )
             pod = self._ended_pod(fetch, "fetch", time.monotonic() + _FETCH_DEADLINE_S, stopped)
             name = cast(str, cast(dict[str, object], pod["metadata"])["name"])
-            result = parse_result(self._log(name, "fetch"))
+            result = parse_result(self._log(name, "fetch", _FETCH_LOG))
             if result is None:
                 raise BackendError(f"the package fetch ended without a result: {_why(pod)}")
         finally:
@@ -968,10 +971,9 @@ class MicroVMBackend:
         pods = self._items(self._pods, sandbox)
         return pods[0] if pods else None
 
-    def _log(self, pod: str, container: str) -> str:
-        answer = self._call(
-            "GET", f"{self._pods}/{pod}/log", query={"container": container}, timeout_s=60.0
-        )
+    def _log(self, pod: str, container: str, limits: Mapping[str, str] | None = None) -> str:
+        query = {"container": container, **(limits or {})}
+        answer = self._call("GET", f"{self._pods}/{pod}/log", query=query, timeout_s=60.0)
         return answer.body.decode("utf-8", errors="replace") if answer.status == 200 else ""
 
 
