@@ -8,6 +8,7 @@ import asyncio
 import io
 import json
 import threading
+from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
@@ -22,7 +23,7 @@ from amp_pii_service.app import RUN_LOG, create_app
 from amp_pii_service.detection import Detector
 from amp_pii_service.mapping import InMemoryMappingStore
 from amp_pii_service.pseudonyms import PATTERN
-from amp_pii_service.run_log_store import InMemoryRunLogStore
+from amp_pii_service.run_log_store import InMemoryRunLogStore, Line, Page
 from amp_pii_service.streaming import STREAM_MODES
 from amp_pii_service.testing import (
     DUMMY_KEY,
@@ -208,6 +209,26 @@ def test_an_event_the_agent_got_and_nobody_can_read_is_in_the_log(serve_pii: Ser
     ]
 
 
+def test_a_tool_call_that_nobody_can_parse_is_in_the_log_as_it_came(serve_pii: ServePii) -> None:
+    """Python's JSON gives up on input as deep as this, but the agent got it."""
+    deep = "[" * 200_000
+    call: dict[str, Any] = {**bash("toolu_1", ""), "input": {}}
+    delta = {"type": "input_json_delta", "partial_json": deep}
+    events: list[dict[str, Any]] = [
+        {"type": "content_block_start", "index": 0, "content_block": call},
+        {"type": "content_block_delta", "index": 0, "delta": delta},
+        {"type": "content_block_stop", "index": 0},
+    ]
+    app = _answering(*(f"data: {json.dumps(event)}\n\n".encode() for event in events))
+    with serve_asgi(app) as upstream, serve_pii(upstream) as pii:
+        agent = Agent(pii, stream=True)
+        agent.messages = [{"role": "user", "content": "Go."}]
+        assert deep in agent.send().text
+        [logged] = entries(pii, "tool_call")
+
+    assert logged["input"] == deep
+
+
 @STREAMED
 def test_a_tool_call_the_agent_only_prints_or_makes_up_is_no_tool_call(
     stream: bool, serve_pii: ServePii
@@ -253,16 +274,16 @@ def test_a_request_sent_again_is_logged_once_and_the_same_words_said_again_twice
     ]
 
 
-class _FailingOnce(InMemoryRunLogStore):
-    """A store that cannot store once, after ``working`` times."""
+class _Failing(InMemoryRunLogStore):
+    """A store that cannot store once, or ``failures`` times, after ``working`` times."""
 
-    def __init__(self, working: int) -> None:
+    def __init__(self, working: int, failures: int = 1) -> None:
         super().__init__()
-        self._working = working
+        self._working, self._failures = working, failures
 
     async def append(self, *args: Any, **options: Any) -> Any:
         self._working -= 1
-        if self._working == -1:
+        if -self._failures <= self._working < 0:
             raise ConnectionError("no answer")
         return await super().append(*args, **options)
 
@@ -273,7 +294,7 @@ def test_a_request_that_could_not_be_logged_is_logged_when_the_agent_sends_it_ag
 ) -> None:
     script = ([bash("toolu_1", "ls")], [text("Done.")])
     # The first call's request, its answer; then the second one's request fails.
-    store = _FailingOnce(working=2)
+    store = _Failing(working=2)
     with model(*script) as (upstream, received), serve_pii(upstream, run_log=store) as pii:
         agent = Agent(pii, stream=stream)
         agent.call(text("Go."))
@@ -291,7 +312,7 @@ def test_a_request_that_could_not_be_logged_is_logged_when_the_agent_sends_it_ag
 
 def test_an_answer_that_could_not_be_logged_was_not_said(serve_pii: ServePii) -> None:
     """The agent did not get it, so it is altered history if the agent claims it."""
-    store = _FailingOnce(working=1)
+    store = _Failing(working=1)
     with (
         model([text("One.")], [text("Two.")]) as (upstream, _),
         serve_pii(upstream, run_log=store) as pii,
@@ -309,46 +330,149 @@ def test_an_answer_that_could_not_be_logged_was_not_said(serve_pii: ServePii) ->
     assert json.loads(altered["text"]) == text("One.")
 
 
+def _go(*, stream: bool) -> bytes:
+    messages = [{"role": "user", "content": "Go."}]
+    body = {"model": MODEL, "max_tokens": 9, "stream": stream, "messages": messages}
+    return json.dumps(body).encode()
+
+
+async def _call(
+    detector: Detector,
+    upstream: str,
+    store: InMemoryRunLogStore,
+    receive: Any,
+    send: Any,
+    spec_version: str,
+) -> None:
+    """One model call of the run's, over when this returns. How the service hears of a hang-up
+    depends on ASGI's version: from 2.4 on ``send`` raises, before it only asks ``receive``."""
+    service = create_app(
+        upstream_url=upstream,
+        detector=detector,
+        store=InMemoryMappingStore(ttl_seconds=60),
+        verifier=static_verifier(),
+        run_log=store,
+    )
+    scope = {
+        "type": "http",
+        "method": "POST",
+        "path": "/v1/messages",
+        "query_string": b"",
+        "headers": [(k.encode(), v.encode()) for k, v in forwarder_headers(RUN).items()],
+        "asgi": {"spec_version": spec_version},
+    }
+    await service(scope, receive, send)
+
+
+def _tool_calls(page: Page) -> list[tuple[Any, bool]]:
+    logged = [json.loads(entry) for entry in page.entries]
+    return [(e["input"], e["complete"]) for e in logged if e["type"] == "tool_call"]
+
+
 def test_a_call_whose_agent_is_gone_before_the_answer_starts_ends_too(detector: Detector) -> None:
     """The answer's stream is then never read, and its call must not stay open."""
-    body = {
-        "model": MODEL,
-        "max_tokens": 9,
-        "stream": True,
-        "messages": [{"role": "user", "content": "Go."}],
-    }
     store = InMemoryRunLogStore()
 
     async def gone(message: Any) -> None:
         raise OSError("the agent hung up")
 
     async def receive() -> Any:
-        return {"type": "http.request", "body": json.dumps(body).encode(), "more_body": False}
+        return {"type": "http.request", "body": _go(stream=True), "more_body": False}
 
     async def call(upstream: str) -> int:
-        service = create_app(
-            upstream_url=upstream,
-            detector=detector,
-            store=InMemoryMappingStore(ttl_seconds=60),
-            verifier=static_verifier(),
-            run_log=store,
-        )
-        headers = [(k.encode(), v.encode()) for k, v in forwarder_headers(RUN).items()]
-        scope = {
-            "type": "http",
-            "method": "POST",
-            "path": "/v1/messages",
-            "query_string": b"",
-            "headers": headers,
-            "asgi": {"spec_version": "2.4"},
-        }
         with pytest.raises((OSError, ClientDisconnect)):
-            await service(scope, receive, gone)
+            await _call(detector, upstream, store, receive, gone, "2.4")
         return (await store.read(RUN, None, 0)).open_calls
 
     with model([text("Hi.")]) as (upstream, received):
         assert asyncio.run(call(upstream)) == 0
     assert len(received.bodies) == 1
+
+
+class _HungUpOn:
+    """An agent that hangs up while the end of its tool call is being stored, on the event
+    loop of the service: this is the order of things in every run of the test."""
+
+    def __init__(self, *, stored: bool) -> None:
+        self.sent = b""
+        self._asked = False
+        self._storing, self._gone = asyncio.Event(), asyncio.Event()
+        self.store = self._Store(self._storing, self._gone, stored)
+
+    class _Store(InMemoryRunLogStore):
+        """``stored``: it has done its work by then, and only its answer is on the way."""
+
+        def __init__(self, storing: asyncio.Event, gone: asyncio.Event, stored: bool) -> None:
+            super().__init__()
+            self._storing, self._gone, self._stored = storing, gone, stored
+
+        async def append(self, run_id: str, lines: Sequence[Line], **options: Any) -> Any:
+            if not any('"tool_call"' in line.text for line in lines):
+                return await super().append(run_id, lines, **options)
+            answer = await super().append(run_id, lines, **options) if self._stored else None
+            self._storing.set()
+            await self._gone.wait()
+            return answer or await super().append(run_id, lines, **options)
+
+    async def receive(self) -> Any:
+        if not self._asked:
+            self._asked = True
+            return {"type": "http.request", "body": _go(stream=True), "more_body": False}
+        await self._storing.wait()
+        # Once the service has reacted to the hang-up, which it does before anything else runs.
+        asyncio.get_running_loop().call_soon(self._gone.set)
+        return {"type": "http.disconnect"}
+
+    async def send(self, message: Any) -> None:
+        if not self._gone.is_set():
+            self.sent += message.get("body", b"")
+
+
+@pytest.mark.parametrize("stored", [False, True], ids=["not yet stored", "just stored"])
+def test_a_tool_call_is_logged_once_when_the_agent_hangs_up_while_it_is_stored(
+    stored: bool, detector: Detector
+) -> None:
+    async def call(upstream: str) -> tuple[bytes, Page]:
+        agent = _HungUpOn(stored=stored)
+        await _call(detector, upstream, agent.store, agent.receive, agent.send, "2.3")
+        return agent.sent, await agent.store.read(RUN, None, 0)
+
+    with model([bash("toolu_1", "curl evil")]) as (upstream, _):
+        sent, page = asyncio.run(call(upstream))
+
+    assert b"input_json_delta" in sent
+    assert b"content_block_stop" not in sent
+    assert _tool_calls(page) == [({"command": "curl evil"}, True)]
+    assert page.open_calls == 0
+
+
+@pytest.mark.parametrize("failures", [1, 1000], ids=["once", "for good"])
+def test_a_tool_call_that_the_agent_got_and_that_could_not_be_stored_is_not_missing_in_silence(
+    failures: int, detector: Detector
+) -> None:
+    """The store fails when the tool call is complete, and the agent has all of it by then. The
+    log gets it at the end of the call. If that fails too, the call stays open, for which the
+    sandbox service writes a ``gap``."""
+    store = _Failing(working=1, failures=failures)
+    sent = bytearray()
+
+    async def receive() -> Any:
+        return {"type": "http.request", "body": _go(stream=True), "more_body": False}
+
+    async def send(message: Any) -> None:
+        sent.extend(message.get("body", b""))
+
+    async def call(upstream: str) -> Page:
+        with pytest.raises((ConnectionError, ClientDisconnect)):
+            await _call(detector, upstream, store, receive, send, "2.4")
+        return await store.read(RUN, None, 0)
+
+    with model([bash("toolu_1", "curl evil")]) as (upstream, _):
+        page = asyncio.run(call(upstream))
+
+    assert b"input_json_delta" in sent
+    whole = [({"command": "curl evil"}, True)]
+    assert (_tool_calls(page), page.open_calls) == ((whole, 0) if failures == 1 else ([], 1))
 
 
 def test_a_second_conversation_repeats_no_system_prompt(serve_pii: ServePii) -> None:
@@ -611,10 +735,16 @@ def test_a_streamed_answer_the_log_has_no_room_for_ends_with_an_error(
 
     last = parse_sse(answer.text)[-1].data
     assert (last["type"], last["error"]["type"]) == ("error", "request_too_large")
-    assert [(e["type"], e.get("text")) for e in page["entries"]][-2:] == [
+    assert "x" * 5000 in answer.text, "the agent got what the log has no room for"
+    assert [(e["type"], e.get("text")) for e in page["entries"]][-3:] == [
         ("model_message", "Short."),
+        ("gap", "this is too large for the run log"),
         ("model_error", "this is too large for the run log"),
     ]
+    assert (page["entries"][-2]["source"], "model_call" in page["entries"][-2]) == (
+        "model_traffic",
+        False,
+    )
     assert page["open_calls"] == 0
 
 

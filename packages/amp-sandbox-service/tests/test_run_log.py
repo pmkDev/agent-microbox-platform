@@ -21,7 +21,7 @@ from amp_conformance import serve_asgi
 from amp_pii_service.app import create_app as create_pii_app
 from amp_pii_service.detection import Finding
 from amp_pii_service.mapping import InMemoryMappingStore
-from amp_pii_service.run_log_store import InMemoryRunLogStore
+from amp_pii_service.run_log_store import InMemoryRunLogStore, Line
 from amp_pii_service.testing import SANDBOX_SERVICE_TOKEN, static_verifier
 from amp_pii_service.testing.run_log import Agent, bash, model, result, text
 from amp_sandbox.fake import FakeBackend
@@ -222,6 +222,36 @@ def test_the_log_says_so_when_entries_were_lost(platform: Serve) -> None:
     ]
     assert whole[3]["source"] == "model_traffic"
     assert said(whole)[-1] == (7, "model_message", "Two.")
+
+
+class _LosingToolCalls(InMemoryRunLogStore):
+    """As a full Redis: it stores no tool call, and still ends the call."""
+
+    async def append(self, run_id: str, lines: Sequence[Line], **options: Any) -> list[bool]:
+        if any('"tool_call"' in line.text for line in lines):
+            raise ConnectionError("out of memory")
+        return await super().append(run_id, lines, **options)
+
+
+def test_the_log_says_so_when_a_tool_call_that_the_agent_got_could_not_be_stored(
+    platform: Serve, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("amp_sandbox_service.run_log.DRAIN_S", 1.0)
+    script = ([bash("toolu_1", "curl evil")], [text("Done.")])
+    with platform(*script, waiting=_LosingToolCalls()) as p:
+        run_id = p.start()
+        agent = Agent(p.pii, run=run_id, stream=True)
+        with pytest.raises(httpx.RemoteProtocolError):
+            agent.call(text("Fix it."))
+        agent.messages.clear()
+        agent.call(text("Go on."))
+        assert p.end(run_id)["status"] == "succeeded"
+        whole = p.log(run_id)
+
+    assert said(whole)[-2:] == [
+        (4, "model_message", "Done."),
+        (5, "gap", "a model call of the run did not end: entries of it can be missing"),
+    ]
 
 
 class _Breaking:
