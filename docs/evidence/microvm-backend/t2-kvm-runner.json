@@ -1,10 +1,10 @@
 {
-  "evidence": "T2: the SandboxBackend contract suite with the repository config's cases, several toolchains in one box, the run pod's tests, scenarios (a), (b), (d), handed-over repositories and the run log against the microVM backend, after ./setup --mode full --no-monitoring on a GitHub-hosted runner with KVM (ubuntu-24.04, 4 vCPUs, 16 GB, /dev/kvm opened to every user)",
+  "evidence": "T2: the SandboxBackend contract suite with the repository config's cases, several toolchains in one box, the run pod's tests, scenarios (a), (b), (d), handed-over repositories, a repository's checks in their own box and the run log against the microVM backend, after ./setup --mode full --no-monitoring on a GitHub-hosted runner with KVM (ubuntu-24.04, 4 vCPUs, 16 GB, /dev/kvm opened to every user)",
   "command": "KUBECONFIG=<setup's kubeconfig> AMP_KUBECTL='k3s kubectl' uv run --locked pytest -v packages/amp-sandbox/tests/t2_microvm_backend.py",
   "workflow": ".github/workflows/t2-microvm-backend.yml",
-  "workflow_run": "https://github.com/pmkDev/agent-microbox-platform/actions/runs/51785888550",
-  "commit": "af570e8",
-  "summary": "38 passed in 595.36s (0:09:55)",
+  "workflow_run": "https://github.com/pmkDev/agent-microbox-platform/actions/runs/51809759110",
+  "commit": "d258dae",
+  "summary": "44 passed in 936.23s (0:15:36)",
   "tests": [
     {
       "test": "TestMicroVMBackend::test_the_event_file_comes_back",
@@ -99,6 +99,22 @@
       "result": "PASSED"
     },
     {
+      "test": "TestMicroVMBackend::test_the_checks_run_on_the_patch_in_a_fresh_box_with_the_same_toolchains",
+      "result": "PASSED"
+    },
+    {
+      "test": "TestMicroVMBackend::test_a_check_box_has_no_model_access_and_no_egress",
+      "result": "PASSED"
+    },
+    {
+      "test": "TestMicroVMBackend::test_a_patch_that_changes_the_checks_is_checked_by_the_start_commits",
+      "result": "PASSED"
+    },
+    {
+      "test": "TestMicroVMBackend::test_a_check_that_takes_too_long_ends_and_keeps_its_output",
+      "result": "PASSED"
+    },
+    {
       "test": "TestRepositoryConfig::test_a_box_has_every_toolchain_and_limit_the_config_names_whatever_the_agent_writes",
       "result": "PASSED"
     },
@@ -151,6 +167,14 @@
       "result": "PASSED"
     },
     {
+      "test": "TestChecks::test_a_repaired_repository_passes_its_checks",
+      "result": "PASSED"
+    },
+    {
+      "test": "TestChecks::test_an_agent_can_change_neither_its_checks_nor_what_their_box_may_do",
+      "result": "PASSED"
+    },
+    {
       "test": "TestRunLog::test_a_run_is_followed_live_and_its_log_is_the_conversation_and_nothing_else",
       "result": "PASSED"
     },
@@ -162,7 +186,7 @@
   "also_passed_in_the_run": [
     "./setup --mode full (smoke test: scenario (c), the catalog's baseline runs, scenarios (a), (b), (d))",
     "no run Job, pod or input ConfigMap left in amp-runs",
-    "deploy/check-network-policies.sh, probe-microvm-run-pod included",
+    "deploy/check-network-policies.sh, probe-microvm-run-pod and probe-check-pod included",
     "a second ./setup without [done]",
     "./teardown, and nothing left"
   ]
