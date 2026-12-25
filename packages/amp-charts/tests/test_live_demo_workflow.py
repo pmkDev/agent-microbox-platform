@@ -154,7 +154,7 @@ if url.startswith("workflows/live-demo.yml/runs?"):
     assert not post and "per_page=100" in url
     assert lines == ["--jq", ".workflow_runs[]"]
     for run in state["runs"] if paginate else state["runs"][:100]:
-        print(json.dumps(run))
+        print(json.dumps(run, ensure_ascii=False))  # as gh prints it
 elif found := re.fullmatch(r"runs/(\\d+)/jobs", url):
     assert not post
     [run] = [run for run in state["runs"] if run["id"] == int(found[1])]
@@ -255,6 +255,17 @@ def test_an_old_deploy_behind_more_than_a_page_of_runs_is_replaced(tmp_path: Pat
     runs = [_deploy(151, "in_progress", None), *done_since, _deploy(7, "waiting", "waiting")]
 
     done, cancelled = _queue(tmp_path, "supersede", 151, runs)
+
+    assert done.returncode == 0, done.stderr
+    assert cancelled == [7]
+
+
+def test_a_line_separator_in_a_commit_message_stops_no_deploy(tmp_path: Path) -> None:
+    # U+0085 ends a line for str.splitlines, not for gh, which prints it as it is.
+    old = _deploy(6, "completed", "completed", head_commit={"message": "One\u0085Two"})
+    runs = [_deploy(8, "in_progress", None), _deploy(7, "waiting", "waiting"), old]
+
+    done, cancelled = _queue(tmp_path, "supersede", 8, runs)
 
     assert done.returncode == 0, done.stderr
     assert cancelled == [7]
