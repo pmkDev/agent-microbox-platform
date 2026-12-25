@@ -22,7 +22,7 @@ Status: both switches, their refusals and the way back are tested without an acc
 3. Run something, e.g. the coding scenario as in [step 5 below](#the-one-time-setup-at-anthropic).
 4. `deploy/upstream.sh mock` switches back and removes the key from the cluster. **If you do not need the key any more, delete it in the Console**: only that ends it.
 
-**Why it is the less secure way:** the key is valid until you delete it, and while it is switched on it is on this machine's disk, unencrypted, in the cluster's datastore. Whoever is root on the machine or administrator of the cluster can read it and use it anywhere, and switching back does not wipe the disk ([limits](limits.md#real-claude-limits)). The way without a stored key has a token that is worthless after 15 minutes.
+**Why it is the less secure way:** the key is valid until you delete it, and while it is switched on it is on this machine's disk, unencrypted, in the cluster's datastore. Whoever is root on the machine or administrator of the cluster can read it and use it anywhere, and switching back does not wipe the disk ([limits](limits.md#real-claude-limits)). The way without a stored key has a token that is worthless after 20 minutes.
 
 What AMP does about the rest:
 
@@ -38,7 +38,7 @@ The test call is free and says nothing about credit: a key whose workspace canno
 
 For the way without a stored key.
 
-You need the admin role in your Anthropic organization and a running platform (`./setup`). About ten minutes.
+You need the admin role in your Anthropic organization, a running platform (`./setup`) and [uv](https://docs.astral.sh/uv/) for the `amp` command. About ten minutes.
 
 1. **Print the cluster's identity.**
 
@@ -50,21 +50,31 @@ You need the admin role in your Anthropic organization and a running platform (`
 
 2. **A workspace with a limit.** In the [Claude Console](https://platform.claude.com) create a workspace, e.g. `amp-local`, and set its monthly spend limit to **$20**. This limit is what bounds a mistake: AMP itself has no cost ceiling locally.
 
-3. **Issuer, service account and rule.** On [Workload identity](https://platform.claude.com/keys/workload-identity) choose **Connect workload**, then the **Kubernetes** tile, and enter:
+3. **Issuer, service account and rule**, in this order (the Console as of 2026-12-25):
 
-   | Field | Value |
-   |---|---|
-   | Issuer name | `amp-local` |
-   | Issuer URL | as printed, `https://kubernetes.default.svc.cluster.local` |
-   | JWKS source | **inline**, with the printed keys (the `[...]` line) |
-   | Service account | a new one, e.g. `amp-local`, member of the workspace `amp-local` |
-   | Subject | `system:serviceaccount:amp:amp-key-proxy`, exactly, without a `*` |
-   | Audience | `https://api.anthropic.com` |
-   | Workspace | `amp-local` only |
-   | Scope | `workspace:developer` |
-   | Token lifetime | 900 seconds |
+   - **Issuer.** On [Workload identity](https://platform.claude.com/keys/workload-identity) register an issuer:
 
-   Keep the single-use check of identity tokens (`check_jti`) on, as it is by default. Do not reuse the issuer or a rule of the CI workflows ([evals](evals.md#the-maintainers-one-time-setup), [CI evidence](ci-evidence.md#the-maintainers-one-time-setup)): with a rule of its own, local access can be disabled on its own.
+     | Field | Value |
+     |---|---|
+     | Name | `amp-local` |
+     | Issuer | as printed, `https://kubernetes.default.svc.cluster.local` |
+     | JWKS source | change it from OIDC discovery to **inline**, with the printed keys (the `[...]` line) |
+     | Enforce single-use tokens | on, as it is by default |
+     | Maximum token lifetime | 1 hour, as it is by default |
+
+   - **Service account.** On [Service accounts](https://platform.claude.com/keys/service-accounts) create `amp-local`. Then choose **Add to workspace** there: `amp-local`, with the role Workspace Developer. Until then the rule cannot select that workspace. The account also stays in the workspace Default, which cannot be changed and does no harm: the rule decides.
+   - **Rule.** On Workload identity create a federation rule:
+
+     | Field | Value |
+     |---|---|
+     | Rule name, issuer, service account | `amp-local` |
+     | Subject pattern | `system:serviceaccount:amp:amp-key-proxy`, exactly, without a `*` |
+     | Expected audience | `https://api.anthropic.com` |
+     | Workspaces | `amp-local` only: **remove Default**, or the $20 limit does not hold |
+     | OAuth scope | `workspace:developer` |
+     | Token lifetime | 1 hour. Anthropic caps it at twice what is left of the cluster's identity token, so 20 minutes at most. 10 minutes would leave no margin for [renewing it](#lifetimes) |
+
+   Do not reuse the issuer or a rule of the CI workflows ([evals](evals.md#the-maintainers-one-time-setup), [CI evidence](ci-evidence.md#the-maintainers-one-time-setup)): with a rule of its own, local access can be disabled on its own.
 
 4. **The IDs** go into `local/claude.env`: the rule (`fdrl_...`), the organization (a UUID, under Settings, Organization) and the service account (`svac_...`). The workspace (`wrkspc_...`) only if the rule covers more than one.
 
@@ -133,7 +143,7 @@ This is about the way without a stored key; where [your own API key](#with-your-
 
 ### Lifetimes
 
-Anthropic accepts each identity token once, and its own token lives for the shorter of the rule's 900 seconds and twice what is left of the identity token. The kubelet replaces the identity token after about eight of its ten minutes. The refresher asks for the next Anthropic token two minutes before the old one expires; if the kubelet has no new identity token yet, it waits for it and does not present the old one again. If the refresher's container restarts, the key proxy goes on with the token it has. After the machine slept, the token may have expired: the refresher notices within seconds and asks for a new one as soon as the kubelet has a new identity token, a minute or two after waking (on WSL2 only once Windows has corrected the clock; otherwise up to 13 minutes).
+Anthropic accepts each identity token once, and its own token lives for the shorter of the rule's hour and twice what is left of the identity token: 20 minutes at most. The kubelet replaces the identity token after about eight of its ten minutes. The refresher asks for the next Anthropic token two minutes before the old one expires; if the kubelet has no new identity token yet, it waits for it and does not present the old one again. If the refresher's container restarts, the key proxy goes on with the token it has. After the machine slept, the token may have expired: the refresher notices within seconds and asks for a new one as soon as the kubelet has a new identity token, a minute or two after waking (on WSL2 only once Windows has corrected the clock; otherwise up to 13 minutes).
 
 ## Plan credits
 
