@@ -29,6 +29,7 @@ from amp_sandbox.microvm import (
 
 from amp_sandbox_service.agents import ConfigError
 from amp_sandbox_service.app import create_app
+from amp_sandbox_service.run_log import PiiServiceRunLog
 from amp_sandbox_service.storage import FilesystemObjectStore
 
 #: The fake backend's stand-in for the credential its key proxy would hold.
@@ -69,10 +70,24 @@ def main(argv: list[str] | None = None) -> None:
         help="the hand-over storage (--backend microvm: needed, the one the run pods mount)."
         " Everything in it is deleted at start and stop",
     )
+    parser.add_argument(
+        "--pii-service",
+        metavar="URL",
+        help="where the run logs' entries about the model traffic come from; without it"
+        " every log says that they are missing",
+    )
+    parser.add_argument(
+        "--pii-token-file",
+        type=Path,
+        help="this service's token for the PII service, read again for every request",
+    )
     parser.add_argument("--wall-clock-limit", type=float, default=1800.0, help="seconds")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8080)
     args = parser.parse_args(argv)
+    if (args.pii_service is None) != (args.pii_token_file is None):
+        parser.error("--pii-service and --pii-token-file go together")
+    run_log = PiiServiceRunLog(args.pii_service, args.pii_token_file) if args.pii_service else None
     backend: SandboxBackend
     if args.backend == "container":
         if not args.worker_url or args.worker_token_file is None:
@@ -111,6 +126,7 @@ def main(argv: list[str] | None = None) -> None:
             store=store,
             upstream_dir=args.upstream_dir,
             handover=args.handover_dir,
+            run_log=run_log,
         )
     except ConfigError as error:
         parser.exit(2, f"amp-sandbox-service: {error}\n")

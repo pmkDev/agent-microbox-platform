@@ -268,11 +268,25 @@ dependencies = [
     { name = "uvicorn" },
 ]
 
+[package.dev-dependencies]
+dev = [
+    { name = "amp-conformance" },
+    { name = "amp-mock-model" },
+    { name = "amp-pii-service" },
+]
+
 [package.metadata]
 requires-dist = [
     { name = "amp-sandbox", editable = "packages/amp-sandbox" },
     { name = "starlette", specifier = ">=1.10,<2" },
     { name = "uvicorn", specifier = ">=0.57,<1" },
+]
+
+[package.metadata.requires-dev]
+dev = [
+    { name = "amp-conformance", editable = "packages/amp-conformance" },
+    { name = "amp-mock-model", editable = "packages/amp-mock-model" },
+    { name = "amp-pii-service", editable = "packages/amp-pii-service" },
 ]
 
 [[package]]

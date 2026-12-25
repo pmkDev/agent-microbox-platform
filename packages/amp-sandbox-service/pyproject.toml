@@ -14,8 +14,18 @@ dependencies = [
 amp-sandbox-service = "amp_sandbox_service.server:main"
 
 [tool.uv.sources]
+amp-conformance = { workspace = true }
+amp-mock-model = { workspace = true }
+amp-pii-service = { workspace = true }
 amp-sandbox = { workspace = true }
 
 [build-system]
 requires = ["uv_build>=0.11.0,<0.15"]
 build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "amp-conformance",
+    "amp-mock-model",
+    "amp-pii-service",
+]

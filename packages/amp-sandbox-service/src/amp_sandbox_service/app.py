@@ -13,7 +13,8 @@ MinIO: :mod:`amp_sandbox_service.storage`) under
 belongs to, which drift baselines are kept per, and, for a run whose model requests the
 PII service scanned, how many there were and how many PII values it detected in them).
 The event file and the run summary stay exactly agent-microbox's; the metadata is AMP's
-own.
+own. So is the run log (:mod:`amp_sandbox_service.run_log`), which is stored while the run goes
+on.
 
 A run's workspace is a repository the backend can clone, or one the caller handed over
 (:mod:`amp_sandbox_service.repositories`). That one is removed before the run's final status
@@ -27,7 +28,7 @@ import logging
 import tempfile
 import threading
 import time
-from collections.abc import AsyncGenerator, Callable, Mapping
+from collections.abc import AsyncGenerator, Callable, Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
@@ -52,7 +53,7 @@ from starlette.applications import Starlette
 from starlette.concurrency import run_in_threadpool
 from starlette.middleware import Middleware
 from starlette.requests import Request
-from starlette.responses import JSONResponse, Response
+from starlette.responses import JSONResponse, Response, StreamingResponse
 from starlette.routing import Mount, Route, Router
 
 from amp_sandbox_service.agents import load_agent_definitions
@@ -65,6 +66,7 @@ from amp_sandbox_service.interface import (
     refuse,
 )
 from amp_sandbox_service.repositories import REPOSITORY_TTL_S, Repositories
+from amp_sandbox_service.run_log import ModelTraffic, RunLog, collecting, start_of
 from amp_sandbox_service.storage import ObjectStore
 
 _LOG = logging.getLogger(__name__)
@@ -90,6 +92,7 @@ _OUTPUT_TYPES = {
     "patch": "text/x-diff",
     "events": "application/jsonl",
     "summary": "application/json",
+    "log": "application/jsonl",
 }
 
 
@@ -207,8 +210,16 @@ class _Run:
     error: str | None = None
     exit_code: int | None = None
     outputs: dict[str, str | None] = field(
-        default_factory=lambda: {"patch": None, "events": None, "summary": None, "metadata": None}
+        default_factory=lambda: {
+            "patch": None,
+            "events": None,
+            "summary": None,
+            "log": None,
+            "metadata": None,
+        }
     )
+    #: From the moment a worker takes the run.
+    log: RunLog | None = None
 
     @property
     def request(self) -> RunRequest:
@@ -247,10 +258,12 @@ class _Runs:
         store: ObjectStore,
         repositories: Repositories,
         workers: int,
+        model_traffic: ModelTraffic | None,
     ) -> None:
         self._backend = backend
         self._store = store
         self._repositories = repositories
+        self._model_traffic = model_traffic
         self._runs: dict[str, _Run] = {}
         self._lock = threading.Lock()
         self._killed = False
@@ -276,13 +289,22 @@ class _Runs:
         with self._lock:
             return self._get(run_id).view()
 
-    def output(self, run_id: str, name: str) -> bytes:
+    def output(self, run_id: str, name: str) -> bytes | Iterator[bytes]:
         """A stored output of a run; refused when there is no such run or output."""
         with self._lock:
-            key = self._get(run_id).outputs.get(name) if name in _OUTPUT_TYPES else None
+            run = self._get(run_id)
+            key = run.outputs.get(name) if name in _OUTPUT_TYPES else None
         if key is None:
             raise RefusedError(ErrorCode.UNKNOWN_OUTPUT, "the run has no such output")
+        if name == "log" and run.log is not None:
+            return run.log.chunks()
         return self._store.get(key)
+
+    def log(self, run_id: str, start: int) -> bytes:
+        """The run's log from the sequence number ``start`` on, as far as it goes by now."""
+        with self._lock:
+            log = self._get(run_id).log
+        return b"" if log is None else log.read(start)
 
     def _get(self, run_id: str) -> _Run:
         run = self._runs.get(run_id)
@@ -349,12 +371,26 @@ class _Runs:
 
     def _execute(self, run: _Run) -> None:
         try:
-            status, error = self._run(run)
+            status, error = self._run_logged(run)
         finally:
             # Before the final status shows: a run that has ended has left nothing.
             if run.repository_id is not None:
                 self._repositories.remove(run.repository_id)
         self._finish(run, status, error)
+
+    def _run_logged(self, run: _Run) -> tuple[RunStatus, str | None]:
+        """:meth:`_run`, with the run's log, which is complete when this returns."""
+        try:
+            log = RunLog(self._store, run.request.run_id)
+            with self._lock:
+                run.log = log
+            with collecting(self._model_traffic, log, run.request.run_id):
+                ended = self._run(run)
+        except (OSError, ValueError) as error:
+            return RunStatus.INTERNAL_ERROR, f"cannot store the run log: {error}"
+        with self._lock:
+            run.outputs = {**run.outputs, "log": log.key}
+        return ended
 
     def _run(self, run: _Run) -> tuple[RunStatus, str | None]:
         """Run ``run`` in its sandbox and store its outputs; how it ended."""
@@ -404,7 +440,7 @@ class _Runs:
         self._store.put(f"{prefix}/run.json", json.dumps(metadata).encode())
         keys["metadata"] = f"{prefix}/run.json"
         with self._lock:
-            run.outputs = keys
+            run.outputs = {**run.outputs, **keys}
 
     def _finish(self, run: _Run, status: RunStatus, error: str | None) -> None:
         with self._lock:
@@ -425,11 +461,14 @@ def create_app(
     upstream_dir: Path | None = None,
     handover: Path | None = None,
     repository_ttl_s: float = REPOSITORY_TTL_S,
+    run_log: ModelTraffic | None = None,
 ) -> Starlette:
     """The sandbox service. Agent definitions come only from ``agents_file``. The key
     proxy's active upstream is read from ``upstream_dir`` on every request. ``handover`` is
     the hand-over storage, a directory whose whole content is this service's and is removed
-    at its start and end; without one, a temporary directory."""
+    at its start and end; without one, a temporary directory. ``run_log`` is where the run
+    logs' entries about the model traffic come from; without one, each log says that they are
+    missing."""
     agents = load_agent_definitions(agents_file)
     temporary = tempfile.TemporaryDirectory(prefix="amp-handover-") if handover is None else None
     repositories = Repositories(
@@ -437,7 +476,7 @@ def create_app(
         backend.max_bundle_bytes,
         repository_ttl_s,
     )
-    runs = _Runs(backend, store, repositories, workers)
+    runs = _Runs(backend, store, repositories, workers, run_log)
 
     async def announce_repository(request: Request) -> JSONResponse:
         repository_id = repositories.announce(parse_announcement(await _json_body(request)))
@@ -466,7 +505,17 @@ def create_app(
     async def get_output(request: Request) -> Response:
         name = str(request.path_params["name"])
         data = runs.output(str(request.path_params["run_id"]), name)
-        return Response(data, media_type=_OUTPUT_TYPES[name])
+        if isinstance(data, bytes):
+            return Response(data, media_type=_OUTPUT_TYPES[name])
+        return StreamingResponse(data, media_type=_OUTPUT_TYPES[name])
+
+    async def get_log(request: Request) -> Response:
+        try:
+            start = start_of(request.query_params.get("from"))
+        except ValueError as error:
+            raise _invalid(str(error)) from error
+        entries = await run_in_threadpool(runs.log, str(request.path_params["run_id"]), start)
+        return Response(entries, media_type=_OUTPUT_TYPES["log"])
 
     async def get_upstream(_: Request) -> JSONResponse:
         # The name first: the kubelet replaces both files at once, so if a switch goes on in
@@ -496,6 +545,7 @@ def create_app(
             Route("/runs", start_or_list_runs, methods=["POST", "GET"]),
             Route("/runs/{run_id}", get_run, methods=["GET"]),
             Route("/runs/{run_id}/outputs/{name}", get_output, methods=["GET"]),
+            Route("/runs/{run_id}/log", get_log, methods=["GET"]),
             Route("/repositories", announce_repository, methods=["POST"]),
             Route("/repositories/{repository_id}", put_repository, methods=["PUT"]),
             Route("/upstream", get_upstream, methods=["GET"]),

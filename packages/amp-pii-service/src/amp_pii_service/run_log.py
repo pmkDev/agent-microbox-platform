@@ -360,7 +360,7 @@ class CallRecorder:
     async def _append(self, entries: Sequence[Entry]) -> None:
         if not entries:
             return
-        ts = datetime.now(UTC).isoformat(timespec="milliseconds")
+        ts = datetime.now(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
         lines = [
             json.dumps(
                 {"ts": ts, "model_call": self._model_call, **entry},
