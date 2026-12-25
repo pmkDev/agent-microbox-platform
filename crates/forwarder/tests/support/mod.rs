@@ -166,9 +166,23 @@ pub fn prepare(dir: &Path, config_toml: &str) -> PathBuf {
     if !dir.join("token").exists() {
         std::fs::write(dir.join("token"), format!("{SA_TOKEN}\n")).unwrap();
     }
+    std::fs::create_dir_all(dir.join("recorder")).unwrap();
     let path = dir.join("config.toml");
     std::fs::write(&path, config_toml).unwrap();
     path
+}
+
+/// The command line for the config at `path`, as [`prepare`] returns it.
+pub fn arguments<'a>(path: &'a str, run_id: &'a str) -> Vec<&'a str> {
+    let directory = path.strip_suffix("config.toml").unwrap();
+    vec![
+        "--config",
+        path,
+        "--run-id",
+        run_id,
+        "--recorder-dir",
+        directory,
+    ]
 }
 
 /// Runs the binary with `args` to completion and returns its exit status and output.
@@ -219,6 +233,8 @@ impl Forwarder {
             .arg(dir.join("config.toml"))
             .arg("--run-id")
             .arg(run_id)
+            .arg("--recorder-dir")
+            .arg(dir.join("recorder"))
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

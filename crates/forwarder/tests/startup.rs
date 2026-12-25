@@ -5,7 +5,7 @@
 
 mod support;
 
-use support::{Forwarder, SA_TOKEN, config, prepare, run_to_exit, test_dir};
+use support::{Forwarder, SA_TOKEN, arguments, config, prepare, run_to_exit, test_dir};
 
 const EXIT_START_FAILED: i32 = 1;
 const EXIT_INVALID: i32 = 2;
@@ -14,7 +14,7 @@ const PII: &str = "http://127.0.0.1:9";
 
 fn run(dir: &std::path::Path, config_toml: &str, run_id: &str) -> (Option<i32>, String) {
     let path = prepare(dir, config_toml);
-    let (status, output) = run_to_exit(&["--config", path.to_str().unwrap(), "--run-id", run_id]);
+    let (status, output) = run_to_exit(&arguments(path.to_str().unwrap(), run_id));
     (status.code(), output)
 }
 
@@ -59,16 +59,36 @@ fn an_invalid_command_line_or_run_id_fails_at_start() {
     let path = path.to_str().unwrap();
     let too_long = "r".repeat(129);
 
+    let more = |more: &[&'static str]| [&arguments(path, "run-0001"), more].concat();
+
     for args in [
         vec!["--config", path],
         vec!["--run-id", "run-0001"],
-        vec!["--config", path, "--run-id", ""],
-        vec!["--config", path, "--run-id", "run 0001"],
-        vec!["--config", path, "--run-id", "run/0001"],
-        vec!["--config", path, "--run-id", "run-ü"],
-        vec!["--config", path, "--run-id", &too_long],
-        vec!["--config", path, "--run-id", "a", "--run-id", "b"],
-        vec!["--config", path, "--run-id", "run-0001", "--verbose"],
+        // Without its directory it could not know its recorder again after a restart.
+        arguments(path, "run-0001")[..4].to_vec(),
+        arguments(path, ""),
+        arguments(path, "run 0001"),
+        arguments(path, "run/0001"),
+        arguments(path, "run-ü"),
+        arguments(path, &too_long),
+        more(&["--run-id", "b"]),
+        more(&["--verbose"]),
+        vec![
+            "--config",
+            path,
+            "--run-id",
+            "run-0001",
+            "--recorder-dir",
+            "/nowhere",
+        ],
+        vec![
+            "--config",
+            path,
+            "--run-id",
+            "run-0001",
+            "--recorder-dir",
+            path,
+        ],
     ] {
         let (status, output) = run_to_exit(&args);
         assert_eq!(status.code(), Some(EXIT_INVALID), "{args:?}: {output}");
@@ -97,8 +117,7 @@ fn a_missing_or_malformed_token_fails_closed_without_printing_it() {
             Some(token) => std::fs::write(dir.join("token"), token).unwrap(),
             None => std::fs::remove_file(dir.join("token")).unwrap(),
         }
-        let (status, output) =
-            run_to_exit(&["--config", path.to_str().unwrap(), "--run-id", "run-0001"]);
+        let (status, output) = run_to_exit(&arguments(path.to_str().unwrap(), "run-0001"));
         assert_eq!(status.code(), Some(EXIT_INVALID), "{name}: {output}");
         assert!(
             output.contains(r#""event":"invalid_token""#),
@@ -130,8 +149,7 @@ fn an_unusable_certificate_or_key_fails_at_start() {
                 .map(|_| ())
                 .unwrap(),
         }
-        let (status, output) =
-            run_to_exit(&["--config", path.to_str().unwrap(), "--run-id", "run-0001"]);
+        let (status, output) = run_to_exit(&arguments(path.to_str().unwrap(), "run-0001"));
         assert_eq!(status.code(), Some(EXIT_INVALID), "{name}: {output}");
         assert!(
             output.contains(r#""event":"invalid_tls""#),

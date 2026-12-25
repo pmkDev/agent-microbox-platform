@@ -5,11 +5,15 @@
 //! The forwarder takes the records and drops them. It reads nothing of them, and no command
 //! line gets into a log line.
 
+use std::fs::{self, OpenOptions};
+use std::io::{ErrorKind, Write};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 use amp_hop::log;
 use amp_hop::messages::{HopBody, refuse};
 use amp_secret::Secret;
+use aws_lc_rs::digest::{SHA256, SHA256_OUTPUT_LEN, digest};
 use http_body_util::{BodyExt, Full};
 use hyper::body::{Bytes, Incoming};
 use hyper::header::{self, HeaderMap, HeaderValue};
@@ -25,17 +29,27 @@ const MAX_REGISTRATION: usize = 4 * 1024;
 /// What the protocol asks a receiver to accept in one request.
 const MAX_RECORDS: usize = 16 * 1024 * 1024;
 const KEY_BYTES: usize = 32;
+/// The file in the recorder directory that says that a recorder has registered.
+const REGISTRATION: &str = "registration";
 
-/// The one registration of a run's box.
+/// The one registration of a run's box. It outlives this process: a file in a directory of
+/// the pod's that only the forwarder has holds the SHA-256 of the recorder's key. So a
+/// forwarder that restarts knows its recorder again, and lets nobody else register.
 pub struct ProcessRecorder {
     run_id: String,
     random: &'static dyn SecureRandom,
+    file: PathBuf,
     /// Set by the first registration. That is the recorder's as far as the agent goes, which
     /// starts only after it. A `pre_start` hook of the repository's `.microbox.toml` runs
     /// earlier, in the same pod, and could register first; the recorder would then get 409
     /// and the run would not start (issue #106).
-    key: OnceLock<Secret<String>>,
+    ///
+    /// The digest of its key; `None` when the file does not hold one, because the process
+    /// ended while it wrote it: then nobody is the recorder, and nobody can become it.
+    registered: OnceLock<Option<KeyDigest>>,
 }
+
+type KeyDigest = [u8; SHA256_OUTPUT_LEN];
 
 #[derive(Deserialize)]
 struct Registration {
@@ -43,12 +57,27 @@ struct Registration {
 }
 
 impl ProcessRecorder {
-    pub fn new(run_id: String, random: &'static dyn SecureRandom) -> Self {
-        Self {
+    /// `directory` is the run's own and nobody else's, and stays when this process ends.
+    pub fn new(
+        run_id: String,
+        random: &'static dyn SecureRandom,
+        directory: &Path,
+    ) -> std::io::Result<Self> {
+        let file = directory.join(REGISTRATION);
+        let registered = OnceLock::new();
+        match fs::read(&file) {
+            Ok(digest) => {
+                let _ = registered.set(digest.try_into().ok());
+            }
+            Err(error) if error.kind() == ErrorKind::NotFound && directory.is_dir() => {}
+            Err(error) => return Err(error),
+        }
+        Ok(Self {
             run_id,
             random,
-            key: OnceLock::new(),
-        }
+            file,
+            registered,
+        })
     }
 
     /// Whether [`ProcessRecorder::handle`] answers this request.
@@ -85,9 +114,7 @@ impl ProcessRecorder {
         }
         let key = self.new_key()?;
         let answer = format!(r#"{{"key":"{}"}}"#, key.expose());
-        if self.key.set(key).is_err() {
-            return Err((StatusCode::CONFLICT, "a process recorder is registered"));
-        }
+        self.keep(key_digest(key.expose().as_bytes()))?;
         log::event(
             "process_recorder_registered",
             [("run_id", self.run_id.as_str().into())],
@@ -117,10 +144,31 @@ impl ProcessRecorder {
         let given = headers
             .get(header::AUTHORIZATION)
             .and_then(|value| value.as_bytes().strip_prefix(b"Bearer "));
-        match (self.key.get(), given) {
-            (Some(key), Some(given)) => key.expose().as_bytes().ct_eq(given).into(),
+        match (self.registered.get(), given) {
+            (Some(Some(registered)), Some(given)) => {
+                registered.ct_eq(key_digest(given).as_slice()).into()
+            }
             _ => false,
         }
+    }
+
+    /// Makes the holder of the key with this digest the recorder, unless there is one.
+    fn keep(&self, digest: KeyDigest) -> Result<(), Refused> {
+        let taken = (StatusCode::CONFLICT, "a process recorder is registered");
+        // Creating the file decides, before anybody gets a key.
+        let mut file = match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&self.file)
+        {
+            Ok(file) => file,
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => return Err(taken),
+            Err(_) => return Err((StatusCode::SERVICE_UNAVAILABLE, "cannot keep a key")),
+        };
+        if file.write_all(&digest).is_err() {
+            return Err((StatusCode::SERVICE_UNAVAILABLE, "cannot keep a key"));
+        }
+        self.registered.set(Some(digest)).map_err(|_| taken)
     }
 
     fn new_key(&self) -> Result<Secret<String>, Refused> {
@@ -137,6 +185,12 @@ impl ProcessRecorder {
         }
         Ok(Secret::new(key))
     }
+}
+
+fn key_digest(key: &[u8]) -> KeyDigest {
+    let mut bytes = [0; SHA256_OUTPUT_LEN];
+    bytes.copy_from_slice(digest(&SHA256, key).as_ref());
+    bytes
 }
 
 /// The status and message of a request that is refused.

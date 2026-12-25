@@ -84,6 +84,25 @@ async fn nobody_registers_after_the_recorder_when_the_forwarder_has_restarted() 
     assert_eq!(invented.status, 401);
 }
 
+/// It ended while it wrote down whom it registered: nobody is the recorder then, so the run
+/// ends, and nobody can become it.
+#[tokio::test]
+async fn a_registration_that_was_not_kept_whole_is_nobodys() {
+    let pii = PiiService::replying().await;
+    let forwarder = Forwarder::start("recorder-half", &pii.url);
+    let key = register(&forwarder).await;
+    let file = forwarder.dir.join("recorder/registration");
+    let kept = std::fs::read(&file).unwrap();
+    assert!(!String::from_utf8_lossy(&kept).contains(&key));
+    std::fs::write(&file, &kept[..7]).unwrap();
+
+    let forwarder = forwarder.restarted();
+
+    let again = post(&forwarder, REGISTER, None, r#"{"protocol":1}"#).await;
+    let record = post(&forwarder, RECORDS, Some(&key), START).await;
+    assert_eq!((again.status, record.status), (409, 401));
+}
+
 #[tokio::test]
 async fn a_record_without_the_key_is_refused() {
     let pii = PiiService::replying().await;

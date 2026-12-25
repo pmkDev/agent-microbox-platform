@@ -1,7 +1,7 @@
 //! AMP's forwarder: next to microbox in a run's pod
 //! ([ADR-0002](../../../docs/adr/0002-model-path-forwarder-pii-service-key-proxy.md)).
 //!
-//! `forwarder --config <file> --run-id <id>` listens on loopback for the Messages API over
+//! `forwarder --config <file> --run-id <id> --recorder-dir <dir>` listens on loopback for the Messages API over
 //! TLS, as the box reaches it through agent-microbox's host-service entry. It drops every
 //! credential the agent sends, adds `X-Run-Id` and the pod's projected service-account
 //! token, forwards to the PII service, and streams the answer back unchanged. It also takes
@@ -32,16 +32,19 @@ use crate::recorder::ProcessRecorder;
 /// How long a TLS handshake may take before the connection is dropped.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 
-const USAGE: &str = "usage: forwarder --config <file> --run-id <id>";
+const USAGE: &str = "usage: forwarder --config <file> --run-id <id> --recorder-dir <dir>";
 
 fn main() -> ExitCode {
-    let loaded = parse_args(std::env::args_os().skip(1)).and_then(|(path, id)| {
-        let config = Config::load(&path).map_err(|e| e.to_string())?;
-        let run_id = config::run_id(&id).map_err(|e| e.to_string())?;
+    let loaded = parse_args(std::env::args_os().skip(1)).and_then(|arguments| {
+        let config = Config::load(&arguments.config).map_err(|e| e.to_string())?;
+        let run_id = config::run_id(&arguments.run_id).map_err(|e| e.to_string())?;
+        let random = rustls::crypto::aws_lc_rs::default_provider().secure_random;
+        let recorder = ProcessRecorder::new(run_id.clone(), random, &arguments.recorder_dir)
+            .map_err(|e| format!("--recorder-dir: {e}"))?;
         let run_id = HeaderValue::from_str(&run_id).map_err(|e| e.to_string())?;
-        Ok((config, run_id))
+        Ok((config, run_id, recorder))
     });
-    let (config, run_id) = match loaded {
+    let (config, run_id, recorder) = match loaded {
         Ok(loaded) => loaded,
         Err(reason) => return fail(EXIT_INVALID, "invalid_config", &reason),
     };
@@ -60,17 +63,26 @@ fn main() -> ExitCode {
         Ok(runtime) => runtime,
         Err(error) => return fail(EXIT_START_FAILED, "start_failed", &error.to_string()),
     };
-    runtime.block_on(run(config, run_id, token, acceptor))
+    runtime.block_on(run(config, run_id, recorder, token, acceptor))
 }
 
-fn parse_args(mut args: impl Iterator<Item = OsString>) -> Result<(PathBuf, String), String> {
+struct Arguments {
+    config: PathBuf,
+    run_id: String,
+    recorder_dir: PathBuf,
+}
+
+fn parse_args(mut args: impl Iterator<Item = OsString>) -> Result<Arguments, String> {
     let mut config = None;
     let mut run_id = None;
+    let mut recorder_dir = None;
     while let Some(flag) = args.next() {
         let slot = if flag == "--config" {
             &mut config
         } else if flag == "--run-id" {
             &mut run_id
+        } else if flag == "--recorder-dir" {
+            &mut recorder_dir
         } else {
             return Err(USAGE.into());
         };
@@ -79,8 +91,12 @@ fn parse_args(mut args: impl Iterator<Item = OsString>) -> Result<(PathBuf, Stri
             _ => return Err(USAGE.into()),
         }
     }
-    match (config, run_id.map(OsString::into_string)) {
-        (Some(config), Some(Ok(run_id))) => Ok((PathBuf::from(config), run_id)),
+    match (config, run_id.map(OsString::into_string), recorder_dir) {
+        (Some(config), Some(Ok(run_id)), Some(recorder_dir)) => Ok(Arguments {
+            config: config.into(),
+            run_id,
+            recorder_dir: recorder_dir.into(),
+        }),
         _ => Err(USAGE.into()),
     }
 }
@@ -88,6 +104,7 @@ fn parse_args(mut args: impl Iterator<Item = OsString>) -> Result<(PathBuf, Stri
 async fn run(
     config: Config,
     run_id: HeaderValue,
+    recorder: ProcessRecorder,
     token: CredentialFile,
     acceptor: TlsAcceptor,
 ) -> ExitCode {
@@ -95,8 +112,6 @@ async fn run(
         Ok(client) => client,
         Err(error) => return fail(EXIT_START_FAILED, "start_failed", &error.to_string()),
     };
-    let random = rustls::crypto::aws_lc_rs::default_provider().secure_random;
-    let recorder = ProcessRecorder::new(run_id.to_str().unwrap_or_default().to_owned(), random);
     let forwarder = Arc::new(Forwarder::new(
         config.pii_service,
         run_id,

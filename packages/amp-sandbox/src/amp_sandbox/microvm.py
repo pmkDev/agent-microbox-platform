@@ -6,7 +6,8 @@ Each sandbox is a Job in the run namespace (``amp-runs``) whose pod holds:
    enforced (:func:`amp_sandbox.microvm_runner.wait_for_policy`).
 2. ``forwarder`` (native sidecar): the model path's first hop on the pod's loopback, TLS
    for ``host.microsandbox.internal``, the projected service-account token for the PII
-   service's audience, ``--run-id`` the run's id.
+   service's audience, ``--run-id`` the run's id. In a volume that only it mounts it keeps
+   which process recorder has registered, so its restart lets nobody else register.
 3. ``microbox`` (the runner image): the pinned, signed microbox CLI with ``msb`` and
    ``cosign``, ``/dev/kvm`` through the KVM device plugin's resource, running as
    :attr:`MicroVMConfig.runner_uid`, which must differ from the guest agent UID of every
@@ -79,6 +80,7 @@ RUN_POD_NAME = "amp-microvm-run"
 #: The forwarder's CA, at the path microbox's amp-forwarder profile reads it from.
 FORWARDER_CA_DIR = "/var/run/amp/forwarder"
 FORWARDER_TOKEN_DIR = "/var/run/secrets/amp/forwarder"  # noqa: S105 - a mount path
+FORWARDER_RECORDER_DIR = "/var/lib/amp/recorder"
 #: How much longer than its limits a Job may live before Kubernetes ends it.
 _DEADLINE_GRACE_S = 120
 _DNS_LABEL = re.compile(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?")
@@ -301,7 +303,7 @@ def job_manifest(
         "imagePullPolicy": config.image_pull_policy,
         # A native sidecar: started before microbox, stopped when it has ended.
         "restartPolicy": "Always",
-        "args": ["--run-id", request.run_id],
+        "args": ["--run-id", request.run_id, "--recorder-dir", FORWARDER_RECORDER_DIR],
         "securityContext": _restricted(65532),
         "resources": {"requests": {"cpu": "10m", "memory": "16Mi"}, "limits": {"memory": "64Mi"}},
         "volumeMounts": [
@@ -313,6 +315,7 @@ def job_manifest(
             },
             {"name": "forwarder-tls", "mountPath": "/etc/forwarder/tls", "readOnly": True},
             {"name": "forwarder-token", "mountPath": FORWARDER_TOKEN_DIR, "readOnly": True},
+            {"name": "forwarder-recorder", "mountPath": FORWARDER_RECORDER_DIR},
         ],
     }
     microbox = {
@@ -372,6 +375,7 @@ def job_manifest(
                 ],
             },
         },
+        {"name": "forwarder-recorder", "emptyDir": {"sizeLimit": "1Mi"}},
         {"name": "work", "emptyDir": {"sizeLimit": config.work_size_limit}},
     ]
     return {
