@@ -190,6 +190,7 @@ _RECORDING_GAPS = {
     "none": "no process recorder reported: which programs ran is not in this log",
     "open": "the process recorder did not report its end, because the box was destroyed before"
     " or it ended early: programs can be missing",
+    "unread": "the last reports of the process recorder could not be read: programs can be missing",
 }
 
 
@@ -284,7 +285,10 @@ class _Collector:
             )
             self._tree.lost()
         self._stream, self._after = page.stream, page.after
-        if page.recording != "none":
+        if page.recording == "ended" and page.entries:
+            # More of its reports can follow this page.
+            self._recording = "unread"
+        elif page.recording != "none":
             self._recording = page.recording
         if page.entries:
             self._log.add([self._tree.place(entry) for entry in page.entries])
