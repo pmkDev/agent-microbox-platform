@@ -24,6 +24,9 @@
 #
 # starts the guard in the background and becomes the command (wrangler dev). Both are in one
 # process group; the guard ends with the command. It needs what the command needs: Docker.
+# The command gets deploy/lite-docker.sh as its docker program, which keeps wrangler from
+# giving sandboxes more privileges than Docker's default (on WSL2). A WRANGLER_DOCKER_BIN of
+# the user's own is replaced: it would bring them back.
 set -euo pipefail
 
 # The sidecar's control port, as the workerd of the pinned wrangler starts it (also in
@@ -129,5 +132,7 @@ if [ "${BASH_SOURCE[0]}" = "$0" ]; then
   [ $# -gt 0 ] || { echo "Usage: deploy/lite-sidecar-guard.sh <command> [<argument>...]" >&2; exit 2; }
   set +e # in the guard only one sidecar's failure ends, never the watch
   guard_watch $$ &
+  WRANGLER_DOCKER_BIN="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lite-docker.sh"
+  export WRANGLER_DOCKER_BIN
   exec "$@"
 fi
