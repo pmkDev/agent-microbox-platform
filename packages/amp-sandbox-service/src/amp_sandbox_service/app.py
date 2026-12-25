@@ -370,13 +370,17 @@ class _Runs:
             self._repositories.clear()
 
     def _execute(self, run: _Run) -> None:
+        # Whatever goes wrong: a run without a final status is waited for, for ever.
+        status, error = RunStatus.INTERNAL_ERROR, "unexpected error"
         try:
-            status, error = self._run_logged(run)
+            try:
+                status, error = self._run_logged(run)
+            finally:
+                # Before the final status shows: a run that has ended has left nothing.
+                if run.repository_id is not None:
+                    self._repositories.remove(run.repository_id)
         finally:
-            # Before the final status shows: a run that has ended has left nothing.
-            if run.repository_id is not None:
-                self._repositories.remove(run.repository_id)
-        self._finish(run, status, error)
+            self._finish(run, status, error)
 
     def _run_logged(self, run: _Run) -> tuple[RunStatus, str | None]:
         """:meth:`_run`, with the run's log, which is complete when this returns."""
@@ -386,7 +390,7 @@ class _Runs:
                 run.log = log
             with collecting(self._model_traffic, log, run.request.run_id):
                 ended = self._run(run)
-        except (OSError, ValueError) as error:
+        except Exception as error:
             return RunStatus.INTERNAL_ERROR, f"cannot store the run log: {error}"
         with self._lock:
             run.outputs = {**run.outputs, "log": log.key}

@@ -38,6 +38,9 @@ class Traffic:
     def read(self, run_id: str, stream: str | None, after: int) -> Page:
         return Page("one", after, self.entries[after:], 0)
 
+    def forget(self, run_id: str) -> None:
+        pass
+
 
 class Run:
     def __init__(self, client: TestClient, gate: Path, workspace: Path) -> None:

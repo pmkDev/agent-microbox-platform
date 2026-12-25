@@ -9,6 +9,7 @@ A log never ends short without saying so: where entries are missing, or can be, 
 entry of the type ``gap``.
 """
 
+import http.client
 import json
 import logging
 import threading
@@ -20,7 +21,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Protocol
+from typing import Any, Protocol, cast
 
 from amp_sandbox_service.storage import ObjectStore
 
@@ -64,6 +65,10 @@ class ModelTraffic(Protocol):
         Raises :class:`SourceError`."""
         ...
 
+    def forget(self, run_id: str) -> None:
+        """Drop what is left of a run whose log is complete. Raises :class:`SourceError`."""
+        ...
+
 
 class PiiServiceRunLog:
     """The PII service's ``POST /amp/v1/run-log``. The token is read for every request, so a
@@ -78,23 +83,38 @@ class PiiServiceRunLog:
         self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
     def read(self, run_id: str, stream: str | None, after: int) -> Page:
+        return self._ask({"run_id": run_id, "stream": stream, "after": after})
+
+    def forget(self, run_id: str) -> None:
+        self._ask({"run_id": run_id, "stream": None, "after": 0, "done": True})
+
+    def _ask(self, question: Mapping[str, object]) -> Page:
         try:
             token = self._token_file.read_text(encoding="utf-8").strip()
             request = urllib.request.Request(  # noqa: S310 - http(s), checked above
                 self._url,
-                data=json.dumps({"run_id": run_id, "stream": stream, "after": after}).encode(),
+                data=json.dumps(question).encode(),
                 headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
             )
             with self._opener.open(request, timeout=_TIMEOUT_S) as answer:
-                fields = json.loads(answer.read())
-            return Page(
-                fields["stream"], fields["after"], fields["entries"], int(fields["open_calls"])
-            )
+                return _page(json.loads(answer.read()))
         except urllib.error.HTTPError as error:
             raise SourceError(f"the PII service answered {error.code}") from error
-        except (OSError, ValueError, KeyError, TypeError) as error:
+        except (OSError, http.client.HTTPException, ValueError, KeyError, TypeError) as error:
             # Its type only: a message can quote what was read.
             raise SourceError(f"no answer from the PII service ({type(error).__name__})") from error
+
+
+def _page(fields: dict[str, Any]) -> Page:
+    entries = cast(list[object], fields["entries"])
+    if not all(isinstance(entry, dict) for entry in entries):
+        raise TypeError("an entry must be an object")
+    return Page(
+        fields["stream"],
+        int(fields["after"]),
+        cast(list[Entry], entries),
+        int(fields["open_calls"]),
+    )
 
 
 class RunLog:
@@ -176,6 +196,11 @@ class _Collector:
         being stored."""
         self._ended.set()
         self._thread.join()
+        # Its room is for the runs that go on. If this fails, the source forgets it later.
+        try:
+            self._source.forget(self._run_id)
+        except Exception as error:
+            _LOG.warning("run %s: %s", self._run_id, error)
         if self._failure is not None:
             raise self._failure
 
@@ -186,6 +211,16 @@ class _Collector:
             _LOG.warning("run %s: cannot store its log: %s", self._run_id, error)
             self._failure = error
 
+    def _read(self) -> Page:
+        try:
+            return self._source.read(self._run_id, self._stream, self._after)
+        except SourceError:
+            raise
+        except Exception as error:
+            # Whatever it is, it is no reason to stop collecting: nothing was acknowledged.
+            _LOG.exception("run %s: cannot read its model traffic", self._run_id)
+            raise SourceError(f"unexpected {type(error).__name__}") from error
+
     def _collect(self) -> None:
         deadline: float | None = None
         while True:
@@ -194,7 +229,7 @@ class _Collector:
                 deadline = time.monotonic() + DRAIN_S
             late = deadline is not None and time.monotonic() >= deadline
             try:
-                page = self._source.read(self._run_id, self._stream, self._after)
+                page = self._read()
             except SourceError as error:
                 if late:
                     _LOG.warning("run %s: %s", self._run_id, error)
