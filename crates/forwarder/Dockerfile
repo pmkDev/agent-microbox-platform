@@ -1,10 +1,10 @@
-# The forwarder image: distroless, non-root, no shell, nothing written to disk, so it runs
-# on a read-only root filesystem. Build from the repository root:
+# The forwarder image: distroless, non-root, no shell. It writes one file, to the directory
+# in `--recorder-dir`, so it runs on a read-only root filesystem. Build from the repository root:
 #
 #   docker build -f crates/forwarder/Dockerfile -t amp-forwarder .
 #
 # It reads its configuration from /etc/forwarder/config.toml and takes the run id as an
-# argument (`--run-id <id>`, added by the run's Job). Mount the configuration, the TLS
+# argument (`--run-id <id>`, added by the run's Job, as is `--recorder-dir <dir>`). Mount the configuration, the TLS
 # certificate and key, and the projected service-account token read-only.
 
 FROM docker.io/library/rust:1.97.0-slim-trixie@sha256:686a437ead83701e8f871e66e838c3ec55f46b5fc235b025756396ac823bdc51 AS build

@@ -1,5 +1,5 @@
-# Redis for the PII service's pseudonym mapping, and for the runs' model traffic until the
-# sandbox service has collected it (cloudpirates/redis, the official image). One instance, no
+# Redis for the PII service's pseudonym mapping, and for the runs' model traffic and
+# programs until the sandbox service has collected them (cloudpirates/redis, the official image). One instance, no
 # persistence: a session's mapping expires with its TTL anyway, and a restart forgets every
 # session (a run log says that it did). No password: the only way in is the NetworkPolicy in the
 # amp-pii-service chart, which admits the PII service alone, and a password would be one

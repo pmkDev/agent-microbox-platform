@@ -35,8 +35,9 @@ write a repository config when that commit has none (:mod:`amp_cli.config_notice
 ``--workspace`` names a repository that the service itself can clone instead.
 
 ``amp follow`` shows a run's log (:mod:`amp_cli.follow`): everything from its start, then what
-comes until the run ends, and then exits as ``amp run`` does. ``--json`` prints the entries as
-they are, one JSON object per line. Interrupting it does not end the run.
+comes until the run ends, and then exits as ``amp run`` does. Below a tool call stand the
+programs it started (:mod:`amp_cli.programs`). ``--json`` prints the entries as they are, one
+JSON object per line. Interrupting it does not end the run.
 
 ``amp kill`` halts the platform: it pulls the key proxy's kill switch, so the key proxy
 refuses every model call, then has the sandbox service end every run and start none
