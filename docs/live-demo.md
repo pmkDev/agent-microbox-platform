@@ -65,6 +65,16 @@ Only `.github/workflows/live-demo.yml` deploys, on pushes to `main` that touch t
 
 The same workflow with `action: kill-switch-on` or `kill-switch-off` flips the kill switch (`deploy/live-demo.sh kill-switch on|off`).
 
+### Which run waits for which
+
+Every run waits for an approval, and a waiting run holds its concurrency group. So only deploys share one:
+
+- **A kill switch run waits for no other run** and is in no group: no deploy can hold it up or cancel it, waiting or running. It asks for its own approval at once. A flip and a deploy at the same time do not undo each other: the flip writes only the Workers KV key, which the deploy never writes, and the deploy uploads only the Worker, its containers and its secrets.
+- **Kill switch runs do not wait for each other either,** or an `off` that nobody approved would hold up an `on`. The one that runs last wins: cancel a waiting run you no longer want, and approve the second flip only when the first has finished.
+- **A newer deploy replaces an older one that has not started.** Before it asks for its approval, the job `supersede` cancels older deploys that wait for an approval, for the group or for a runner ([`.github/live-demo/deploy_queue.py`](../.github/live-demo/deploy_queue.py)). It is the only job that may cancel runs (`actions: write`); it has no environment, so no secrets.
+- **A deploy that has started is never cancelled half-way, and two never run at the same time.** The newer one waits for it (group `live-demo`), then asks for its approval. If an older deploy is approved just as a newer one cancels it, the older one stops by itself: its first step fails when a newer deploy is unfinished.
+- **To deploy an older commit again** (re-run its workflow run), first cancel or finish every newer deploy.
+
 ## The maintainer's setup
 
 Done already: the Cloudflare account on Workers Paid; the Turnstile widget `amp-live-demo` (Managed mode; its site key `0x4AAAAAAG4tEnD29y75lLI4` is public and in `wrangler.demo.jsonc`); the Anthropic workspace `amp-live-demo` with a $20 monthly spend limit and its key.
@@ -89,7 +99,7 @@ Done already: the Cloudflare account on Workers Paid; the Turnstile widget `amp-
 
 ### Flipping the kill switch
 
-Fastest: the Cloudflare dashboard → Storage & databases → Workers KV → `amp-live-demo-demo-flags` → key `kill-switch`: value `on` (or any text, which the page and alerts show as the reason) stops the demo; `off` or deleting the key resumes it. Or run the `live-demo` workflow with `kill-switch-on` or `kill-switch-off` (it needs the environment's approval). With wrangler and a Cloudflare token, from a machine that may hold one (none by ADR-0006, so normally not): `npx wrangler kv key put --config wrangler.demo.jsonc --binding DEMO_FLAGS --remote kill-switch on`. After an auto-trip, find out why before turning it off: the alert and the Worker's `amp-demo.cap.hit` log lines say when the cap was hit.
+Fastest: the Cloudflare dashboard → Storage & databases → Workers KV → `amp-live-demo-demo-flags` → key `kill-switch`: value `on` (or any text, which the page and alerts show as the reason) stops the demo; `off` or deleting the key resumes it. Or run the `live-demo` workflow with `kill-switch-on` or `kill-switch-off` (it needs the environment's approval, but [waits for no deploy](#which-run-waits-for-which)). With wrangler and a Cloudflare token, from a machine that may hold one (none by ADR-0006, so normally not): `npx wrangler kv key put --config wrangler.demo.jsonc --binding DEMO_FLAGS --remote kill-switch on`. After an auto-trip, find out why before turning it off: the alert and the Worker's `amp-demo.cap.hit` log lines say when the cap was hit.
 
 ## Tests
 
@@ -104,6 +114,7 @@ Fastest: the Cloudflare dashboard → Storage & databases → Workers KV → `am
 | `packages/amp-sandbox/tests/test_scenario_workspace.py`, `packages/amp-cli/tests/test_live_demo_tasks.py` | T1 | the demo's workspace bundle and scripts are `amp run`'s |
 | `packages/amp-sandbox/tests/deployed_live_demo.py` | after each deploy, in CI | the egress contract against the deployed Worker (above); its requests carry a `User-Agent` of their own, because Cloudflare refuses Python's default one on `workers.dev` (error 1010) |
 | `packages/amp-sandbox/tests/test_deployed_live_demo_client.py` | T1 | that the contract test's requests get past that check, against a stub |
+| `packages/amp-charts/tests/test_live_demo_workflow.py` | T1 | [which run waits for which](#which-run-waits-for-which): the workflow file is evaluated and the script run against a stand-in for `gh`; not GitHub's own queue |
 
 Before it was committed, the demo Worker also ran under local `wrangler dev` (without the PII container, whose image build needs network access the session did not have) with a stub upstream: `deployed_live_demo.py` passed against it (7 of 7, also with the kill switch on), scenarios (a) and (b) passed through the public API and `DemoRun`, (d)'s script produced a patch through the demo's metered handler, and a call naming another model got the demo handler's `403`, which shows that `RunSandbox` installs the demo's `ModelOutbound`.
 
@@ -116,3 +127,4 @@ These need the deployed demo and are checked by the first deploy or by the maint
 - The permission group names for the API token (step 2), which this session could not read from Cloudflare's docs.
 - Langfuse's batch ingestion API accepting `usageDetails` and `costDetails` as sent, and whether the Hobby plan has the EU region.
 - That `wrangler kv key put --binding DEMO_FLAGS --remote` finds the namespace that the deploy created without an id in the config (wrangler 4.173.1's code reads it from the deployed Worker's settings).
+- That GitHub queues, cancels and asks for approvals as [described above](#which-run-waits-for-which): only runs on `main` can show it. GitHub's docs do not say whether a job takes its concurrency group before or after the approval; the workflow is written to be right either way.
