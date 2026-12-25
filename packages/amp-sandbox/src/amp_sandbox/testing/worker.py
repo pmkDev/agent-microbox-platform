@@ -16,7 +16,7 @@ import subprocess
 import time
 import urllib.error
 import urllib.request
-from collections.abc import Generator
+from collections.abc import Generator, Mapping
 from pathlib import Path
 
 WORKER_DIR = Path(__file__).resolve().parents[5] / "workers" / "sandbox"
@@ -79,6 +79,7 @@ def local_worker(
     state_dir: Path,
     ip: str = "127.0.0.1",
     port: int | None = None,
+    wrangler_environment: Mapping[str, str] | None = None,
 ) -> Generator[str]:
     """Start ``wrangler dev`` and yield the Worker's URL; stop it and its containers after.
 
@@ -86,7 +87,8 @@ def local_worker(
     service in lite mode, a stub that records them in T2. ``api_token`` and
     ``pii_service_token`` are the Worker's secrets; they go to wrangler in an env file only
     this user can read, as ``./setup`` passes them (deploy/lite.sh), never on its command
-    line. In tests they are dummies (ADR-0006).
+    line. In tests they are dummies (ADR-0006). ``wrangler_environment`` is set for
+    ``wrangler dev`` itself, after the sidecar guard has set its own variables.
     """
     require_t2()
     port = port or free_port(ip)
@@ -98,6 +100,8 @@ def local_worker(
     env_file.write_text(f"API_TOKEN={api_token}\nPII_SERVICE_TOKEN={pii_service_token}\n")
     command = [
         str(SIDECAR_GUARD),
+        "env",
+        *(f"{name}={value}" for name, value in (wrangler_environment or {}).items()),
         str(WORKER_DIR / "node_modules" / ".bin" / "wrangler"),
         "dev",
         "--ip",

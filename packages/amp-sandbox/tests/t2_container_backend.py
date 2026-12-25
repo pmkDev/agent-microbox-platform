@@ -539,6 +539,14 @@ def _sidecars() -> list[str]:
     return [line.split()[0] for line in names if line.endswith("-proxy")]
 
 
+def _sandbox_containers() -> list[str]:
+    """Every sandbox's own container, without the sidecars."""
+    names = docker(
+        "ps", "--filter", "name=-amp-sandbox-RunSandbox-", "--format", "{{.ID}} {{.Names}}"
+    ).splitlines()
+    return [line.split()[0] for line in names if not line.endswith("-proxy")]
+
+
 def _published(container: str) -> list[tuple[str, str, int]]:
     """(container port, host address, host port) of everything the container publishes."""
     ports: list[tuple[str, str, int]] = []
@@ -855,6 +863,57 @@ def test_no_agent_runs_in_a_sandbox_whose_sidecar_is_not_sealed(
         for pid in guards:
             os.kill(pid, signal.SIGCONT)
     assert guards, "no guard was running"
+
+
+# --- No extra privileges under WSL2 -----------------------------------------------------------
+
+# Loaded into wrangler's Node before anything else: the kernel release of WSL2, by which
+# miniflare decides to give containers more privileges (issue 87). CI has no WSL2.
+WSL2_KERNEL = """
+const os = require("node:os");
+const release = os.release();
+os.release = () => release + "-microsoft-standard-WSL2";
+"""
+
+
+def _privileges_under_wsl2(tmp_path: Path, extra: dict[str, str]) -> dict[str, object]:
+    """What Docker gave a sandbox's container under a wrangler dev that sees a WSL2 kernel."""
+    kernel = tmp_path / "wsl2-kernel.cjs"
+    kernel.write_text(WSL2_KERNEL)
+    before = set(_sandbox_containers())
+    with local_worker(
+        api_token=API_TOKEN,
+        pii_service_token=PLANTED_CREDENTIAL,
+        model_upstream="http://127.0.0.1:9",
+        state_dir=tmp_path / "wrangler",
+        wrangler_environment={"NODE_OPTIONS": f"--require={kernel}", **extra},
+    ) as url:
+        workspace = make_workspace(tmp_path)
+        request = RunRequest(
+            run_id="wsl2-run",
+            agent=AGENT,
+            workspace_repository=workspace.repository,
+            base_commit=workspace.base_commit,
+            task="true",
+        )
+        with open_sandbox(backend_for(url, 60.0), request):
+            [sandbox] = set(_sandbox_containers()) - before
+            host_config = json.loads(docker("inspect", sandbox, "--format", "{{json .HostConfig}}"))
+    return {name: host_config[name] for name in ("CapAdd", "Devices", "SecurityOpt", "Privileged")}
+
+
+def test_a_sandbox_gets_no_extra_privileges_under_wsl2(tmp_path: Path) -> None:
+    (tmp_path / "control").mkdir()
+    (tmp_path / "guarded").mkdir()
+    # The positive control: with plain docker the simulated kernel makes miniflare grant them.
+    control = _privileges_under_wsl2(tmp_path / "control", {"WRANGLER_DOCKER_BIN": "docker"})
+    assert control["CapAdd"] == ["SYS_ADMIN"], control
+    assert [d["PathOnHost"] for d in cast(list[dict[str, str]], control["Devices"])] == [
+        "/dev/fuse"
+    ], control
+
+    guarded = _privileges_under_wsl2(tmp_path / "guarded", {})
+    assert not any(guarded.values()), guarded
 
 
 def _firewall() -> str:
