@@ -13,6 +13,7 @@
     amp [--url URL] run coding-task --agent claude-code [...]
     amp [--url URL] runs
     amp [--url URL] follow RUN_ID [--json]
+    amp [--url URL] branch RUN_ID [--repository PATH] [--branch NAME] [--accept-failed-checks]
     amp [--url URL] kill [--release] [--kubectl CMD]
     amp eval <dataset> [options]
     amp evidence list|render|index [options]
@@ -36,6 +37,11 @@ names a repository that the service itself can clone instead.
 ``amp follow`` shows a run's log (:mod:`amp_cli.follow`): everything from its start, then what
 comes until the run ends, and then exits as ``amp run`` does. ``--json`` prints the entries as
 they are, one JSON object per line. Interrupting it does not end the run.
+
+``amp branch`` puts a run's patch as one commit on a new branch of a repository of this
+machine, on top of the run's start commit (:mod:`amp_cli.patch_branch`), and prints the
+branch's name. The current branch, the index and the files stay as they are, and no hook
+runs. A patch whose checks failed needs ``--accept-failed-checks``.
 
 ``amp kill`` halts the platform: it pulls the key proxy's kill switch, so the key proxy
 refuses every model call, then has the sandbox service end every run and start none
@@ -79,7 +85,10 @@ from amp_sandbox.scenario_workspace import SCENARIO_BASE_COMMIT, SCENARIO_WORKSP
 from amp_cli.alerts import AlertmanagerError, alert_test, new_test_id
 from amp_cli.evidence import main as evidence_main
 from amp_cli.follow import entries_until_the_end, show
-from amp_cli.handover import LocalRepositoryError, find_start_commit, hand_over
+from amp_cli.handover import find_start_commit, hand_over
+from amp_cli.local_git import LocalRepositoryError
+from amp_cli.patch_branch import PatchBranchError, patch_branch
+from amp_cli.patch_branch import add_arguments as add_branch_arguments
 from amp_cli.run_interface import RUN_INTERFACE
 from amp_cli.sandbox_scenarios import (
     SANDBOX_SCENARIOS,
@@ -188,6 +197,9 @@ def _parser() -> argparse.ArgumentParser:
     follow.add_argument(
         "--json", action="store_true", help="print every entry whole, one JSON object per line"
     )
+    add_branch_arguments(
+        commands.add_parser("branch", help="put a run's patch on a new local branch, to review it")
+    )
     kill = commands.add_parser(
         "kill",
         help="make the key proxy refuse every model call, end every run and start none",
@@ -273,8 +285,10 @@ def main(
             return _runs(http, out)
         if args.command == "follow":
             return _follow(http, args, out, err)
+        if args.command == "branch":
+            return patch_branch(http, args, _accepted, out, err)
         return _kill(http, args, out, err)
-    except (_RefusedError, LocalRepositoryError) as refused:
+    except (_RefusedError, LocalRepositoryError, PatchBranchError) as refused:
         print(f"amp: {refused}", file=err)
         return _EXIT_REFUSED
     except httpx2.TransportError as error:

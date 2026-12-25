@@ -145,6 +145,15 @@ The [CI evidence workflow](ci-evidence.md) runs scenario (d) with Claude in full
 - **`amp run --workspace` takes less than `--repository`.** The service clones that repository, history included, into its own `/tmp`, which holds 64 MiB together with the bundle made of it. A larger one gets the service's pod evicted, and with it every run. Fetching and packing it may take 240 seconds. Hand a large repository over instead.
 - **Nothing bounds how many repositories wait.** Whoever reaches the run interface can hand over any number, each for up to 15 minutes, and fill the node's disk. The interface has no login; what protects it is that only this machine reaches it ([who may call it](run-interface.md#who-may-call-it)).
 
+## Patch branch limits
+
+`amp branch` ([sandbox service](sandbox-service.md#amp)) runs nothing of the patch, of your configuration or of the repository. What you do with the branch afterwards does.
+
+- **Checking the branch out runs your own filters and hooks.** The patch can change `.gitattributes`, and so choose which files go through a filter that you have configured, and the files that your hooks, editor and build tools read. Read it first, with `git show --no-textconv <branch>`: without the option, git may run a text converter that you have configured.
+- **Symlinks are entries like any other.** The patch may hold one that points anywhere on your machine. On the branch it is only text; a checkout creates it.
+- **The commit carries your name, but an agent wrote it, and it is unsigned.** Only its message says so. A repository that asks for signed commits needs you to sign it, for example with `git commit --amend --no-edit -S` once you have read it.
+- **The service has to know the run.** It forgets its runs when it restarts, and `amp branch` then no longer finds the patch.
+
 ## Run log limits
 
 The [run log](run-interface.md#the-run-log) shows what the agent and the model told each other ([ADR-0017](adr/0017-run-log-from-the-model-traffic.md)).

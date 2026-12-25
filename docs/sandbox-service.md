@@ -66,12 +66,22 @@ amp [--url URL] run --agent NAME --workspace REPO --base COMMIT --task CMD [--sc
 amp [--url URL] run forbidden-host|key-hunt|coding-task [--workspace REPO --base COMMIT] [--result-file F]
 amp [--url URL] runs                 # run id, status, scenario (- for none), agent, task
 amp [--url URL] follow RUN_ID [--json]
+amp [--url URL] branch RUN_ID [--repository PATH] [--branch NAME] [--accept-failed-checks]
 amp [--url URL] kill [--release] [--kubectl CMD]
 ```
 
 `amp run --repository PATH` gives the task to a repository on this machine. It starts from the last commit, or from the one `--base` names (a branch, a tag, an id), and hands that commit over without its history: a secret that was removed in a later commit does not reach the box. It says on stderr which commit that is, and how many uncommitted files it leaves out, untracked ones included. The repository is only read, and nothing is fetched, so GitHub is not needed. A repository above the platform's limit is refused with its size and the limit (exit 2). `--workspace REPO` names a repository the service itself can clone instead, such as the [scenario workspace](../GLOSSARY.md) in its image.
 
 `amp follow RUN_ID` shows what a run does while it does it: its [run log](run-interface.md#the-run-log), everything from the start, whenever you join, and then each new entry within about two seconds, until the run ends. Then it exits as `amp run` does for the run's result. It shows at most 20 lines of each text; `--json` prints every entry whole, one JSON object per line. What the agent, the model and the files say cannot act on the terminal: control characters are shown as escapes. Interrupting it (exit 130) does not end the run.
+
+`amp branch RUN_ID` puts a run's patch on a new branch of the repository on this machine that the run started from (`--repository`, by default the current directory), so that you can review it and open the pull request. The branch, `amp/RUN_ID` or the one `--branch` names, is the run's start commit with exactly the patch on top, as one commit in your name, unsigned. Its message names the run, the agent, the status and the checks. The command prints the branch's name.
+
+- **Nothing else changes.** Your current branch, index, files and configuration stay as they are, and no hook, filter or signing program runs: git applies the patch in a temporary repository without files, and yours only gets the new objects and the branch. An existing branch is never moved.
+- **A patch whose checks failed needs `--accept-failed-checks`**, and the commit message keeps the result. The platform runs no checks yet, and the command says so.
+- **A run that failed or was killed can have a patch too.** It gets a branch, and a note on stderr with the run's status.
+- **It exits 2 with a message** and makes no branch when the run has not ended or has no patch, the repository lacks the start commit (nothing is fetched), the branch exists, or the patch does not apply or names a path that git refuses, such as one outside the repository or in `.git`.
+
+Read the patch before you check the branch out: [an agent wrote it](limits.md#patch-branch-limits).
 
 `amp kill` halts the platform in two steps. First it pulls the key proxy's kill switch: it sets key `state` of ConfigMap `amp/amp-key-proxy-kill-switch` to `active` with kubectl (`--kubectl` or `AMP_KUBECTL`, by default `kubectl`, with the cluster's kubeconfig) and annotates the key proxy's pods, so the kubelet updates their volume at once instead of on its sync period. From then on the key proxy refuses every model call, from runs and the RAG agent alike, with 503 ([key proxy](../crates/key-proxy/README.md#behaviour)). Then it calls `POST /v1/kill`. `amp kill --release` sets `released` and calls `POST /v1/kill/release`. If the switch cannot be set, `amp kill` still ends the runs, prints why and exits 1.
 

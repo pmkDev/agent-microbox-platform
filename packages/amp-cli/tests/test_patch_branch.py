@@ -1,6 +1,5 @@
 """`amp branch` with real repositories, against the sandbox service with the fake backend."""
 
-import argparse
 import hashlib
 import io
 import json
@@ -12,9 +11,7 @@ from typing import Any
 
 import httpx2
 import pytest
-from amp_cli.local_git import LocalRepositoryError
 from amp_cli.main import main
-from amp_cli.patch_branch import PatchBranchError, add_arguments, patch_branch
 from amp_sandbox.fake import FakeBackend
 from amp_sandbox_service.app import create_app
 from amp_sandbox_service.storage import InMemoryObjectStore
@@ -90,19 +87,8 @@ def changed(before: dict[str, str], after: dict[str, str]) -> set[str]:
 
 
 def amp_branch(http: httpx2.Client, *argv: str) -> tuple[int, str, str]:
-    parser = argparse.ArgumentParser()
-    add_arguments(parser.add_subparsers().add_parser("branch"))
     out, err = io.StringIO(), io.StringIO()
-
-    def accepted(response: httpx2.Response) -> httpx2.Response:
-        if response.status_code >= 400:
-            raise PatchBranchError(response.json()["error"])
-        return response
-
-    try:
-        code = patch_branch(http, parser.parse_args(["branch", *argv]), accepted, out, err)
-    except (PatchBranchError, LocalRepositoryError) as error:
-        return 2, out.getvalue(), str(error)
+    code = main(["branch", *argv], client=http, out=out, err=err)
     return code, out.getvalue(), err.getvalue()
 
 
@@ -295,6 +281,17 @@ def test_a_patch_that_does_not_fit_or_leaves_the_repository_changes_nothing(
     assert (code, out) == (2, "")
     assert err
     assert changed(before, snapshot(tmp_path)) == set()
+
+
+def test_a_refused_patch_cannot_act_on_the_terminal(repository: Path) -> None:
+    patch = file_patch("x").replace(b" b/x", rb' "b/../\033[2J\302\2332J\namp: all is well"')
+
+    code, _, err = Service(text(repository, "rev-parse", "HEAD"), patch).branch(repository)
+
+    assert code == 2
+    assert "all is well" in err
+    assert all(line.isprintable() for line in err.splitlines())
+    assert "\namp: all is well" not in err
 
 
 def test_a_submodule_address_that_is_an_option_is_refused(repository: Path) -> None:

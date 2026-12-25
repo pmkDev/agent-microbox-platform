@@ -139,6 +139,13 @@ Give a task to a repository of your own. Its last commit, or the one `--base` na
 uv run --locked amp run --agent scripted --repository ~/src/my-project --task 'ls -R > listing.txt'
 ```
 
+Put the patch on a new local branch, to review it and open the pull request yourself. Your current branch, index and files stay as they are:
+
+```sh
+uv run --locked amp branch RUN_ID --repository ~/src/my-project   # makes the branch amp/RUN_ID
+git -C ~/src/my-project show --no-textconv amp/RUN_ID             # read it before you check it out
+```
+
 Ask the RAG agent about the invented job postings; it answers with citations, or refuses. It answers programs, [not web pages](packages/amp-rag-agent/README.md#who-may-call-it):
 
 ```sh

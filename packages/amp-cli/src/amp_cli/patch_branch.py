@@ -15,7 +15,6 @@ import os
 import re
 import subprocess
 import tempfile
-from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, TextIO, cast
@@ -23,14 +22,13 @@ from typing import Any, TextIO, cast
 import httpx2
 from amp_common.ids import RUN_ID
 
+from amp_cli.follow import Accepted, harmless
 from amp_cli.local_git import LocalRepositoryError, local_git
 from amp_cli.run_interface import RUN_INTERFACE
 
 _COMMIT = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
 #: ``git var``'s answer: name, address, and the time as seconds and zone.
 _IDENTITY = re.compile(r"(?P<name>.*) <(?P<email>.*)> (?P<date>\d+ [+-]\d{4})", re.DOTALL)
-#: The answer of the service, when it is not a refusal; a refusal is raised.
-Accepted = Callable[[httpx2.Response], httpx2.Response]
 
 
 class PatchBranchError(Exception):
@@ -187,8 +185,11 @@ def _commit_patch(repository: Path, start: str, patch: bytes, message: str) -> s
             # Into the index alone, byte for byte: no file is written.
             scratch.git("apply", "--cached", "--whitespace=nowarn", stdin=patch)
         except LocalRepositoryError as error:
+            # git quotes names from the patch: they may not act on the terminal, nor pass for
+            # a line of amp's own.
+            reason = harmless(str(error)).replace("\n", "\n  ")
             raise PatchBranchError(
-                f"the patch does not apply to the start commit {start}: {error}"
+                f"the patch does not apply to the start commit {start}: {reason}"
             ) from error
         tree = scratch.git("write-tree").decode().strip()
         commit = scratch.git("commit-tree", tree, "-p", start, stdin=message.encode())

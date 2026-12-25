@@ -12,8 +12,7 @@ import httpx2
 from amp_sandbox.backend import BackendError
 from amp_sandbox.workspace import bundle_start_commit
 
-from amp_cli.local_git import LocalRepositoryError as LocalRepositoryError
-from amp_cli.local_git import local_git
+from amp_cli.local_git import LocalRepositoryError, local_git
 from amp_cli.run_interface import RUN_INTERFACE
 
 
