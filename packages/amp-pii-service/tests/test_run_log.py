@@ -613,7 +613,13 @@ def test_only_a_runs_messages_are_recorded(serve_pii: ServePii) -> None:
         )
         page = read(pii)
 
-    assert page == {"stream": None, "after": 0, "entries": [], "open_calls": 0}
+    assert page == {
+        "stream": None,
+        "after": 0,
+        "entries": [],
+        "open_calls": 0,
+        "recording": "none",
+    }
 
 
 @STREAMED
@@ -815,7 +821,13 @@ def test_a_run_that_is_done_is_forgotten(serve_pii: ServePii) -> None:
             done = httpx.post(
                 f"{pii}{RUN_LOG}", json=ask, headers=sandbox_service_headers(), timeout=30
             )
-            assert done.json() == {"stream": None, "after": 0, "entries": [], "open_calls": 0}
+            assert done.json() == {
+                "stream": None,
+                "after": 0,
+                "entries": [],
+                "open_calls": 0,
+                "recording": "none",
+            }
 
 
 def test_reading_the_log_writes_no_request_line_unless_it_is_refused(

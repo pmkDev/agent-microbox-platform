@@ -41,3 +41,7 @@ The RAG agent must trace its calls in Langfuse with only pseudonymized text (spe
 ## Amendment 2026-12-25: `/amp/v1/run-log`
 
 The PII service has a second endpoint of its own: the sandbox service fetches there what a run's model traffic said ([ADR-0017](0017-run-log-from-the-model-traffic.md)). It hands out clear text, so only the sandbox service's account may call it, and that account may call nothing else.
+
+## Amendment 2026-12-25: `/amp/v1/process-records`
+
+A forwarder hands the reports of its box's process recorder to a third endpoint of the PII service, for the run log ([ADR-0017](0017-run-log-from-the-model-traffic.md#amendment-2026-12-25-process-starts)). Only a forwarder may call it, for its own run. The reports are no model call: they pass neither the PII detector nor the key proxy, and go nowhere but into the record that the sandbox service fetches.

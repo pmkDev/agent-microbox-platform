@@ -154,7 +154,10 @@ def forwarder(pii_url: str, tmp_path_factory: pytest.TempPathFactory) -> Iterato
     log = directory / "forwarder.log"
     with log.open("wb") as sink:
         process = subprocess.Popen(  # noqa: S603 (the binary cargo just built)
-            [binary, "--config", config, "--run-id", "run-ollama-reference"],
+            [
+                *(binary, "--config", config, "--run-id", "run-ollama-reference"),
+                *("--recorder-dir", directory),
+            ],
             stdout=sink,
             stderr=sink,
         )

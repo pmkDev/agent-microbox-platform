@@ -18,15 +18,20 @@ from typing import Any, cast
 import httpx
 import pytest
 from amp_conformance import serve_asgi
+from amp_pii_service.app import PROCESS_RECORDS
 from amp_pii_service.app import create_app as create_pii_app
 from amp_pii_service.detection import Finding
 from amp_pii_service.mapping import InMemoryMappingStore
 from amp_pii_service.run_log_store import InMemoryRunLogStore, Line
-from amp_pii_service.testing import SANDBOX_SERVICE_TOKEN, static_verifier
+from amp_pii_service.testing import (
+    SANDBOX_SERVICE_TOKEN,
+    forwarder_headers,
+    static_verifier,
+)
 from amp_pii_service.testing.run_log import Agent, bash, model, result, text
 from amp_sandbox.fake import FakeBackend
 from amp_sandbox_service.app import create_app
-from amp_sandbox_service.run_log import ModelTraffic, Page, PiiServiceRunLog
+from amp_sandbox_service.run_log import ModelTraffic, Page, PiiServiceRunLog, SourceError
 from amp_sandbox_service.storage import FilesystemObjectStore
 from starlette.testclient import TestClient
 
@@ -44,10 +49,24 @@ class Platform:
     def __init__(self, client: TestClient, pii: str, body: dict[str, object], gate: Path) -> None:
         self.client, self.pii, self._body, self._gate = client, pii, body, gate
 
-    def start(self) -> str:
+    def start(self, *, recorded: bool = True) -> str:
+        """Without a word of its programs in the log: ``recorded``, because the process
+        recorder has nothing to report but its end."""
         task = f"while [ ! -e {self._gate} ]; do sleep 0.05; done"
         answer = self.client.post("/v1/runs", json={**self._body, "task": task})
-        return str(answer.json()["run_id"])
+        run_id = str(answer.json()["run_id"])
+        if recorded:
+            self.report(run_id, {"type": "end", "seq": 1, "left_running": 0})
+        return run_id
+
+    def report(self, run_id: str, *records: dict[str, Any]) -> None:
+        """What the run's forwarder passes on of the box's process recorder."""
+        answer = httpx.post(
+            f"{self.pii}{PROCESS_RECORDS}",
+            json={"records": records},
+            headers=forwarder_headers(run_id),
+        )
+        assert answer.status_code == 204, answer.text
 
     def end(self, run_id: str) -> dict[str, Any]:
         self._gate.touch()
@@ -134,7 +153,7 @@ def run_with(agents_file: Path, body: dict[str, object], tmp_path: Path) -> Call
         )
         with TestClient(app, base_url="http://127.0.0.1") as client:
             p = Platform(client, "", body, tmp_path / "gate")
-            run_id = p.start()
+            run_id = p.start(recorded=False)
             return p.end(run_id), p.log(run_id)
 
     return run
@@ -200,6 +219,28 @@ def test_a_killed_run_keeps_its_log(platform: Serve) -> None:
         assert run["status"] == "killed"
         assert run["outputs"]["log"] is not None
         assert len(p.log(run_id)) == 3
+
+
+SETPRIV = {
+    **{"type": "start", "time_ms": 0, "parent": 0, "replaced": False},
+    **{"exe": "/usr/bin/setpriv", "argv": ["setpriv"], "argv_truncated": False},
+}
+
+
+def test_the_log_says_so_when_the_process_recorder_lost_a_start_or_ended_early(
+    platform: Serve,
+) -> None:
+    lost = {"type": "lost", "seq": 2, "time_ms": 1, "count": 3}
+    with platform() as p:
+        run_id = p.start(recorded=False)
+        p.report(run_id, {**SETPRIV, "seq": 1}, lost)
+        p.end(run_id)
+        [start, missing, early] = p.log(run_id)
+
+    assert start["type"] == "process_start"
+    for gap, why in ((missing, "at least 3 reports"), (early, "did not report its end")):
+        assert (gap["type"], gap["source"]) == ("gap", "process_starts")
+        assert why in gap["text"]
 
 
 def test_the_log_says_so_when_entries_were_lost(platform: Serve) -> None:
@@ -307,9 +348,10 @@ def test_a_run_ends_with_a_whole_log_or_a_gap_when_answers_are_broken(
     if first == 2:
         assert said(whole)[-1] == (3, "model_message", "Done.")
     else:
-        [gap] = whole
-        assert gap["type"] == "gap"
+        [gap, processes] = whole
+        assert gap["type"] == processes["type"] == "gap"
         assert "could not be read" in gap["text"]
+        assert processes["source"] == "process_starts"
 
 
 class _Source:
@@ -320,7 +362,7 @@ class _Source:
         self.forgotten: list[str] = []
 
     def read(self, run_id: str, stream: str | None, after: int) -> Page:
-        answer = self._answers.pop(0) if self._answers else Page(stream, after, [], 0)
+        answer = self._answers.pop(0) if self._answers else Page(stream, after, [], 0, "ended")
         if isinstance(answer, Exception):
             raise answer
         return answer
@@ -341,6 +383,20 @@ def test_an_error_nobody_thought_of_does_not_end_a_run_s_log(
     assert run["status"] == "succeeded"
     assert [e["type"] for e in whole] == ["model_message"]
     assert source.forgotten == [run["run_id"]]
+
+
+def test_the_log_says_so_when_the_last_programs_could_not_be_read(
+    run_with: Callable[..., tuple[dict[str, Any], list[Entry]]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The recorder has reported its end, and the PII service stops answering before all of
+    its reports are fetched."""
+    monkeypatch.setattr("amp_sandbox_service.run_log.DRAIN_S", 0.2)
+    source = _Source(Page("s", 0, [ENTRY], 0, "ended"), *[SourceError("gone")] * 1000)
+    _, [_, traffic, processes] = run_with(source)
+
+    assert (traffic["type"], traffic["source"]) == ("gap", "model_traffic")
+    assert (processes["type"], processes["source"]) == ("gap", "process_starts")
+    assert "could not be read" in processes["text"]
 
 
 def test_a_run_whose_log_cannot_be_stored_ends_and_says_so(
@@ -374,14 +430,19 @@ def test_every_entry_is_documented_with_its_fields(platform: Serve) -> None:
     rows = re.findall(
         r"^\| `(\w+)` \| ([^|]+) \|", page.read_text().split("### Entries\n")[1], re.M
     )
-    documented = {name: set(re.findall(r"`(\w+)`", cell)) for name, cell in rows[:9]}
+    documented = {name: set(re.findall(r"`(\w+)`", cell)) for name, cell in rows[:11]}
     waiting = InMemoryRunLogStore()
     script = (
         [{"type": "thinking", "thinking": "Hm."}, text("I look."), bash("toolu_1", "ls")],
         [text("Done.")],
     )
     with platform(*script, waiting=waiting) as p:
-        run_id = p.start()
+        run_id = p.start(recorded=False)
+        p.report(
+            run_id,
+            {**SETPRIV, "seq": 1},
+            {"type": "exit", "seq": 2, "time_ms": 1, "start": 1, "outcome": {"code": 0}},
+        )
         agent = Agent(p.pii, run=run_id)
         agent.call(text("Fix it."))
         agent.messages += [
@@ -391,7 +452,7 @@ def test_every_entry_is_documented_with_its_fields(platform: Serve) -> None:
         agent.send()
         agent.messages.append({"role": "user", "content": [{"type": "unknown"}]})
         assert agent.send().status_code == 400
-        assert wait_until(lambda: len(p.log(run_id)) == 9)
+        assert wait_until(lambda: len(p.log(run_id)) == 11)
         cast(Any, waiting)._runs.clear()
         p.end(run_id)
         whole = p.log(run_id)
@@ -400,7 +461,9 @@ def test_every_entry_is_documented_with_its_fields(platform: Serve) -> None:
     served = {e["type"]: set(e) - common - {"model_call"} for e in whole}
     assert served == documented
     assert all(common <= set(e) for e in whole)
-    assert [e["type"] for e in whole if "model_call" not in e] == ["gap"]
+    assert [e["type"] for e in whole if "model_call" not in e] == [
+        *("process_start", "process_exit", "gap", "gap"),
+    ]
 
 
 def test_the_log_says_so_when_it_could_not_be_collected(
@@ -412,10 +475,12 @@ def test_the_log_says_so_when_it_could_not_be_collected(
     token = tmp_path / "token"
     token.write_text("dummy-secret-0000")
 
-    _, [unreachable] = run_with(PiiServiceRunLog("http://127.0.0.1:9", token))
-    run, [without] = run_with(None)
+    _, [unreachable, *processes] = run_with(PiiServiceRunLog("http://127.0.0.1:9", token))
+    run, [without, *more] = run_with(None)
 
     assert run["status"] == "succeeded"
     assert unreachable["type"] == without["type"] == "gap"
     assert "could not be read" in unreachable["text"]
     assert "not recorded" in without["text"]
+    for [entry] in (processes, more):
+        assert (entry["type"], entry["source"]) == ("gap", "process_starts")

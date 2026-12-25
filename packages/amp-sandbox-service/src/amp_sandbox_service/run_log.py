@@ -6,7 +6,8 @@ it (:class:`PiiServiceRunLog`), numbers it and keeps it with the run's other out
 the fetching side because no pod may connect to this service (ADR-0015).
 
 A log never ends short without saying so: where entries are missing, or can be, stands an
-entry of the type ``gap``.
+entry of the type ``gap``. From the same place come the reports of the box's process recorder;
+:mod:`amp_sandbox_service.processes` says which tool call each program belongs to.
 """
 
 import http.client
@@ -23,6 +24,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Protocol, cast
 
+from amp_sandbox_service.processes import ProcessTree
 from amp_sandbox_service.storage import ObjectStore
 
 _LOG = logging.getLogger(__name__)
@@ -55,10 +57,14 @@ class Page:
     entries: Sequence[Entry]
     #: More entries may come, even if the run has ended.
     open_calls: int
+    #: What there is of the box's process recorder: ``none``, ``open``, or ``ended`` once it
+    #: has reported everything.
+    recording: str = "none"
 
 
 class ModelTraffic(Protocol):
-    """Where the entries about a run's model traffic come from."""
+    """Where the entries about a run's model traffic come from, and those about its
+    processes."""
 
     def read(self, run_id: str, stream: str | None, after: int) -> Page:
         """What follows the first ``after`` entries of ``stream``, which are done with.
@@ -114,6 +120,7 @@ def _page(fields: dict[str, Any]) -> Page:
         int(fields["after"]),
         cast(list[Entry], entries),
         int(fields["open_calls"]),
+        str(fields["recording"]),
     )
 
 
@@ -175,13 +182,26 @@ class RunLog:
             yield self._store.read(self.key, begin, min(begin + PAGE_BYTES, size))
 
 
-class _Collector:
-    """Fetches one run's model traffic into its log until the run has ended."""
+#: What :meth:`RunLog.gap` names.
+MODEL_TRAFFIC = "model_traffic"
+PROCESS_STARTS = "process_starts"
+#: How a log ends whose recording is not complete.
+_RECORDING_GAPS = {
+    "none": "no process recorder reported: which programs ran is not in this log",
+    "open": "the process recorder did not report its end, because the box was destroyed before"
+    " or it ended early: programs can be missing",
+    "unread": "the last reports of the process recorder could not be read: programs can be missing",
+}
 
-    SOURCE = "model_traffic"
+
+class _Collector:
+    """Fetches one run's model traffic and process starts into its log until the run has
+    ended."""
 
     def __init__(self, source: ModelTraffic, log: RunLog, run_id: str) -> None:
         self._source, self._log, self._run_id = source, log, run_id
+        self._tree = ProcessTree()
+        self._recording = "none"
         self._ended = threading.Event()
         self._stream: str | None = None
         self._after = 0
@@ -207,6 +227,8 @@ class _Collector:
     def _run(self) -> None:
         try:
             self._collect()
+            if self._recording in _RECORDING_GAPS:
+                self._log.gap(PROCESS_STARTS, _RECORDING_GAPS[self._recording])
         except Exception as error:
             _LOG.warning("run %s: cannot store its log: %s", self._run_id, error)
             self._failure = error
@@ -234,7 +256,7 @@ class _Collector:
                 if late:
                     _LOG.warning("run %s: %s", self._run_id, error)
                     self._log.gap(
-                        self.SOURCE,
+                        MODEL_TRAFFIC,
                         f"the end of the model traffic could not be read: {error}",
                     )
                     return
@@ -246,7 +268,7 @@ class _Collector:
                     return
                 if late:
                     self._log.gap(
-                        self.SOURCE,
+                        MODEL_TRAFFIC,
                         "a model call of the run did not end: entries of it can be missing",
                     )
                     return
@@ -258,21 +280,28 @@ class _Collector:
     def _take(self, page: Page) -> None:
         if self._stream is not None and (page.stream, page.after) != (self._stream, self._after):
             self._log.gap(
-                self.SOURCE,
+                MODEL_TRAFFIC,
                 "the PII service lost its record of the run: entries can be missing here",
             )
+            self._tree.lost()
         self._stream, self._after = page.stream, page.after
+        if page.recording == "ended" and page.entries:
+            # More of its reports can follow this page.
+            self._recording = "unread"
+        elif page.recording != "none":
+            self._recording = page.recording
         if page.entries:
-            self._log.add(page.entries)
+            self._log.add([self._tree.place(entry) for entry in page.entries])
             self._after += len(page.entries)
 
 
 @contextmanager
 def collecting(source: ModelTraffic | None, log: RunLog, run_id: str) -> Generator[None]:
-    """Collect ``run_id``'s model traffic into ``log`` while the block runs, and what is left
-    of it after. Raises what kept the log from being stored."""
+    """Collect ``run_id``'s model traffic and process starts into ``log`` while the block
+    runs, and what is left of them after. Raises what kept the log from being stored."""
     if source is None:
-        log.gap(_Collector.SOURCE, "the model traffic is not recorded on this platform")
+        log.gap(MODEL_TRAFFIC, "the model traffic is not recorded on this platform")
+        log.gap(PROCESS_STARTS, _RECORDING_GAPS["none"])
         yield
         return
     collector = _Collector(source, log, run_id)

@@ -15,6 +15,10 @@ What only frees memory works in a full Redis too: reading, ending a call, forget
 
 What is stored is also remembered as said, in the same step (:meth:`RunLogStore.append`): an
 entry that could not be stored is still new when the agent sends it again.
+
+The reports of a box's process recorder take the same room (:meth:`RunLogStore.append_reports`).
+They are numbered, so the store knows the last one of each run: one that comes again is not
+stored again, and a lost one shows.
 """
 
 import hashlib
@@ -77,6 +81,10 @@ class Line:
         return len(self.text.encode()) + ENTRY_OVERHEAD
 
 
+#: What there is of a run's process recorder: nothing, reports, or its last report too.
+Recording = Literal["none", "open", "ended"]
+
+
 @dataclass(frozen=True)
 class Page:
     """Entries of a run, after the first ``after`` of ``stream``.
@@ -90,6 +98,7 @@ class Page:
     entries: list[str]
     #: Model calls that have begun and not ended: more entries may come from them.
     open_calls: int
+    recording: Recording = "none"
 
 
 class RunLogStore(Protocol):
@@ -125,6 +134,18 @@ class RunLogStore(Protocol):
         up by it. Says which lines were stored."""
         ...
 
+    async def last_report(self, run_id: str) -> int:
+        """The number of the last report of the run's process recorder; 0 without one."""
+        ...
+
+    async def append_reports(
+        self, run_id: str, texts: Sequence[str], *, after: int, last: int, ended: bool
+    ) -> bool:
+        """Store the entries made of the reports ``after`` + 1 to ``last``, all or none;
+        ``ended`` if the last of them ends the recording. False, and nothing is stored, when
+        ``after`` is not the last report the store has. Raises :class:`RunLogFullError`."""
+        ...
+
     async def read(self, run_id: str, stream: str | None, after: int) -> Page:
         """The entries after the first ``after`` of ``stream``, which are dropped.
 
@@ -158,11 +179,17 @@ class _Run:
     pending: int = 0
     reserved: int = 0
     total: int = 0
+    last_report: int = 0
+    recording_ended: bool = False
     expires_at: float = 0.0
 
     @property
     def held(self) -> int:
         return self.pending + self.reserved + len(self.said) * ENTRY_OVERHEAD
+
+    @property
+    def recording(self) -> Recording:
+        return "ended" if self.recording_ended else "open" if self.last_report else "none"
 
 
 class InMemoryRunLogStore:
@@ -215,18 +242,21 @@ class InMemoryRunLogStore:
     async def reserve(self, run_id: str, size: int) -> None:
         with self._lock:
             run = self._run(run_id)
-            if size > MAX_PENDING_BYTES:
-                raise RunLogFullError("request")
-            if run.total + size > MAX_RUN_BYTES:
-                raise RunLogFullError("run")
-            if (
-                run.pending + run.reserved + size > MAX_PENDING_BYTES
-                or run.total + run.reserved + size > MAX_RUN_BYTES
-            ):
-                raise RunLogFullError("waiting")
-            if sum(each.held for each in self._runs.values()) + size > MAX_ALL_BYTES:
-                raise RunLogFullError("all")
+            self._need_room(run, size)
             run.reserved += size
+
+    def _need_room(self, run: _Run, size: int) -> None:
+        if size > MAX_PENDING_BYTES:
+            raise RunLogFullError("request")
+        if run.total + size > MAX_RUN_BYTES:
+            raise RunLogFullError("run")
+        if (
+            run.pending + run.reserved + size > MAX_PENDING_BYTES
+            or run.total + run.reserved + size > MAX_RUN_BYTES
+        ):
+            raise RunLogFullError("waiting")
+        if sum(each.held for each in self._runs.values()) + size > MAX_ALL_BYTES:
+            raise RunLogFullError("all")
 
     async def append(
         self,
@@ -260,6 +290,27 @@ class InMemoryRunLogStore:
             run.reserved = max(0, run.reserved - reserved)
             return stored
 
+    async def last_report(self, run_id: str) -> int:
+        with self._lock:
+            run = self._known(run_id)
+            return 0 if run is None else run.last_report
+
+    async def append_reports(
+        self, run_id: str, texts: Sequence[str], *, after: int, last: int, ended: bool
+    ) -> bool:
+        with self._lock:
+            run = self._run(run_id)
+            if run.last_report != after:
+                return False
+            size = sum(len(text.encode()) for text in texts)
+            self._need_room(run, size)
+            run.entries += texts
+            run.pending += size
+            run.total += size
+            run.last_report = last
+            run.recording_ended = ended
+            return True
+
     async def read(self, run_id: str, stream: str | None, after: int) -> Page:
         with self._lock:
             run = self._known(run_id)
@@ -270,7 +321,7 @@ class InMemoryRunLogStore:
                 del run.entries[: len(done)]
                 run.base += len(done)
                 run.pending -= sum(len(entry.encode()) for entry in done)
-            return Page(run.stream, run.base, _page_of(run.entries), run.open_calls)
+            return Page(run.stream, run.base, _page_of(run.entries), run.open_calls, run.recording)
 
     async def forget(self, run_id: str) -> None:
         with self._lock:
@@ -319,35 +370,71 @@ redis.call('HSET', KEYS[1], 'open', math.max(0, number(KEYS[1], 'open') - 1),
 """
 )
 #: Besides the run's keys: the set of the runs that hold room, by their digest.
+_ROOM = """
+local function no_room(size, overhead, max_pending, max_run, max_all, prefix)
+  local total, reserved = number(KEYS[1], 'total'), number(KEYS[1], 'reserved')
+  if size > max_pending then return 'request' end
+  if total + size > max_run then return 'run' end
+  if number(KEYS[1], 'pending') + reserved + size > max_pending
+      or total + reserved + size > max_run then
+    return 'waiting'
+  end
+  local held, gone = 0, {}
+  for _, run in ipairs(redis.call('SMEMBERS', KEYS[4])) do
+    local meta = prefix .. run .. ':meta'
+    if redis.call('EXISTS', meta) == 1 then
+      held = held + number(meta, 'pending') + number(meta, 'reserved')
+        + number(meta, 'said') * overhead
+    else
+      gone[#gone + 1] = run
+    end
+  end
+  if held + size > max_all then return 'all' end
+  return false, gone
+end
+local function hold(digest, gone, ttl)
+  redis.call('SADD', KEYS[4], digest)
+  for _, run in ipairs(gone) do redis.call('SREM', KEYS[4], run) end
+  for index = 1, 3 do redis.call('EXPIRE', KEYS[index], ttl) end
+end
+"""
+#: What a script needs for :data:`_ROOM`, from the arguments' third on.
+_ROOM_ARGUMENTS = """
+local ttl, stream = ARGV[1], ARGV[2]
+local overhead, prefix, digest = tonumber(ARGV[3]), ARGV[4], ARGV[5]
+local max_pending, max_run, max_all = tonumber(ARGV[6]), tonumber(ARGV[7]), tonumber(ARGV[8])
+"""
 _RESERVE = (
     _NUMBER
+    + _ROOM
+    + _ROOM_ARGUMENTS
     + """
-local size, overhead = tonumber(ARGV[3]), tonumber(ARGV[4])
-local max_pending, max_run, max_all = tonumber(ARGV[5]), tonumber(ARGV[6]), tonumber(ARGV[7])
-local prefix, digest = ARGV[8], ARGV[9]
-local total, reserved = number(KEYS[1], 'total'), number(KEYS[1], 'reserved')
-if size > max_pending then return 'request' end
-if total + size > max_run then return 'run' end
-if number(KEYS[1], 'pending') + reserved + size > max_pending
-    or total + reserved + size > max_run then
-  return 'waiting'
-end
-local held, gone = 0, {}
-for _, run in ipairs(redis.call('SMEMBERS', KEYS[4])) do
-  local meta = prefix .. run .. ':meta'
-  if redis.call('EXISTS', meta) == 1 then
-    held = held + number(meta, 'pending') + number(meta, 'reserved')
-      + number(meta, 'said') * overhead
-  else
-    gone[#gone + 1] = run
-  end
-end
-if held + size > max_all then return 'all' end
-redis.call('HSETNX', KEYS[1], 'stream', ARGV[2])
+local size = tonumber(ARGV[9])
+local full, gone = no_room(size, overhead, max_pending, max_run, max_all, prefix)
+if full then return full end
+redis.call('HSETNX', KEYS[1], 'stream', stream)
 redis.call('HINCRBY', KEYS[1], 'reserved', size)
-redis.call('SADD', KEYS[4], digest)
-for _, run in ipairs(gone) do redis.call('SREM', KEYS[4], run) end
-for index = 1, 3 do redis.call('EXPIRE', KEYS[index], ARGV[1]) end
+hold(digest, gone, ttl)
+return 'ok'
+"""
+)
+_REPORTS = (
+    _NUMBER
+    + _ROOM
+    + _ROOM_ARGUMENTS
+    + """
+local after, last, ended = tonumber(ARGV[9]), ARGV[10], ARGV[11]
+if number(KEYS[1], 'last_report') ~= after then return 'other' end
+local size = 0
+for index = 12, #ARGV do size = size + #ARGV[index] end
+local full, gone = no_room(size, overhead, max_pending, max_run, max_all, prefix)
+if full then return full end
+redis.call('HSETNX', KEYS[1], 'stream', stream)
+for index = 12, #ARGV do redis.call('RPUSH', KEYS[2], ARGV[index]) end
+redis.call('HINCRBY', KEYS[1], 'pending', size)
+redis.call('HINCRBY', KEYS[1], 'total', size)
+redis.call('HSET', KEYS[1], 'last_report', last, 'recording_ended', ended)
+hold(digest, gone, ttl)
 return 'ok'
 """
 )
@@ -419,7 +506,10 @@ while not full do
     page[#page + 1] = entry
   end
 end
-return {own, base, number(KEYS[1], 'open'), page}
+local recording = 'none'
+if number(KEYS[1], 'last_report') > 0 then recording = 'open' end
+if number(KEYS[1], 'recording_ended') == 1 then recording = 'ended' end
+return {own, base, number(KEYS[1], 'open'), recording, page}
 """
 )
 
@@ -445,6 +535,7 @@ class RedisRunLogStore:
         self._end = self._redis.register_script(_END)
         self._reserve = self._redis.register_script(_RESERVE)
         self._append = self._redis.register_script(_APPEND)
+        self._reports = self._redis.register_script(_REPORTS)
         self._read = self._redis.register_script(_READ)
 
     def _digest(self, run_id: str) -> str:
@@ -473,16 +564,22 @@ class RedisRunLogStore:
         return [bool(each) for each in found]
 
     async def reserve(self, run_id: str, size: int) -> None:
+        await self._where_there_is_room(self._reserve, run_id, size)
+
+    async def _where_there_is_room(self, script: Any, run_id: str, *args: object) -> bool:
+        """Run ``script``, which begins with :data:`_ROOM_ARGUMENTS`; whether it did
+        something. Raises :class:`RunLogFullError`."""
         limits = [MAX_PENDING_BYTES, MAX_RUN_BYTES, MAX_ALL_BYTES]
-        full: Any = await self._reserve(
+        done: Any = await script(
             keys=[*self._keys(run_id), f"{self._prefix}runs"],
             args=[
-                self._ttl, secrets.token_hex(8), size, ENTRY_OVERHEAD, *limits,
-                self._prefix, self._digest(run_id),
+                self._ttl, secrets.token_hex(8), ENTRY_OVERHEAD, self._prefix,
+                self._digest(run_id), *limits, *args,
             ],
         )  # fmt: skip
-        if full != "ok":
-            raise RunLogFullError(full)
+        if done not in ("ok", "other"):
+            raise RunLogFullError(done)
+        return done == "ok"
 
     async def append(
         self,
@@ -500,14 +597,24 @@ class RedisRunLogStore:
         stored = await self._append(keys=self._keys(run_id), args=args)
         return [bool(each) for each in stored]
 
+    async def last_report(self, run_id: str) -> int:
+        return int(await self._redis.hget(self._keys(run_id)[0], "last_report") or 0)
+
+    async def append_reports(
+        self, run_id: str, texts: Sequence[str], *, after: int, last: int, ended: bool
+    ) -> bool:
+        return await self._where_there_is_room(
+            self._reports, run_id, after, last, int(ended), *texts
+        )
+
     async def read(self, run_id: str, stream: str | None, after: int) -> Page:
         found = await self._read(
             keys=self._keys(run_id), args=[self._ttl, stream or "", after, MAX_PAGE_BYTES]
         )
         if found is None:
             return Page(None, 0, [], 0)
-        own, base, open_calls, entries = found
-        return Page(own, int(base), entries, int(open_calls))
+        own, base, open_calls, recording, entries = found
+        return Page(own, int(base), entries, int(open_calls), recording)
 
     async def forget(self, run_id: str) -> None:
         await self._redis.delete(*self._keys(run_id))
