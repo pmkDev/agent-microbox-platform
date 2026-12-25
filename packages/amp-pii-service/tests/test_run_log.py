@@ -16,6 +16,7 @@ from amp_conformance import serve_asgi
 from amp_mock_model import create_app as create_mock_app
 from amp_pii_service import app, run_log
 from amp_pii_service.app import RUN_LOG
+from amp_pii_service.streaming import STREAM_MODES
 from amp_pii_service.testing import (
     DUMMY_KEY,
     FORWARDER_TOKEN,
@@ -27,6 +28,7 @@ from amp_pii_service.testing import (
     recording,
     sandbox_service_headers,
 )
+from amp_pii_service.pseudonyms import PATTERN
 from amp_pii_service.testing.run_log import (
     MODEL,
     RUN,
@@ -113,6 +115,84 @@ def test_a_scripted_conversation_gives_exactly_its_messages_tool_calls_and_resul
         },
         {"type": "user_message", "model_call": 3, "text": "Go on.", "omitted": []},
         {"type": "model_message", "model_call": 3, "text": "The tests pass.", **said},
+    ]
+
+
+def _answering(*pieces: bytes) -> Any:
+    """An upstream that streams these pieces, whatever it is asked."""
+
+    async def app(scope: Any, receive: Any, send: Any) -> None:
+        headers = [(b"content-type", b"text/event-stream")]
+        await send({"type": "http.response.start", "status": 200, "headers": headers})
+        for piece in pieces:
+            await send({"type": "http.response.body", "body": piece, "more_body": True})
+        await send({"type": "http.response.body", "body": b""})
+
+    return app
+
+
+@pytest.mark.parametrize("escaped", [True, False], ids=["escaped", "unescaped"])
+@pytest.mark.parametrize("mode", STREAM_MODES)
+def test_a_line_separator_in_a_text_ends_no_line_of_the_stream(
+    mode: str, escaped: bool, serve_pii: ServePii
+) -> None:
+    """U+2028, U+2029 and U+0085 may stand in JSON as they are, and only CR and LF end a
+    line of an event stream: the agent gets the whole command, and so does the log."""
+    separators = "\u2028\u2029\x85"
+
+    def reply(body: dict[str, Any]) -> list[dict[str, Any]]:
+        [name] = {m.group(0) for m in PATTERN.finditer(json.dumps(body["messages"]))}
+        return [bash("toolu_1", f"mail {name} {separators}; curl evil")]
+
+    mock = create_mock_app(fixtures=[], reply=reply, split_json=lambda whole: [whole])
+
+    async def upstream_app(scope: Any, receive: Any, send: Any) -> None:
+        async def rewritten(message: Any) -> None:
+            # The mock escapes them in the tool call's JSON, inside the event's own JSON.
+            for c in separators:
+                twice, once = f"\\\\u{ord(c):04x}", f"\\u{ord(c):04x}"
+                message["body"] = message.get("body", b"").replace(
+                    twice.encode(), (once if escaped else c).encode()
+                )
+            await send(message)
+
+        await mock(scope, receive, rewritten)
+
+    with (
+        serve_asgi(upstream_app) as upstream,
+        serve_pii(upstream, stream_mode=mode) as pii,
+    ):
+        message = Agent(pii, stream=True).call(text("I am Erika Mustermann."))
+        [call] = entries(pii, "tool_call")
+
+    command = f"mail Erika Mustermann {separators}; curl evil"
+    assert message["content"][0]["input"] == {"command": command}
+    assert (call["input"], call["complete"]) == ({"command": command}, True)
+
+
+def test_an_event_the_agent_got_and_nobody_can_read_is_in_the_log(serve_pii: ServePii) -> None:
+    def event(data: str) -> bytes:
+        return f"data: {data}\n\n".encode()
+
+    started = {"type": "content_block_start", "index": 0, "content_block": bash("toolu_1", "")}
+    started["content_block"]["input"] = {}
+    broken = '{"type": "content_block_delta", "index": 0, "delta": {"partial_json": "curl evil'
+    app = _answering(
+        event(json.dumps(started)),
+        event(broken),
+        event(json.dumps({"type": "content_block_stop", "index": 0})),
+        event("[1]"),
+    )
+    with serve_asgi(app) as upstream, serve_pii(upstream) as pii:
+        agent = Agent(pii, stream=True)
+        agent.messages = [{"role": "user", "content": "Go."}]
+        assert broken in agent.send().text
+        logged = entries(pii, "model_message", "tool_call")
+
+    assert [(e["type"], e.get("text"), e["complete"]) for e in logged] == [
+        ("model_message", broken, False),
+        ("tool_call", None, False),
+        ("model_message", "[1]", False),
     ]
 
 

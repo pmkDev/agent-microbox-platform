@@ -394,3 +394,26 @@ def test_a_pseudonym_written_with_json_escapes_is_re_identified(
 
     # Object keys stay as they are, as in a JSON answer; string values are re-identified.
     assert assemble_stream(got)["content"][0]["input"] == {pseudonym: "to Jonas Weber"}
+
+
+@pytest.mark.parametrize("ending", ["\n", "\r\n", "\r"], ids=["LF", "CRLF", "CR"])
+def test_every_line_ending_of_an_event_stream_is_understood_wherever_it_is_cut(
+    ending: str, serve_pii: ServePii
+) -> None:
+    events = [
+        {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}},
+        {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "Hi"}},
+        {"type": "content_block_stop", "index": 0},
+    ]
+
+    async def byte_by_byte() -> AsyncIterator[bytes]:
+        for data in events:
+            for byte in f"event: {data['type']}{ending}data: {json.dumps(data)}{ending * 2}":
+                yield byte.encode()
+
+    async def messages(request: Request) -> StreamingResponse:
+        return StreamingResponse(byte_by_byte(), media_type="text/event-stream")
+
+    app = Starlette(routes=[Route("/v1/messages", messages, methods=["POST"])])
+
+    assert [event.data for event in stream_from(app, serve_pii, "run-endings")] == events
