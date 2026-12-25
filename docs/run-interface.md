@@ -154,11 +154,11 @@ The example runs against the [scenario workspace](../GLOSSARY.md), at its pinned
 | `running` | `null` | Accepted, and not over yet: the agent works, or the [checks](#checks) run on its patch. |
 | `succeeded` | 0 | The agent ended with 0. Whether its patch is any good is in [`checks`](#checks). |
 | `internal_error` | 1 | The platform failed, not the agent: `error` says where. |
-| `policy_rejected` | 4 | The run's rules were refused, no box started: the [repository config](repository-config.md), by AMP, or agent-microbox's own policy. `error` names the key. |
+| `policy_rejected` | 4 | The run's rules were refused, no box started: the [repository config](repository-config.md) or the repository's [`.microbox.toml`](repository-config.md#next-to-microboxtoml), by AMP, or agent-microbox's own policy. `error` names the key. |
 | `limit_reached` | 5 | The run reached a limit, for example its time. |
 | `patch_rejected` | 6 | The agent ended, but its patch was refused: by agent-microbox, or by AMP because it does not apply to the start commit ([limits](limits.md#microvm-backend-limits)). `error` says why. |
 | `agent_failed` | 7 | The agent ended with another code than 0. |
-| `hook_blocked` | 8 | A hook of the repository's agent-microbox policy stopped the run before its box started. |
+| `hook_blocked` | 8 | A hook of one of the agent definition's profiles stopped the run before its box started. A repository has no hooks. |
 | `image_rejected` | 9 | The agent image failed its signature or digest check; no box started. |
 | `login_state_found` | 10 | An agent's login state was in the workspace, the image or the prepared packages; the agent did not run. |
 | `toolchain_rejected` | 11 | A toolchain the repository config names is not offered in that version (`error` lists what is), or its signature or digest was wrong; no box started. |
