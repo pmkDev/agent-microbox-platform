@@ -188,6 +188,7 @@ pub struct Forwarder {
     child: Child,
     pub addr: SocketAddr,
     pub dir: PathBuf,
+    run_id: String,
     logs: Arc<Mutex<Vec<String>>>,
 }
 
@@ -200,10 +201,22 @@ impl Forwarder {
     /// A forwarder for `run_id`; `config_toml` gets the test's directory.
     pub fn start_with(name: &str, run_id: &str, config_toml: impl FnOnce(&Path) -> String) -> Self {
         let dir = test_dir(name);
-        let config_path = prepare(&dir, &config_toml(&dir));
+        prepare(&dir, &config_toml(&dir));
+        Self::spawn(dir, run_id)
+    }
+
+    /// Kills it and starts it again on the same files, as the kubelet does with a container
+    /// that ended.
+    pub fn restarted(mut self) -> Self {
+        self.child.kill().unwrap();
+        self.child.wait().unwrap();
+        Self::spawn(self.dir.clone(), &self.run_id)
+    }
+
+    fn spawn(dir: PathBuf, run_id: &str) -> Self {
         let mut child = Command::new(env!("CARGO_BIN_EXE_forwarder"))
             .arg("--config")
-            .arg(&config_path)
+            .arg(dir.join("config.toml"))
             .arg("--run-id")
             .arg(run_id)
             .stdin(Stdio::null())
@@ -243,6 +256,7 @@ impl Forwarder {
             child,
             addr,
             dir,
+            run_id: run_id.to_owned(),
             logs,
         }
     }

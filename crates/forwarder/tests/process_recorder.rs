@@ -65,6 +65,25 @@ async fn nobody_registers_after_the_recorder() {
     assert_eq!(accepted.status, 204);
 }
 
+/// The agent can reach the forwarder and may even bring it down. Its restart must not let it
+/// take the recorder's place.
+#[tokio::test]
+async fn nobody_registers_after_the_recorder_when_the_forwarder_has_restarted() {
+    let pii = PiiService::replying().await;
+    let forwarder = Forwarder::start("recorder-restart", &pii.url);
+    let key = register(&forwarder).await;
+
+    let forwarder = forwarder.restarted();
+    let agent = post(&forwarder, REGISTER, None, r#"{"protocol":1}"#).await;
+
+    assert_eq!(agent.status, 409);
+    // The recorder goes on with its key.
+    let accepted = post(&forwarder, RECORDS, Some(&key), START).await;
+    assert_eq!(accepted.status, 204);
+    let invented = post(&forwarder, RECORDS, Some(&"0".repeat(64)), START).await;
+    assert_eq!(invented.status, 401);
+}
+
 #[tokio::test]
 async fn a_record_without_the_key_is_refused() {
     let pii = PiiService::replying().await;
