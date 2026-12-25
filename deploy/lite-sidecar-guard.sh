@@ -25,7 +25,8 @@
 # starts the guard in the background and becomes the command (wrangler dev). Both are in one
 # process group; the guard ends with the command. It needs what the command needs: Docker.
 # The command gets deploy/lite-docker.sh as its docker program, which keeps wrangler from
-# giving sandboxes more privileges than Docker's default (on WSL2).
+# giving sandboxes more privileges than Docker's default (on WSL2). A WRANGLER_DOCKER_BIN of
+# the user's own is replaced: it would bring them back.
 set -euo pipefail
 
 # The sidecar's control port, as the workerd of the pinned wrangler starts it (also in

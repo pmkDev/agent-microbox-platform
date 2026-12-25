@@ -12,7 +12,6 @@
 set -euo pipefail
 
 if [ "$#" -eq 5 ] && [ "$1" = --host ] && [ "$3" = info ] && [[ $5 == *.SecurityOptions* ]]; then
-  echo "AMP: not answered, so that sandboxes get no extra privileges (deploy/lite-docker.sh)" >&2
-  exit 1
+  exit 1 # wrangler drops the output, so a message would reach nobody
 fi
 exec docker "$@"

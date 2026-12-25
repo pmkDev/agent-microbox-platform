@@ -531,20 +531,21 @@ class TestEgress:
 # --- The egress sidecar's control port ------------------------------------------------------
 
 
-def _sidecars() -> list[str]:
-    """Every egress sidecar wrangler dev started (it keeps them until it exits)."""
-    names = docker(
-        "ps", "--filter", "name=-amp-sandbox-RunSandbox-", "--format", "{{.ID}} {{.Names}}"
-    ).split("\n")
-    return [line.split()[0] for line in names if line.endswith("-proxy")]
-
-
-def _sandbox_containers() -> list[str]:
-    """Every sandbox's own container, without the sidecars."""
+def _running(*, sidecars: bool) -> list[str]:
     names = docker(
         "ps", "--filter", "name=-amp-sandbox-RunSandbox-", "--format", "{{.ID}} {{.Names}}"
     ).splitlines()
-    return [line.split()[0] for line in names if not line.endswith("-proxy")]
+    return [line.split()[0] for line in names if line.endswith("-proxy") == sidecars]
+
+
+def _sidecars() -> list[str]:
+    """Every egress sidecar wrangler dev started (it keeps them until it exits)."""
+    return _running(sidecars=True)
+
+
+def _agent_containers() -> list[str]:
+    """Every sandbox's own container, without the sidecars."""
+    return _running(sidecars=False)
 
 
 def _published(container: str) -> list[tuple[str, str, int]]:
@@ -880,7 +881,7 @@ def _privileges_under_wsl2(tmp_path: Path, extra: dict[str, str]) -> dict[str, o
     """What Docker gave a sandbox's container under a wrangler dev that sees a WSL2 kernel."""
     kernel = tmp_path / "wsl2-kernel.cjs"
     kernel.write_text(WSL2_KERNEL)
-    before = set(_sandbox_containers())
+    before = set(_agent_containers())
     with local_worker(
         api_token=API_TOKEN,
         pii_service_token=PLANTED_CREDENTIAL,
@@ -897,7 +898,7 @@ def _privileges_under_wsl2(tmp_path: Path, extra: dict[str, str]) -> dict[str, o
             task="true",
         )
         with open_sandbox(backend_for(url, 60.0), request):
-            [sandbox] = set(_sandbox_containers()) - before
+            [sandbox] = set(_agent_containers()) - before
             host_config = json.loads(docker("inspect", sandbox, "--format", "{{json .HostConfig}}"))
     return {name: host_config[name] for name in ("CapAdd", "Devices", "SecurityOpt", "Privileged")}
 
@@ -911,6 +912,7 @@ def test_a_sandbox_gets_no_extra_privileges_under_wsl2(tmp_path: Path) -> None:
     assert [d["PathOnHost"] for d in cast(list[dict[str, str]], control["Devices"])] == [
         "/dev/fuse"
     ], control
+    assert control["SecurityOpt"] == ["apparmor:unconfined"], control
 
     guarded = _privileges_under_wsl2(tmp_path / "guarded", {})
     assert not any(guarded.values()), guarded
