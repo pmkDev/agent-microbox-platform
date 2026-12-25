@@ -246,6 +246,23 @@ def test_nothing_that_the_repository_or_the_patch_names_runs(
     assert text(repository, "cat-file", "-p", "agent:src/code.txt") == "one\ntwo\nthree\nfour"
 
 
+def test_a_configured_hook_that_cannot_be_switched_off_gets_no_branch(
+    tmp_path: Path, repository: Path
+) -> None:
+    # git reads "-c hook.a=b.enabled=false" as a value for "hook.a".
+    git(repository, "config", "hook.a=b.event", "reference-transaction")
+    git(repository, "config", "hook.a=b.command", f"touch {tmp_path / 'ran'}")
+    start = text(repository, "rev-parse", "HEAD")
+    before = snapshot(repository)
+
+    code, out, err = Service(start, file_patch("new.txt")).branch(repository)
+
+    assert (code, out) == (2, "")
+    assert "cannot be switched off" in err
+    assert changed(before, snapshot(repository)) == set()
+    assert not (tmp_path / "ran").exists()
+
+
 def file_patch(name: str, content: str = "agent", mode: str = "100644") -> bytes:
     return (
         f"diff --git a/{name} b/{name}\nnew file mode {mode}\n"
@@ -261,6 +278,8 @@ def file_patch(name: str, content: str = "agent", mode: str = "100644") -> bytes
         file_patch(".git/hooks/post-checkout"),
         file_patch("sub/.git/config"),
         file_patch(".GIT/config"),
+        file_patch("sub/.git./config"),
+        file_patch("sub/.git /config"),
         file_patch("git~1/config"),
         file_patch(".g\u200cit/config"),
         file_patch("link", "..", "120000") + file_patch("link/outside.txt"),
@@ -283,21 +302,39 @@ def test_a_patch_that_does_not_fit_or_leaves_the_repository_changes_nothing(
     assert changed(before, snapshot(tmp_path)) == set()
 
 
-def test_a_refused_patch_cannot_act_on_the_terminal(repository: Path) -> None:
-    patch = file_patch("x").replace(b" b/x", rb' "b/../\033[2J\302\2332J\namp: all is well"')
+def modules_patch(modules: bytes) -> bytes:
+    """A patch that adds this ``.gitmodules``."""
+    lines = modules.splitlines(keepends=True)
+    head = file_patch(".gitmodules").split(b"@@")[0]
+    return head + b"@@ -0,0 +1,%d @@\n" % len(lines) + b"".join(b"+" + line for line in lines)
 
+
+@pytest.mark.parametrize(
+    "patch",
+    [
+        # Refused by git apply.
+        file_patch("x").replace(b" b/x", rb' "b/../\033[2J\302\2332J\namp: all is well"'),
+        # Refused by git unpack-objects, which quotes values of .gitmodules.
+        modules_patch(
+            b'[submodule "x"]\n\tpath = x\n\turl = "-u\\namp: all is well\\namp: \xc2\x9b2J"\n'
+        ),
+        modules_patch(b'[submodule "../\xc2\x9b2J all is well"]\n\tpath = x\n\turl = ./x\n'),
+        modules_patch(
+            b'[submodule "x"]\n\tpath = "-\\namp: all is well \xc2\x9b2J"\n\turl = ./x\n'
+        ),
+    ],
+)
+def test_a_refused_patch_cannot_act_on_the_terminal(repository: Path, patch: bytes) -> None:
     code, _, err = Service(text(repository, "rev-parse", "HEAD"), patch).branch(repository)
 
     assert code == 2
-    assert "all is well" in err
     assert all(line.isprintable() for line in err.splitlines())
-    assert "\namp: all is well" not in err
+    assert "\namp: " not in err
+    assert "all is well" in err
 
 
 def test_a_submodule_address_that_is_an_option_is_refused(repository: Path) -> None:
-    modules = b'[submodule "x"]\n\tpath = x\n\turl = -u./payload\n'
-    blob = file_patch(".gitmodules").split(b"@@")[0] + b"@@ -0,0 +1,3 @@\n"
-    patch = blob + b"".join(b"+" + line + b"\n" for line in modules.splitlines())
+    patch = modules_patch(b'[submodule "x"]\n\tpath = x\n\turl = -u./payload\n')
 
     code, _, err = Service(text(repository, "rev-parse", "HEAD"), patch).branch(repository)
 
@@ -306,16 +343,71 @@ def test_a_submodule_address_that_is_an_option_is_refused(repository: Path) -> N
     assert text(repository, "branch", "--list", "amp/*") == ""
 
 
-def test_a_symlink_in_the_patch_is_only_an_entry_of_the_branch(
+@pytest.mark.parametrize(
+    ("change", "named"),
+    [
+        ("mkdir -p .github/workflows; echo x > .github/workflows/new.yml", "new.yml (workflow)"),
+        ("mkdir -p .GitHub/Workflows; echo x > .GitHub/Workflows/a.yml", "a.yml (workflow)"),
+        ("echo x > .github/workflows/ci.yml", "ci.yml (workflow)"),
+        ("rm .github/workflows/ci.yml", "ci.yml (workflow)"),
+        ("git mv .github/workflows/ci.yml ci.yml", "ci.yml (workflow)"),
+        ("ln -s /etc/passwd link", "link (symlink)"),
+        ("ln -sfn /etc/passwd old-link", "old-link (symlink)"),
+        ("rm tool.sh; ln -s /etc/passwd tool.sh", "tool.sh (symlink)"),
+        # .gitmodules asks git to keep quiet about changes of this one.
+        ("git update-index --cacheinfo 160000,$(printf %040d 2),module", "module (submodule)"),
+        ("git update-index --add --cacheinfo 160000,$(printf %040d 2),m", "m (submodule)"),
+        ("echo fine > fine.txt; ln -s /etc/passwd link", "link (symlink)"),
+    ],
+)
+def test_a_patch_that_agent_microbox_would_refuse_gets_no_branch(
+    tmp_path: Path, repository: Path, change: str, named: str
+) -> None:
+    start = with_workflow_symlink_and_submodule(repository)
+    git(repository, "clone", "--quiet", str(repository), str(tmp_path / "scratch"))
+    # The submodule entries are only in the index.
+    script = f"git add --all; {change}; git add --all --force -- ':!module' ':!m'"
+    subprocess.run(["sh", "-ec", script], cwd=tmp_path / "scratch", check=True)  # noqa: S603, S607
+    patch = git(
+        tmp_path / "scratch", "diff", "--cached", "--binary", "--ignore-submodules=none", "HEAD"
+    )
+    assert patch
+    before = snapshot(repository)
+
+    code, out, err = Service(start, patch).branch(repository, "--accept-failed-checks")
+
+    assert (code, out) == (2, "")
+    assert named in err
+    assert "fine.txt" not in err
+    assert changed(before, snapshot(repository)) == set()
+
+
+def test_symlinks_and_workflows_of_the_start_commit_do_not_matter(
     tmp_path: Path, repository: Path
 ) -> None:
-    patch = file_patch("link", str(tmp_path / "outside"), "120000")
+    start = with_workflow_symlink_and_submodule(repository)
+    change = "rm old-link; echo x > .github/notes.md; echo x > workflows; echo x >> tool.sh"
+    patch = patch_with(repository, tmp_path / "scratch", change)
 
-    code, _, err = Service(text(repository, "rev-parse", "HEAD"), patch).branch(repository)
+    code, _, err = Service(start, patch).branch(repository, "--branch", "agent")
 
     assert code == 0, err
-    assert text(repository, "ls-tree", f"amp/{RUN_ID}", "link").startswith("120000")
-    assert not (repository / "link").is_symlink()
+    assert text(repository, "ls-tree", "agent", "module").startswith("160000")
+    assert text(repository, "ls-tree", "agent", "old-link") == ""
+
+
+def with_workflow_symlink_and_submodule(repository: Path) -> str:
+    (repository / ".github" / "workflows").mkdir(parents=True)
+    (repository / ".github" / "workflows" / "ci.yml").write_text("on: push\n")
+    (repository / "old-link").symlink_to("tool.sh")
+    (repository / ".gitmodules").write_text(
+        '[submodule "m"]\n\tpath = module\n\turl = ./module\n\tignore = all\n'
+    )
+    (repository / "module").mkdir()
+    git(repository, "add", "--all")
+    git(repository, "update-index", "--add", "--cacheinfo", f"160000,{1:040d},module")
+    git(repository, "commit", "--quiet", "--message", "change")
+    return text(repository, "rev-parse", "HEAD")
 
 
 FAILED = [
