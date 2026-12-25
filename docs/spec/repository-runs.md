@@ -198,7 +198,7 @@ The run log has two sources, both outside the agent's control, joined into one r
 - Prometheus and Langfuse get persistent storage too, so metrics and traces survive a restart.
 - The factory state holds: the commit of AMP's configuration, the microbox version, the digests of agent image and toolchain bundles, the model, the agent definition, the skills and the start commit.
 - Small facts (summary, check results, factory state) are kept forever. Patch, logs and check output are deleted after 90 days; the time is a setting.
-- Applying a patch happens on the developer's machine with hooks disabled (INV-33), on a new branch from the start commit in a separate worktree, so the current checkout is never touched.
+- Applying a patch happens on the developer's machine with hooks disabled (INV-33), on a new branch from the start commit, in a temporary bare repository without files, so the current checkout is never touched (corrected 2026-12-25, ticket #62: a separate worktree was planned, but checking files out there would run the developer's own filters on the agent's patch).
 
 ### Cache
 
