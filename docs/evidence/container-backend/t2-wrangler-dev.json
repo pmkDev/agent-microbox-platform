@@ -1,10 +1,13 @@
 {
-  "evidence": "T2: the SandboxBackend contract suite and the egress test against the container backend under local wrangler dev (Docker 29.10.2, wrangler 4.173.1, Linux x86_64 without IPv6), behind lite mode's host firewall and with the sidecar guard",
+  "evidence": "T2: the SandboxBackend contract suite, the refusal of a repository config and the egress test against the container backend under local wrangler dev (wrangler 4.173.1) on a GitHub-hosted runner (ubuntu-24.04, Docker), behind lite mode's host firewall and with the sidecar guard",
   "command": "deploy/lite-firewall.sh install && uv run --locked pytest -v packages/amp-sandbox/tests/t2_container_backend.py",
-  "recorded_at": "2026-12-24T23:34:32Z",
-  "commit": "ff94875",
-  "passed": 27,
+  "workflow": ".github/workflows/t2-container-backend.yml",
+  "workflow_run": "https://github.com/pmkDev/agent-microbox-platform/actions/runs/51785888576",
+  "recorded_at": "2026-12-25T12:40:13Z",
+  "commit": "af570e8",
+  "passed": 29,
   "failed": 0,
+  "rules_recorded": "the firewall and sidecar rules below are from an earlier run on a developer machine (2026-12-24, commit ff94875, Docker 29.10.2); this run's log does not list them, and the rules that the scripts set have not changed since",
   "firewall_rules": [
     "-A INPUT -p tcp -m tcp --dport 32768:60999 -m conntrack --ctstate NEW -m comment --comment amp-lite -j AMP-LITE-PORTS",
     "-A INPUT -s 172.17.0.0/16 -i docker0 -m comment --comment amp-lite -j AMP-LITE-INPUT",
@@ -94,6 +97,10 @@
       "result": "passed"
     },
     {
+      "test": "TestContainerBackend::test_a_repository_with_a_config_is_refused_and_leaves_no_sandbox",
+      "result": "passed"
+    },
+    {
       "test": "TestEgress::test_a_forbidden_host_is_blocked_over_http_and_https",
       "result": "passed"
     },
@@ -139,6 +146,10 @@
     },
     {
       "test": "test_no_agent_runs_in_a_sandbox_whose_sidecar_is_not_sealed",
+      "result": "passed"
+    },
+    {
+      "test": "test_a_sandbox_gets_no_extra_privileges_under_wsl2",
       "result": "passed"
     }
   ]
