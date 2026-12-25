@@ -9,9 +9,10 @@ was carrying out. :class:`ProcessTree` works it out while the entries arrive, an
 - **Time.** A program that the agent itself started belongs to a tool call when that was the
   only one open: asked for by the model, and its result not told yet. "The agent itself" is
   the one program that can have asked: the only one that ran in the box when the model asked,
-  whoever started the others and whether they ran above or below it. Not counted are the
-  platform's own programs and the shell in which the platform starts the task. A shell cannot
-  ask by itself: the model answers over TLS, for which it needs a program, and that counts.
+  whoever started the others and whether they ran above or below it. Not counted are what
+  that tool call itself started, which can seem to run before it, the platform's own
+  programs and the shell in which the platform starts the task. A shell cannot ask by
+  itself: the model answers over TLS, for which it needs a program, and that counts.
 - **Order.** The first program of the agent belongs to no tool call, whatever the clocks say:
   somebody must have asked before, and nobody was there. It is often reported only after its
   first tool call, because the recorder collects its reports for 100 ms (#115).
@@ -28,6 +29,7 @@ from collections import deque
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
+from enum import StrEnum
 from typing import Any
 
 from amp_sandbox.microvm_runner import TASK_SHELL
@@ -45,14 +47,17 @@ _LATE_MS = 60_000
 #: open tool calls, time does not decide.
 _MANY = 100
 
-# Why a program is uncertain, as the log says it (docs/run-interface.md).
-_UNKNOWN_PARENT = "unknown_parent"
-_ENTRIES_MISSING = "entries_missing"
-_CLOCKS_DIFFER = "clocks_differ"
-_REPORTED_LATE = "reported_late"
-_NEAR_TOOL_CALL = "near_tool_call"
-_SEVERAL_TOOL_CALLS = "several_tool_calls"
-_OTHER_PROGRAM = "other_program"
+
+class Doubt(StrEnum):
+    """Why a program is uncertain, as the log says it (docs/run-interface.md)."""
+
+    UNKNOWN_PARENT = "unknown_parent"
+    ENTRIES_MISSING = "entries_missing"
+    CLOCKS_DIFFER = "clocks_differ"
+    REPORTED_LATE = "reported_late"
+    NEAR_TOOL_CALL = "near_tool_call"
+    SEVERAL_TOOL_CALLS = "several_tool_calls"
+    OTHER_PROGRAM = "other_program"
 
 
 @dataclass(eq=False)
@@ -62,17 +67,19 @@ class _Process:
     #: Of the platform's own programs in the box: what starts the agent, and what runs next to
     #: it. ``agent`` is what the run's task started.
     part: str
-    tool_call: str | None
+    tool_call: "_Call | None"
     #: Why it is uncertain. None: it is not.
-    doubt: str | None
+    doubt: Doubt | None
     started: int
     parent: "_Process | None"
     #: The shell in which the platform starts the task, until a program takes its place.
     task_shell: bool = False
 
 
-@dataclass
+@dataclass(eq=False)
 class _Call:
+    #: Not unique: a model can give two tool calls one ID.
+    name: str
     start: int
     #: The programs that can have asked for it. None: too many to say.
     askers: set[_Process] | None
@@ -90,7 +97,7 @@ class ProcessTree:
         #: Whether there was ever one that could.
         self._agent_ran = False
         self._open: dict[str, _Call] = {}
-        self._closed: deque[tuple[str, _Call]] = deque()
+        self._closed: deque[_Call] = deque()
         #: No tool call that ended by then is remembered.
         self._forgotten = 0
         #: Whether time still decides.
@@ -117,7 +124,7 @@ class ProcessTree:
             process = self._started(entry)
             return {
                 **entry,
-                "tool_call_id": process.tool_call,
+                "tool_call_id": process.tool_call.name if process.tool_call else None,
                 "uncertain": process.doubt is not None,
                 "uncertain_because": process.doubt,
             }
@@ -130,11 +137,11 @@ class ProcessTree:
         if not isinstance(name, str) or now is None or name in self._open:
             return self.lost()
         askers = set(self._running) if len(self._running) <= _MANY else None
-        self._open[name] = _Call(now, askers)
+        self._open[name] = _Call(name, now, askers)
         if len(self._open) > _MANY:
             return self.lost()
-        while self._closed and (self._closed[0][1].end or 0) < now - _LATE_MS:
-            self._forgotten = self._closed.popleft()[1].end or 0
+        while self._closed and (self._closed[0].end or 0) < now - _LATE_MS:
+            self._forgotten = self._closed.popleft().end or 0
 
     def _told(self, entry: Entry) -> None:
         call = self._open.pop(str(entry.get("tool_call_id")), None)
@@ -143,10 +150,10 @@ class ProcessTree:
         call.end = _milliseconds(entry.get("ts"))
         if call.end is None:
             return self.lost()
-        self._closed.append((str(entry["tool_call_id"]), call))
+        self._closed.append(call)
 
-    def _calls(self) -> list[tuple[str, _Call]]:
-        return [*self._closed, *self._open.items()]
+    def _calls(self) -> list[_Call]:
+        return [*self._closed, *self._open.values()]
 
     # --- the processes --------------------------------------------------------------------
 
@@ -164,7 +171,7 @@ class ProcessTree:
         elif above == 0:
             process = _Process("platform", None, None, started, None)
         elif parent is None:
-            process = _Process("agent", None, _UNKNOWN_PARENT, started, None)
+            process = _Process("agent", None, Doubt.UNKNOWN_PARENT, started, None)
         elif parent.part == "platform":
             # The loop next to the agent (agent_command) is a child of what starts it, too. The
             # task itself is not compared: it can be reported with something replaced in it.
@@ -182,8 +189,11 @@ class ProcessTree:
         if process.part == "agent" and not process.task_shell:
             self._running.add(process)
             self._agent_ran = True
-            for _, call in self._calls():
-                if call.askers is not None and process.started <= call.start + _COARSE_MS:
+            for call in self._calls():
+                # What a tool call started cannot have asked for it.
+                if call.askers is None or call is process.tool_call:
+                    continue
+                if process.started <= call.start + _COARSE_MS:
                     call.askers.add(process)
         return process
 
@@ -192,38 +202,38 @@ class ProcessTree:
         if process is None or ended is None:
             return
         self._running.discard(process)
-        for _, call in self._calls():
+        for call in self._calls():
             if call.askers is not None and ended < call.start - _COARSE_MS:
                 call.askers.discard(process)
 
-    def _by_time(self, parent: _Process, started: int) -> tuple[str | None, str | None]:
+    def _by_time(self, parent: _Process, started: int) -> tuple[_Call | None, Doubt | None]:
         """The tool call for which ``parent`` started a program then, and why that is
         uncertain, if it is."""
         if not self._timed:
-            return None, _ENTRIES_MISSING
+            return None, Doubt.ENTRIES_MISSING
         if not self._clocks_agree():
-            return None, _CLOCKS_DIFFER
+            return None, Doubt.CLOCKS_DIFFER
         if started <= self._forgotten:
-            return None, _REPORTED_LATE
+            return None, Doubt.REPORTED_LATE
         calls = self._calls()
         during = [
-            (name, call)
-            for name, call in calls
+            call
+            for call in calls
             if call.start - _COARSE_MS <= started and (call.end is None or started <= call.end)
         ]
         if not during:
             near = any(
                 started < call.start <= started + _NEAR_MS
                 or (call.end is not None and started - _NEAR_MS <= call.end < started)
-                for _, call in calls
+                for call in calls
             )
-            return None, _NEAR_TOOL_CALL if near else None
-        [(name, call), *others] = during
+            return None, Doubt.NEAR_TOOL_CALL if near else None
+        [call, *others] = during
         if others:
-            return None, _SEVERAL_TOOL_CALLS
+            return None, Doubt.SEVERAL_TOOL_CALLS
         if call.askers != {parent}:
-            return None, _OTHER_PROGRAM
-        return name, None
+            return None, Doubt.OTHER_PROGRAM
+        return call, None
 
     def _clocks_agree(self) -> bool:
         return -_COARSE_MS <= self._delay <= _NEAR_MS

@@ -252,15 +252,15 @@ Every program that starts in a full mode box is an entry of its own, also those 
 A program belongs to a tool call
 
 1. when the program that started it does, however late it starts;
-2. or when the agent itself started it while exactly one tool call was open: from the `tool_call` to its `tool_result`. The agent is the one program that can have asked the model: the only one that ran at the `tool_call`, whether another would be above it, below it or left over from an earlier tool call. Not counted are the platform's own programs and the shell in which the platform starts the task (`/bin/sh -c <task>`), until a program takes its place. That shell cannot ask by itself: the model answers over TLS, for which a shell needs a program, and that program counts.
+2. or when the agent itself started it while exactly one tool call was open: from the `tool_call` to its `tool_result`. The agent is the one program that can have asked the model: the only one that ran at the `tool_call`, whether another would be above it, below it or left over from an earlier tool call. Not counted are the programs that belong to this tool call (one that starts at once can seem to run before it), the platform's own programs and the shell in which the platform starts the task (`/bin/sh -c <task>`), until a program takes its place. That shell cannot ask by itself: the model answers over TLS, for which a shell needs a program, and that program counts.
 
-The first program of the agent belongs to no tool call, also when it is reported only after one: somebody must have asked the model before, and no program that could was there.
+The first program of the agent belongs to no tool call, also when it is reported only after one: somebody must have asked the model before, and no program that could was there. After a `gap` nobody can say which one was the first, so it is `uncertain` (`entries_missing`).
 
 A program is `uncertain` for one of these reasons. What it starts has the same one.
 
 | `uncertain_because` | When |
 |---|---|
-| `several_tool_calls` | Two or more tool calls were open at once. |
+| `several_tool_calls` | Two or more tool calls were open when it started. Each counts as open from 5 ms before its `tool_call`, because AMP allows for that much difference between the clocks. |
 | `other_program` | More than one program can have asked (such as an agent with an MCP server or another helper running, or one started by a script of its own or by `npx`), or another one asked than the one that started it (such as a shell script that calls the model with `curl` and then acts on the answer itself). |
 | `near_tool_call` | It started within a second before or after a tool call. The box's clock can be some milliseconds behind the platform's, so a program that a tool call starts at once can seem to start before it ([limits](limits.md#run-log-limits)). |
 | `clocks_differ` | The box's clock and the platform's differ, or no report has arrived within a second yet, so that nobody can tell. |
