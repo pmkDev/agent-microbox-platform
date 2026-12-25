@@ -29,8 +29,9 @@ Two commands, both in the runner image (``packages/amp-sandbox/Dockerfile.microv
     The main container of a run's check box: the same, for the start commit's checks on the
     agent's patch (:mod:`amp_sandbox.check_runner`). There is no forwarder in its pod.
 
-The event file is microbox's, with one change: every record's ``run_id`` is AMP's run id,
-and microbox's own id moves to ``microbox_run_id`` (additive, the schema version stays).
+The event file is microbox's, with the changes that docs/microvm-backend.md (Event file) lists:
+AMP's run id in ``run_id`` with microbox's in ``microbox_run_id``, and the start commit in
+``run_started`` (the schema version stays).
 When the runner itself ends the run (its UID guard, a failed checkout, a refused repository
 config, the wall-clock limit), it writes the records microbox would have written,
 ``limit_reached`` and ``run_finished``, marked ``"recorded_by": "amp-microvm-runner"``.
