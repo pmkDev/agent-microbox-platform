@@ -1127,6 +1127,8 @@ class TestRunLog:
 
         assert state["start_commit"] == {"value": head}
         assert state["models"] == {"value": ["claude-haiku-5-5"]}
+        # What tells the mock model from the Claude model whose name it answered with.
+        assert state["model_upstream"] == {"value": "mock"}
         assert re.fullmatch(r"\d+\.\d+\.\d+", state["microbox_version"]["value"]), state
         assert re.search(r"@sha256:[0-9a-f]{64}$", state["agent_image"]["value"]), state
         [python] = state["toolchains"]["value"]

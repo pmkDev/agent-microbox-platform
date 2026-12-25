@@ -77,6 +77,7 @@ from amp_sandbox_service.interface import (
 from amp_sandbox_service.repositories import REPOSITORY_TTL_S, Repositories
 from amp_sandbox_service.run_log import ModelTraffic, RunLog, collecting, start_of
 from amp_sandbox_service.storage import ObjectStore
+from amp_sandbox_service.upstream import Upstream, read_upstream
 
 _LOG = logging.getLogger(__name__)
 
@@ -253,6 +254,8 @@ class _Run:
     factory_state: FactoryState | None = None
     #: Its box's events, once the box has reported.
     events: bytes = b""
+    #: The model upstream when a worker took the run.
+    upstream: Upstream = field(default_factory=Upstream)
     #: Its log could not be stored whole.
     log_lost: bool = False
 
@@ -296,12 +299,14 @@ class _Runs:
         workers: int,
         model_traffic: ModelTraffic | None,
         amp_commit: str,
+        upstream_dir: Path | None,
     ) -> None:
         self._backend = backend
         self._store = store
         self._repositories = repositories
         self._model_traffic = model_traffic
         self._amp_commit = amp_commit
+        self._upstream_dir = upstream_dir
         self._runs: dict[str, _Run] = {}
         self._lock = threading.Lock()
         self._killed = False
@@ -426,6 +431,7 @@ class _Runs:
     def _execute(self, run: _Run) -> None:
         # Whatever goes wrong: a run without a final status is waited for, for ever.
         status, error = RunStatus.INTERNAL_ERROR, "unexpected error"
+        run.upstream = read_upstream(self._upstream_dir)
         try:
             try:
                 status, error = self._run_logged(run)
@@ -537,7 +543,8 @@ class _Runs:
             else run.log.models_answered()
         )
         try:
-            run.factory_state.complete(run.events, status, models)
+            upstreams = (run.upstream, read_upstream(self._upstream_dir))
+            run.factory_state.complete(run.events, status, models, upstreams)
         except Exception as error:
             # What was stored when the run was accepted stays, with unknown values.
             _LOG.warning("run %s: cannot store its factory state: %r", run.request.run_id, error)
@@ -566,7 +573,8 @@ def create_app(
     amp_commit: str = "",
 ) -> Starlette:
     """The sandbox service. Agent definitions come only from ``agents_file``. The key
-    proxy's active upstream is read from ``upstream_dir`` on every request. ``handover`` is
+    proxy's active upstream is read from ``upstream_dir`` on every request for it and at each
+    run's start and end. ``handover`` is
     the hand-over storage, a directory whose whole content is this service's and is removed
     at its start and end; without one, a temporary directory. ``run_log`` is where the run
     logs' entries about the model traffic come from; without one, each log says that they are
@@ -578,7 +586,7 @@ def create_app(
         backend.max_bundle_bytes,
         repository_ttl_s,
     )
-    runs = _Runs(backend, store, repositories, workers, run_log, amp_commit)
+    runs = _Runs(backend, store, repositories, workers, run_log, amp_commit, upstream_dir)
 
     async def announce_repository(request: Request) -> JSONResponse:
         repository_id = repositories.announce(parse_announcement(await _json_body(request)))
@@ -620,10 +628,8 @@ def create_app(
         return Response(entries, media_type=_OUTPUT_TYPES["log"])
 
     async def get_upstream(_: Request) -> JSONResponse:
-        # The name first: the kubelet replaces both files at once, so if a switch goes on in
-        # between, `leaving` is only missing when the switch is complete.
-        name = _upstream_field(upstream_dir, "name")
-        return JSONResponse({"name": name, "leaving": _upstream_field(upstream_dir, "leaving")})
+        upstream = read_upstream(upstream_dir)
+        return JSONResponse({"name": upstream.name, "leaving": upstream.leaving})
 
     async def kill(_: Request) -> JSONResponse:
         return JSONResponse(await run_in_threadpool(runs.kill))
@@ -675,13 +681,3 @@ async def _json_body(request: Request) -> object:
     except (ValueError, RecursionError) as error:
         # ValueError: not JSON, not UTF-8, or a number with too many digits.
         raise RefusedError(ErrorCode.INVALID_JSON, "the body must be JSON") from error
-
-
-def _upstream_field(directory: Path | None, field: str) -> str | None:
-    """``field`` of the mounted ConfigMap; None when it is not there, never a guess."""
-    if directory is None:
-        return None
-    try:
-        return (directory / field).read_text(encoding="utf-8").strip() or None
-    except (OSError, UnicodeDecodeError):
-        return None

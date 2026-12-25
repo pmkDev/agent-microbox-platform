@@ -20,6 +20,7 @@ from typing import cast
 from amp_sandbox.backend import AgentDefinition, RunStatus
 
 from amp_sandbox_service.storage import ObjectStore
+from amp_sandbox_service.upstream import Upstream
 
 #: The version of the record.
 SCHEMA_VERSION = 1
@@ -166,6 +167,15 @@ def _toolchains(started: Event | None, events: list[Event]) -> Value:
     )
 
 
+def _model_upstream(first: Upstream, last: Upstream) -> Value:
+    """The upstream of the run, read at its start and at its end."""
+    if first.name is None or last.name is None:
+        return _unknown("the platform did not name the key proxy's upstream")
+    if first.leaving is not None or last.leaving is not None or first != last:
+        return _unknown("the key proxy's upstream was switched while the run went on")
+    return _known(first.name)
+
+
 def _definition(agent: AgentDefinition) -> Value:
     return _known(
         {
@@ -191,9 +201,16 @@ class FactoryState:
         self._amp_commit = amp_commit
         self._write({name: _unknown(_NOT_ENDED) for name in _OBSERVED})
 
-    def complete(self, events: bytes, status: RunStatus, models: ModelsAnswered) -> None:
+    def complete(
+        self,
+        events: bytes,
+        status: RunStatus,
+        models: ModelsAnswered,
+        upstreams: tuple[Upstream, Upstream],
+    ) -> None:
         """Store the record of the run that has ended with ``status``: ``events`` are its
-        box's, empty when none came back."""
+        box's, empty when none came back, and ``upstreams`` the model upstream at its start
+        and at its end."""
         records = _events(events)
         started = next((e for e in records if e.get("type") == "run_started"), None)
         if status in _NO_BOX:
@@ -211,7 +228,7 @@ class FactoryState:
         answered = (
             _known(sorted(models.names)) if models.unknown is None else _unknown(models.unknown)
         )
-        self._write({**box, "models": answered})
+        self._write({**box, "models": answered, "model_upstream": _model_upstream(*upstreams)})
 
     def _write(self, observed: Mapping[str, Value]) -> None:
         state = {
@@ -232,7 +249,7 @@ class FactoryState:
 
 
 _OF_THE_BOX = ("start_commit", "microbox_version", "agent_image", "toolchains")
-_OBSERVED = (*_OF_THE_BOX, "models")
+_OBSERVED = (*_OF_THE_BOX, "models", "model_upstream")
 #: The fields of ``state``, all documented in docs/run-interface.md.
 FIELDS = (
     "amp_commit",
@@ -240,6 +257,7 @@ FIELDS = (
     "agent_image",
     "toolchains",
     "models",
+    "model_upstream",
     "agent_definition",
     "skills",
     "start_commit",

@@ -6,9 +6,10 @@ version, the image it verified and the toolchain bundles it verified and copied.
 
 import dataclasses
 import json
+import shutil
 import threading
 import time
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -94,6 +95,28 @@ class Unreachable:
         pass
 
 
+def mount(directory: Path, **files: str) -> Path:
+    """The key proxy's ConfigMap with these keys, mounted as the kubelet does it: a change
+    replaces every file at once, by one link to a new folder."""
+    generation = directory / f"..{time.monotonic_ns()}"
+    generation.mkdir(parents=True)
+    for key, value in files.items():
+        (generation / key).write_text(value)
+    data, new = directory / "..data", directory / "..data_tmp"
+    old = data.resolve() if data.is_symlink() else None
+    new.symlink_to(generation.name)
+    new.rename(data)
+    for key in files:
+        if not (directory / key).is_symlink():
+            (directory / key).symlink_to(f"..data/{key}")
+    for link in directory.iterdir():
+        if link.is_symlink() and link.name != "..data" and link.name not in files:
+            link.unlink()
+    if old is not None:
+        shutil.rmtree(old)
+    return directory
+
+
 @pytest.fixture
 def repository(tmp_path: Path) -> tuple[str, str]:
     """A repository whose config names a toolchain."""
@@ -126,6 +149,7 @@ def service(
     amp_commit: str = COMMIT,
     store: InMemoryObjectStore | None = None,
     backend: FakeBackend | None = None,
+    upstream: str | None = "mock",
 ) -> Generator[TestClient]:
     agents_file = tmp_path / "agents.toml"
     agents_file.write_text(agents)
@@ -135,6 +159,7 @@ def service(
         store=store or InMemoryObjectStore(),
         run_log=models if models is not None else Traffic("claude-haiku-5-5"),
         amp_commit=amp_commit,
+        upstream_dir=None if upstream is None else mount(tmp_path / "upstream", name=upstream),
     )
     with TestClient(app, base_url="http://127.0.0.1") as client:
         yield client
@@ -179,6 +204,7 @@ def test_a_run_records_what_its_box_and_its_model_traffic_reported(
         "agent_image": {"value": IMAGE},
         "toolchains": {"value": [{"name": "python", "version": "3.13.1", "bundle": BUNDLE}]},
         "models": {"value": ["claude-haiku-5-5"]},
+        "model_upstream": {"value": "mock"},
         "agent_definition": {
             "value": {
                 "name": "claude-code",
@@ -219,6 +245,8 @@ def test_two_runs_with_the_same_setup_have_the_same_state(
         ("agent_image", {"box": Box(image=IMAGE.replace("a" * 64, "c" * 64))}),
         ("toolchains", {"box": Box(bundle=BUNDLE.replace("b" * 64, "d" * 64))}),
         ("models", {"models": Traffic("claude-sonnet-5-6")}),
+        # The mock model answers with the name it is asked for, so only this tells it apart.
+        ("model_upstream", {"upstream": "anthropic"}),
         ("agent_definition", {"agents": AGENTS_TOML.replace("amp-host-service", "offline")}),
         ("amp_commit", {"amp_commit": "2" * 40}),
     ],
@@ -254,9 +282,12 @@ def test_what_nothing_observed_is_unknown_with_a_reason(
         wall_clock_limit_s=30,
         toolchains={Toolchain("python", "3.13.1"): Path("/usr/bin")},
     )
-    state = state_of(tmp_path, run_body, backend=backend, models=Unreachable(), amp_commit="")
+    state = state_of(
+        tmp_path, run_body, backend=backend, models=Unreachable(), amp_commit="", upstream=None
+    )
 
-    for name in ("amp_commit", "microbox_version", "agent_image", "toolchains", "models"):
+    unobserved = ("amp_commit", "microbox_version", "agent_image", "toolchains", "models")
+    for name in (*unobserved, "model_upstream"):
         assert state[name]["value"] is None, name
         assert state[name]["unknown"], name
     assert state["start_commit"] == {"value": run_body["base_commit"]}
@@ -339,10 +370,69 @@ class Held(Microbox):
     def __init__(self) -> None:
         super().__init__(Box())
         self.go = threading.Event()
+        self.reached = threading.Event()
 
     def start(self, request: RunRequest) -> SandboxId:
+        self.reached.set()
         assert self.go.wait(30)
         return super().start(request)
+
+
+def _to_claude(at: Path) -> None:
+    mount(at, name="anthropic")
+
+
+def _begins_to_leave_claude(at: Path) -> None:
+    mount(at, name="anthropic", leaving="anthropic")
+
+
+def _completes_the_way_back(at: Path) -> None:
+    mount(at, name="mock")
+
+
+def _there_and_back(at: Path) -> None:
+    mount(at, name="anthropic")
+    mount(at, name="anthropic", leaving="anthropic")
+    mount(at, name="mock", leaving="anthropic")
+    mount(at, name="mock")
+
+
+def _nothing(at: Path) -> None:
+    pass
+
+
+@pytest.mark.parametrize(
+    ("before", "during", "expected"),
+    [
+        ({"name": "anthropic"}, _nothing, "anthropic"),
+        ({"name": "mock"}, _to_claude, None),
+        ({"name": "mock"}, _there_and_back, None),
+        ({"name": "anthropic"}, _begins_to_leave_claude, None),
+        ({"name": "mock", "leaving": "anthropic"}, _nothing, None),
+        ({"name": "mock", "leaving": "anthropic"}, _completes_the_way_back, None),
+        ({}, _nothing, None),
+        ({}, _to_claude, None),
+    ],
+)
+def test_the_model_upstream_is_known_only_if_it_was_one_for_the_whole_run(
+    tmp_path: Path,
+    run_body: dict[str, object],
+    before: dict[str, str],
+    during: Callable[[Path], None],
+    expected: str | None,
+) -> None:
+    backend, at = Held(), tmp_path / "upstream"
+    with service(tmp_path, backend=backend) as client:
+        mount(at, **before)
+        run_id = started(client, run_body)
+        assert backend.reached.wait(30)
+        during(at)
+        backend.go.set()
+        ended(client, run_id)
+        upstream = record(client, run_id)["state"]["model_upstream"]
+
+    assert upstream["value"] == expected
+    assert (expected is None) == bool(upstream.get("unknown"))
 
 
 def test_a_killed_run_has_the_record(tmp_path: Path, run_body: dict[str, object]) -> None:
@@ -372,7 +462,8 @@ def test_a_run_keeps_its_record_over_a_restart_of_the_service(
         backend.go.set()
 
     assert state["amp_commit"] == {"value": COMMIT}
-    for name in ("start_commit", "microbox_version", "agent_image", "toolchains", "models"):
+    box = ("start_commit", "microbox_version", "agent_image", "toolchains")
+    for name in (*box, "models", "model_upstream"):
         assert state[name]["value"] is None, name
         assert "restarted" in state[name]["unknown"], name
 

@@ -223,12 +223,22 @@ Each part of `state` is an object with `value`. Where the value was not observed
 | `microbox_version` | The version of agent-microbox. | What the binary that ran the run says of itself. |
 | `agent_image` | The image of the box, by digest. | The image agent-microbox verified for the run and boots its box from. |
 | `toolchains` | A list of `name`, `version` and `bundle` (by digest), sorted; empty when the run had none. | The bundles agent-microbox verified and copied into the box. |
-| `models` | The names of the models that answered, sorted; empty when none did. | The [answers](#the-run-log) in the run's model traffic. Unknown when that was not recorded completely. A model that answers with the name it was asked for, as the mock model does, shows that name. |
+| `models` | The names of the models that answered, sorted; empty when none did. | The [answers](#the-run-log) in the run's model traffic. Unknown when that was not recorded completely. It is the name the answers carried, not proof of who answered: the mock model answers with the name it was asked for, which the agent chooses. `model_upstream` tells the two apart. |
+| `model_upstream` | The name of the key proxy's upstream, as in `GET /v1/upstream`: `mock`, `ollama` or `anthropic`. Also when the run made no model call. | The platform's own configuration, which no agent reaches, read at the run's start and end. Unknown when a switch was not complete at either moment, or [one was seen in between](#a-switch-during-a-run). |
 | `agent_definition` | `name`, `image`, `profiles`, `secret_source` and `model`. | The deployed definition the run was given. Its `image` and `model` are what was asked for: what was used is in `agent_image` and `models`. |
 | `skills` | Always unknown for now. | AMP gives an agent no skills of its own, and does not see which ones it loads. A repository's skills are part of the start commit, an image's of the agent image. |
 | `start_commit` | The commit the box's workspace started from. | The commit that was checked out for the box. |
 
 In lite mode there is no microbox and nothing shows which image a container runs, so `microbox_version` and `agent_image` are unknown. A run that ends before its box reports, such as a killed one, has unknown values for what only the box knows. The check box of a run is not part of its factory state: it gets the same image and toolchains from the same release.
+
+### A switch during a run
+
+`model_upstream` is known only if the files that name the upstream were not written anew between the run's start and its end, so a switch away and back makes it unknown too. Two switches can stay unnoticed, because the service has only these files, which the cluster renews up to about a minute after a change:
+
+- one that has not reached the files when the run ends, or that went there and back before they were renewed;
+- one to real Claude that is still going on when the run starts: only a switch back is marked as not complete. Until `deploy/upstream.sh` says that real Claude is on, the mock model may still answer although the files name `anthropic`.
+
+So switch while no run is going on, and start runs once `deploy/upstream.sh` has ended.
 
 ## The run log
 
