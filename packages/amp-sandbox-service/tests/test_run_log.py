@@ -31,7 +31,7 @@ from amp_pii_service.testing import (
 from amp_pii_service.testing.run_log import Agent, bash, model, result, text
 from amp_sandbox.fake import FakeBackend
 from amp_sandbox_service.app import create_app
-from amp_sandbox_service.run_log import ModelTraffic, Page, PiiServiceRunLog
+from amp_sandbox_service.run_log import ModelTraffic, Page, PiiServiceRunLog, SourceError
 from amp_sandbox_service.storage import FilesystemObjectStore
 from starlette.testclient import TestClient
 
@@ -383,6 +383,20 @@ def test_an_error_nobody_thought_of_does_not_end_a_run_s_log(
     assert run["status"] == "succeeded"
     assert [e["type"] for e in whole] == ["model_message"]
     assert source.forgotten == [run["run_id"]]
+
+
+def test_the_log_says_so_when_the_last_programs_could_not_be_read(
+    run_with: Callable[..., tuple[dict[str, Any], list[Entry]]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The recorder has reported its end, and the PII service stops answering before all of
+    its reports are fetched."""
+    monkeypatch.setattr("amp_sandbox_service.run_log.DRAIN_S", 0.2)
+    source = _Source(Page("s", 0, [ENTRY], 0, "ended"), *[SourceError("gone")] * 1000)
+    _, [_, traffic, processes] = run_with(source)
+
+    assert (traffic["type"], traffic["source"]) == ("gap", "model_traffic")
+    assert (processes["type"], processes["source"]) == ("gap", "process_starts")
+    assert "could not be read" in processes["text"]
 
 
 def test_a_run_whose_log_cannot_be_stored_ends_and_says_so(
