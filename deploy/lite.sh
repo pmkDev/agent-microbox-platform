@@ -24,6 +24,8 @@ AMP_LITE_WORKER_DIR="$AMP_ROOT/workers/sandbox"
 AMP_LITE_WORKER_PORT=8787
 # Starts wrangler dev with the guard of its egress sidecars next to it.
 AMP_LITE_GUARD="$AMP_ROOT/deploy/lite-sidecar-guard.sh"
+# The docker program the guard gives wrangler dev: no extra privileges for sandboxes.
+AMP_LITE_DOCKER="$AMP_ROOT/deploy/lite-docker.sh"
 # The Worker's secrets for wrangler dev (--env-file), mode 0600.
 AMP_LITE_ENV_FILE="$AMP_LITE_DIR/worker.env"
 AMP_LITE_API_TOKEN_SECRET=amp-sandbox-worker-token
@@ -163,6 +165,7 @@ amp_lite_fingerprint() {
     amp_lite_wrangler_args "$address" "$pii_url"
     sha256sum "$AMP_LITE_ENV_FILE" 2>/dev/null | cut -c1-64
     sha256sum <"$AMP_LITE_GUARD"
+    sha256sum <"$AMP_LITE_DOCKER"
     git -C "$AMP_ROOT" ls-files -z --cached --others --exclude-standard -- workers/sandbox |
       sort -z | xargs -0 sha256sum
   } | sha256sum | cut -c1-16
