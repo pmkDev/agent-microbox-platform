@@ -14,17 +14,20 @@ Each sandbox is a Job in the run namespace (``amp-runs``) whose pod holds:
 
 The backend's steps:
 
-- ``start`` bundles the workspace at the base commit on this side (a base commit the
-  repository lacks fails here, before anything exists), then creates the Job and an
-  immutable ConfigMap with the bundle and the run's input, owned by the Job.
+- ``start`` puts the bundle of the base commit, the caller's or one made here (a base commit
+  the repository lacks fails before anything exists), into the hand-over storage under the
+  sandbox's id, then creates the Job and an immutable ConfigMap with the run's input, owned
+  by the Job. The run pod mounts that one directory of the storage, read-only, into the
+  ``microbox`` container; the box gets a copy of the files, never the mount.
 - ``exec`` waits until the ``microbox`` container ended and reads the runner's result line
   from its log; a pod no node can schedule (no ``/dev/kvm``) fails it.
 - ``collect`` returns the patch, the event file and the run summary, and the run's PII
   counts: the forwarder logs, for each model request the PII service scanned, how many
   PII values it detected (``pii_detections``, from the PII service's answer), and the
   backend sums them from the forwarder's log.
-- ``destroy`` deletes the Job, its pods and the ConfigMap and waits until they are gone:
-  the pod's end ends every process of the box. Idempotent; safe during ``exec``.
+- ``destroy`` deletes the Job, its pods, the ConfigMap and the workspace in the hand-over
+  storage and waits until they are gone: the pod's end ends every process of the box.
+  Idempotent; safe during ``exec``.
 - ``live`` lists the Jobs and pods this backend's owner label marks.
 
 The model credential is the key proxy's; this backend never holds it.
@@ -36,12 +39,14 @@ import dataclasses
 import json
 import re
 import secrets
+import shutil
 import threading
 import time
 import tomllib
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import cast
+from pathlib import Path
+from typing import Protocol, cast
 
 from amp_sandbox.backend import (
     BackendError,
@@ -55,12 +60,17 @@ from amp_sandbox.backend import (
     SandboxGoneError,
     SandboxId,
 )
-from amp_sandbox.container import workspace_bundle
 from amp_sandbox.kubernetes import Answer, KubernetesApi, KubernetesError
-from amp_sandbox.microvm_runner import INPUT_DIR, WORK_DIR, parse_result, split_address
+from amp_sandbox.microvm_runner import (
+    BUNDLE_NAME,
+    INPUT_DIR,
+    WORK_DIR,
+    WORKSPACE_DIR,
+    parse_result,
+    split_address,
+)
+from amp_sandbox.workspace import remove_directory, workspace_bundle
 
-#: The ConfigMap a run's input travels in holds at most 1 MiB; the bundle stays below.
-MAX_BUNDLE_BYTES = 768 * 1024
 LABEL_SANDBOX = "amp.pmkdev.github.io/sandbox"
 LABEL_OWNER = "amp.pmkdev.github.io/sandbox-owner"
 #: The run pods of this backend; amp-microvm's NetworkPolicies select them by it.
@@ -112,6 +122,8 @@ class MicroVMConfig:
     forwarder_config_map: str = "amp-forwarder"
     forwarder_tls_secret: str = "amp-forwarder-tls"  # noqa: S105 - a Secret's name
     forwarder_ca_config_map: str = "amp-forwarder-ca"
+    #: The claim in the run namespace on the hand-over storage.
+    handover_claim: str = "amp-handover"
     setup_allowance_s: int = 900
     memory_limit: str = "6Gi"
     work_size_limit: str = "12Gi"
@@ -119,7 +131,8 @@ class MicroVMConfig:
 
     def __post_init__(self) -> None:
         for name in ("namespace", "service_account", "forwarder_config_map",
-                     "forwarder_tls_secret", "forwarder_ca_config_map", "owner"):  # fmt: skip
+                     "forwarder_tls_secret", "forwarder_ca_config_map", "handover_claim",
+                     "owner"):  # fmt: skip
             if not _DNS_LABEL.fullmatch(getattr(self, name)):
                 raise MicroVMConfigError(f"{name} must be a DNS label")
         for name in ("runner_image", "forwarder_image", "pii_audience"):
@@ -289,12 +302,23 @@ def job_manifest(
         },
         "volumeMounts": [
             {"name": "input", "mountPath": str(INPUT_DIR), "readOnly": True},
+            # This run's directory of the hand-over storage and no other run's.
+            {
+                "name": "workspace",
+                "mountPath": str(WORKSPACE_DIR),
+                "subPath": sandbox,
+                "readOnly": True,
+            },
             {"name": "forwarder-ca", "mountPath": FORWARDER_CA_DIR, "readOnly": True},
             {"name": "work", "mountPath": str(WORK_DIR)},
         ],
     }
     volumes: list[dict[str, object]] = [
         {"name": "input", "configMap": {"name": input_name(sandbox), "defaultMode": 0o444}},
+        {
+            "name": "workspace",
+            "persistentVolumeClaim": {"claimName": config.handover_claim, "readOnly": True},
+        },
         {
             "name": "forwarder-ca",
             "configMap": {
@@ -395,14 +419,48 @@ class _Sandbox:
     destroyed: threading.Event = field(default_factory=threading.Event)
 
 
+class HandoverStorage(Protocol):
+    """The storage in the cluster through which a run pod gets its workspace: one directory
+    per sandbox, named after it."""
+
+    def place(self, sandbox: SandboxId, bundle: Path) -> None:
+        """Move ``bundle`` into the sandbox's new directory. Raises OSError."""
+        ...
+
+    def remove(self, sandbox: SandboxId) -> None:
+        """Delete the sandbox's directory, if there is one. Raises OSError."""
+        ...
+
+
+class HandoverDirectory:
+    """The hand-over storage where this process has it mounted."""
+
+    def __init__(self, root: Path) -> None:
+        self._root = root
+
+    def place(self, sandbox: SandboxId, bundle: Path) -> None:
+        directory = self._root / sandbox
+        # Who may enter is the storage's group (its set-group-id bit), the run pods' UID.
+        directory.mkdir(mode=0o750)
+        placed = Path(shutil.move(bundle, directory / BUNDLE_NAME))
+        placed.chmod(0o640)
+
+    def remove(self, sandbox: SandboxId) -> None:
+        remove_directory(self._root / sandbox)
+
+
 class MicroVMBackend:
     """A SandboxBackend whose sandboxes are Kubernetes Jobs running microbox."""
+
+    #: The spec's limit for full mode (docs/spec/repository-runs.md, Workspace hand-over).
+    max_bundle_bytes = 100 * 1024 * 1024
 
     def __init__(
         self,
         *,
         api: KubernetesApi,
         config: MicroVMConfig,
+        handover: HandoverStorage,
         wall_clock_limit_s: float,
         poll_interval_s: float = 1.0,
         unschedulable_timeout_s: float = 60.0,
@@ -410,6 +468,7 @@ class MicroVMBackend:
     ) -> None:
         self._api = api
         self._config = config
+        self._handover = handover
         self._wall_clock_limit_ms = max(1, int(wall_clock_limit_s * 1000))
         self._poll_s = poll_interval_s
         self._unschedulable_s = unschedulable_timeout_s
@@ -453,17 +512,23 @@ class MicroVMBackend:
 
     def start(self, request: RunRequest) -> SandboxId:
         document = run_input(self._config, request, self._wall_clock_limit_ms)
-        bundle = workspace_bundle(request.workspace_repository, request.base_commit)
-        if len(bundle) > MAX_BUNDLE_BYTES:
-            raise BackendError(
-                f"the workspace is {len(bundle)} bytes as a bundle; the microVM backend takes"
-                f" at most {MAX_BUNDLE_BYTES} (docs/limits.md)"
-            )
         sandbox = new_sandbox_id()
         job = job_manifest(self._config, sandbox, request, self._wall_clock_limit_ms)
-        created = self._call("POST", self._jobs, job)
-        if created.status != 201:
-            raise BackendError(f"the API server did not create the run's Job: {created.message()}")
+        try:
+            with workspace_bundle(request, self.max_bundle_bytes) as bundle:
+                # Before the Job: the kubelet mounts the directory when the pod starts.
+                self._handover.place(sandbox, bundle)
+            created = self._call("POST", self._jobs, job)
+            if created.status != 201:
+                raise BackendError(
+                    f"the API server did not create the run's Job: {created.message()}"
+                )
+        except OSError as error:
+            self._remove_workspace(sandbox)
+            raise BackendError(f"cannot store the run's workspace: {error}") from error
+        except BackendError:
+            self._remove_workspace(sandbox)
+            raise
         with self._lock:
             self._sandboxes[sandbox] = _Sandbox(request)
         try:
@@ -484,7 +549,6 @@ class MicroVMBackend:
                     },
                     "immutable": True,
                     "data": {"run.json": json.dumps(document)},
-                    "binaryData": {"workspace.bundle": _b64(bundle)},
                 },
             )
             if data.status != 201:
@@ -569,6 +633,18 @@ class MicroVMBackend:
             box = self._sandboxes.pop(sandbox, None)
         if box is not None:
             box.destroyed.set()
+        try:
+            self._destroy_objects(sandbox)
+        finally:
+            self._remove_workspace(sandbox)
+
+    def _remove_workspace(self, sandbox: SandboxId) -> None:
+        try:
+            self._handover.remove(sandbox)
+        except OSError as error:
+            raise BackendError(f"cannot delete the workspace of {sandbox}: {error}") from error
+
+    def _destroy_objects(self, sandbox: SandboxId) -> None:
         gone = {"apiVersion": "v1", "kind": "DeleteOptions", "propagationPolicy": "Background"}
         self._expect_deleted(self._call("DELETE", f"{self._jobs}/{sandbox}", gone), sandbox)
         self._expect_deleted(
@@ -635,10 +711,6 @@ class MicroVMBackend:
             "GET", f"{self._pods}/{pod}/log", query={"container": container}, timeout_s=60.0
         )
         return answer.body.decode("utf-8", errors="replace") if answer.status == 200 else ""
-
-
-def _b64(data: bytes) -> str:
-    return base64.b64encode(data).decode("ascii")
 
 
 def _statuses(pod: dict[str, object], key: str) -> list[dict[str, object]]:

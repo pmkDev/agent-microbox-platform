@@ -3,9 +3,10 @@
 Each sandbox is one Cloudflare Sandbox SDK 1.0 container, started and driven by the
 Worker; this class only speaks the Worker's HTTP API (docs/container-backend.md):
 
-- ``start`` takes the workspace at the base commit into a git bundle here, on the
-  driving side, and sends it with the run; the container has no network to fetch it.
-  A base commit the repository does not have fails here, before any sandbox exists.
+- ``start`` sends the base commit as a git bundle with the run, the caller's or one made
+  here, on the driving side (:mod:`amp_sandbox.workspace`); the container has no network to
+  fetch it. A base commit the repository does not have fails here, before any sandbox
+  exists.
 - ``exec`` blocks until the agent exits or the wall-clock limit ends it.
 - ``collect`` returns the patch, the event file the Worker wrote (its outbound handlers
   record every denial) and the run summary.
@@ -19,10 +20,9 @@ neither; it holds only the token that authorizes it to the Worker.
 
 import base64
 import json
-import subprocess
-import tempfile
 import urllib.error
 import urllib.request
+from collections.abc import Iterator, Mapping
 from pathlib import Path
 from typing import cast
 
@@ -38,15 +38,20 @@ from amp_sandbox.backend import (
     SandboxGoneError,
     SandboxId,
 )
+from amp_sandbox.workspace import workspace_bundle
 
 #: How much longer than the wall-clock limit ``exec`` waits for the Worker's answer.
 _EXEC_GRACE_S = 120.0
-_MAX_BUNDLE_BYTES = 32 * 1024 * 1024
-_BASE_REF = "refs/amp/base"
+#: How much of the bundle is encoded at a time: a multiple of three, so that the pieces'
+#: base64 is the whole's.
+_ENCODED_PIECE = 3 * 256 * 1024
 
 
 class ContainerBackend:
     """A SandboxBackend whose sandboxes are the Worker's containers."""
+
+    #: The Worker's own limit (workers/sandbox/src/protocol.ts, MAX_BUNDLE_BYTES).
+    max_bundle_bytes = 32 * 1024 * 1024
 
     def __init__(
         self,
@@ -64,22 +69,18 @@ class ContainerBackend:
         self._timeout_s = request_timeout_s
 
     def start(self, request: RunRequest) -> SandboxId:
-        bundle = workspace_bundle(request.workspace_repository, request.base_commit)
-        status, data = self._call(
-            "POST",
-            "/v1/sandboxes",
-            {
-                "run_id": request.run_id,
-                "base_commit": request.base_commit,
-                "task": request.task,
-                "agent": {
-                    "name": request.agent.name,
-                    "image": request.agent.image,
-                    "profiles": list(request.agent.profiles),
-                },
-                "workspace_bundle": base64.b64encode(bundle).decode("ascii"),
+        fields = {
+            "run_id": request.run_id,
+            "base_commit": request.base_commit,
+            "task": request.task,
+            "agent": {
+                "name": request.agent.name,
+                "image": request.agent.image,
+                "profiles": list(request.agent.profiles),
             },
-        )
+        }
+        with workspace_bundle(request, self.max_bundle_bytes) as bundle:
+            status, data = self._call("POST", "/v1/sandboxes", _StartBody(fields, bundle))
         if status != 201:
             raise BackendError(f"the Worker did not start a sandbox: {_message(status, data)}")
         sandbox = _field(data, "sandbox", str)
@@ -134,15 +135,14 @@ class ContainerBackend:
     def _call(
         self, method: str, path: str, body: object = None, timeout_s: float | None = None
     ) -> tuple[int, object]:
-        data = None if body is None else json.dumps(body).encode()
+        headers = {"Authorization": f"Bearer {self._token}", "Content-Type": "application/json"}
+        if isinstance(body, _StartBody):
+            data = body
+            headers["Content-Length"] = str(body.length)
+        else:
+            data = None if body is None else json.dumps(body).encode()
         request = urllib.request.Request(  # noqa: S310 - the URL is checked to be http(s)
-            f"{self._url}{path}",
-            data=data,
-            method=method,
-            headers={
-                "Authorization": f"Bearer {self._token}",
-                "Content-Type": "application/json",
-            },
+            f"{self._url}{path}", data=data, method=method, headers=headers
         )
         try:
             with urllib.request.urlopen(request, timeout=timeout_s or self._timeout_s) as answer:  # noqa: S310
@@ -153,41 +153,25 @@ class ContainerBackend:
             raise BackendError(f"the Worker at {self._url} cannot be reached: {error}") from error
 
 
-def workspace_bundle(repository: str, base_commit: str) -> bytes:
-    """A git bundle of ``repository`` holding ``base_commit`` as ``refs/amp/base``."""
-    with tempfile.TemporaryDirectory(prefix="amp-workspace-") as scratch:
-        mirror = Path(scratch) / "mirror.git"
-        _git(
-            Path(scratch), "clone", "--quiet", "--bare", "--no-tags", "--", repository, str(mirror)
-        )
-        _git(mirror, "rev-parse", "--quiet", "--verify", f"{base_commit}^{{commit}}")
-        _git(mirror, "update-ref", _BASE_REF, base_commit)
-        bundle = Path(scratch) / "workspace.bundle"
-        _git(mirror, "bundle", "create", "--quiet", str(bundle), _BASE_REF)
-        if bundle.stat().st_size > _MAX_BUNDLE_BYTES:
-            raise BackendError(
-                f"the workspace is larger than {_MAX_BUNDLE_BYTES} bytes as a bundle"
-            )
-        return bundle.read_bytes()
+class _StartBody:
+    """The JSON body that starts a sandbox, with the bundle as base64 in it. It is read and
+    encoded piece by piece while it is sent: whole, two large ones would take more memory
+    than the sandbox service has."""
 
+    _TAIL = b'"}'
 
-def _git(cwd: Path, *args: str) -> None:
-    done = subprocess.run(  # noqa: S603 - fixed git arguments, the repository after "--"
-        [  # noqa: S607
-            "git",
-            "-c",
-            "core.hooksPath=/dev/null",
-            "-c",
-            "protocol.ext.allow=never",
-            *args,
-        ],
-        cwd=cwd,
-        env={"PATH": "/usr/local/bin:/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1", "HOME": str(cwd)},
-        capture_output=True,
-        check=False,
-    )
-    if done.returncode != 0:
-        raise BackendError(f"git {args[0]} failed: {done.stderr.decode(errors='replace').strip()}")
+    def __init__(self, fields: Mapping[str, object], bundle: Path) -> None:
+        self._head = json.dumps(dict(fields)).encode()[:-1] + b', "workspace_bundle": "'
+        self._bundle = bundle
+        encoded = 4 * -(-bundle.stat().st_size // 3)
+        self.length = len(self._head) + encoded + len(self._TAIL)
+
+    def __iter__(self) -> Iterator[bytes]:
+        yield self._head
+        with self._bundle.open("rb") as file:
+            while piece := file.read(_ENCODED_PIECE):
+                yield base64.b64encode(piece)
+        yield self._TAIL
 
 
 def _json(raw: bytes) -> object:

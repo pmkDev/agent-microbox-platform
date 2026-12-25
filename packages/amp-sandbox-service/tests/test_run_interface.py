@@ -19,7 +19,14 @@ import pytest
 from amp_sandbox.backend import RunOutputs, RunStatus, SandboxId
 from amp_sandbox.fake import FakeBackend
 from amp_sandbox.scenario_workspace import SCENARIO_BASE_COMMIT, build
-from amp_sandbox_service.app import OPTIONAL_FIELDS, REQUIRED_FIELDS, SCENARIOS, create_app
+from amp_sandbox.workspace import bundle_start_commit
+from amp_sandbox_service.app import (
+    OPTIONAL_FIELDS,
+    REQUIRED_FIELDS,
+    SCENARIOS,
+    WORKSPACE_FIELDS,
+    create_app,
+)
 from amp_sandbox_service.interface import HOSTS, ErrorCode
 from amp_sandbox_service.storage import InMemoryObjectStore
 from starlette.applications import Starlette
@@ -30,6 +37,7 @@ from starlette.types import ASGIApp
 DOCUMENT = Path(__file__).resolve().parents[3] / "docs" / "run-interface.md"
 JSON = {"Content-Type": "application/json"}
 UNKNOWN_RUN = "20261219T000000Z-0000000000000000"
+UNKNOWN_REPOSITORY = "repo-00000000000000000000000000000000"
 
 Row = dict[str, str]
 
@@ -61,9 +69,23 @@ def names(cell: str) -> list[str]:
 OPERATIONS = {code(row["Operation"]): row for row in table("Operations")}
 ERRORS = {code(row["Code"]): int(row["HTTP status"]) for row in table("Errors")}
 REQUEST_FIELDS = {code(row["Field"]): row for row in table("Starting a run")}
+#: What the column Required says of a field of which the request has exactly one.
+ONE_OF_TWO = "one of the two"
 RUN_FIELDS = {code(row["Field"]) for row in table("A run")}
 STATUSES = {code(row["Status"]): row["Exit code"] for row in table("Statuses")}
 OUTPUTS = {code(row["Output"]): code(row["Content type"]) for row in table("Outputs")}
+
+
+@pytest.fixture
+def bundle(workspace: tuple[str, str], tmp_path: Path) -> bytes:
+    """The workspace's commit, as a caller hands it over."""
+    file = tmp_path / "start.bundle"
+    bundle_start_commit(tmp_path / "workspace" / ".git" / "objects", workspace[1], file)
+    return file.read_bytes()
+
+
+def announced(client: TestClient, size: int) -> str:
+    return str(client.post("/v1/repositories", json={"size_bytes": size}).json()["repository_id"])
 
 
 def finished(client: TestClient, body: dict[str, object]) -> dict[str, object]:
@@ -128,19 +150,31 @@ def test_every_operation_is_documented_and_every_documented_one_exists(
     }
 
     documented = {
-        operation.replace("<run id>", "{run_id}").replace("<output>", "{name}")
+        operation.replace("<run id>", "{run_id}")
+        .replace("<output>", "{name}")
+        .replace("<repository id>", "{repository_id}")
         for operation in OPERATIONS
     }
     assert documented == served
 
 
-def test_every_operation_answers_as_documented(client: TestClient, body: dict[str, object]) -> None:
+def test_every_operation_answers_as_documented(
+    client: TestClient, body: dict[str, object], bundle: bytes
+) -> None:
     run_id = str(finished(client, body)["run_id"])
+    bodies: dict[str, object] = {
+        "POST /v1/runs": body,
+        "POST /v1/repositories": {"size_bytes": len(bundle)},
+    }
 
     for operation, row in OPERATIONS.items():
         method, path = operation.split(" ", 1)
         path = path.replace("<run id>", run_id).replace("<output>", "events")
-        response = client.request(method, path, json=body if operation == "POST /v1/runs" else None)
+        if method == "PUT":
+            path = path.replace("<repository id>", announced(client, len(bundle)))
+            response = client.put(path, content=bundle)
+        else:
+            response = client.request(method, path, json=bodies.get(operation))
 
         assert str(response.status_code) == row["Success"], operation
         if fields := names(row["Answer"]):
@@ -165,19 +199,23 @@ def test_every_host_name_the_service_answers_to_is_documented() -> None:
 
 
 def test_every_request_field_the_service_accepts_is_documented() -> None:
-    accepted = dict.fromkeys(REQUIRED_FIELDS, "yes") | dict.fromkeys(OPTIONAL_FIELDS, "no")
+    accepted = {
+        **dict.fromkeys(REQUIRED_FIELDS, "yes"),
+        **dict.fromkeys(WORKSPACE_FIELDS, ONE_OF_TWO),
+        **dict.fromkeys(OPTIONAL_FIELDS, "no"),
+    }
     assert {field: row["Required"] for field, row in REQUEST_FIELDS.items()} == accepted
 
 
-@pytest.mark.parametrize("field", REQUEST_FIELDS)
+@pytest.mark.parametrize("field", [field for field in REQUEST_FIELDS if field != "repository_id"])
 def test_a_request_field_is_required_as_documented(
     client: TestClient, body: dict[str, object], field: str
 ) -> None:
     complete = {**body, "scenario": SCENARIOS[0]}
-    assert set(complete) == set(REQUEST_FIELDS)
+    assert set(complete) == set(REQUEST_FIELDS) - {"repository_id"}
     del complete[field]
 
-    required = REQUEST_FIELDS[field]["Required"] == "yes"
+    required = REQUEST_FIELDS[field]["Required"] != "no"
     assert client.post("/v1/runs", json=complete).status_code == (422 if required else 202)
 
 
@@ -285,6 +323,29 @@ REFUSALS: dict[tuple[str, str], Provoke] = {
         "/v1/runs", json={**body, "image": "attacker/image"}
     ),
     ("POST /v1/runs", "platform_killed"): _start_while_killed,
+    ("POST /v1/runs", "unknown_repository"): lambda c, body: c.post(
+        "/v1/runs",
+        json={**body, "workspace_repository": None, "repository_id": UNKNOWN_REPOSITORY},
+    ),
+    ("POST /v1/repositories", "invalid_json"): lambda c, _: c.post(
+        "/v1/repositories", content=b"size=1", headers=JSON
+    ),
+    ("POST /v1/repositories", "body_too_large"): lambda c, _: c.post(
+        "/v1/repositories", content=b" " * (256 * 1024 + 1), headers=JSON
+    ),
+    ("POST /v1/repositories", "invalid_request"): lambda c, _: c.post("/v1/repositories", json={}),
+    ("POST /v1/repositories", "repository_too_large"): lambda c, _: c.post(
+        "/v1/repositories", json={"size_bytes": 10**12}
+    ),
+    ("PUT /v1/repositories/<repository id>", "unknown_repository"): lambda c, _: c.put(
+        f"/v1/repositories/{UNKNOWN_REPOSITORY}", content=b"x"
+    ),
+    ("PUT /v1/repositories/<repository id>", "repository_too_large"): lambda c, _: c.put(
+        f"/v1/repositories/{announced(c, 1)}", content=b"xx"
+    ),
+    ("PUT /v1/repositories/<repository id>", "invalid_repository"): lambda c, _: c.put(
+        f"/v1/repositories/{announced(c, 1)}", content=b"x"
+    ),
     ("GET /v1/runs/<run id>", "unknown_run"): lambda c, _: c.get(f"/v1/runs/{UNKNOWN_RUN}"),
     ("GET /v1/runs/<run id>/outputs/<output>", "unknown_run"): lambda c, _: c.get(
         f"/v1/runs/{UNKNOWN_RUN}/outputs/events"

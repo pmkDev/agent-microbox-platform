@@ -81,6 +81,46 @@ def test_the_rendered_configuration_is_one_the_backend_accepts(config: MicroVMCo
     assert config.runner_uid not in {image.agent_uid for image in config.images.values()}
 
 
+def test_the_hand_over_storage_is_one_directory_that_setup_creates_for_both_sides(
+    manifests: list[Manifest], config: MicroVMConfig
+) -> None:
+    script = (DEPLOY / "microvm.sh").read_text(encoding="utf-8")
+    service = find(manifests, "Deployment", "amp-sandbox-service")["spec"]["template"]["spec"]
+    [mounted] = [volume for volume in service["volumes"] if volume["name"] == "handover"]
+    claims = {
+        "amp": mounted["persistentVolumeClaim"]["claimName"],
+        "amp-runs": config.handover_claim,
+    }
+
+    for namespace, name in claims.items():
+        claim = find(manifests, "PersistentVolumeClaim", name)
+        volume = find(manifests, "PersistentVolume", claim["spec"]["volumeName"])
+        assert claim["metadata"]["namespace"] == namespace
+        assert claim["spec"]["storageClassName"] == ""  # else local-path makes another volume
+        assert claim["spec"]["accessModes"] == volume["spec"]["accessModes"]
+        reference = volume["spec"]["claimRef"]
+        assert (reference["namespace"], reference["name"]) == (namespace, name)
+        path = volume["spec"]["hostPath"]["path"]
+        assert f"AMP_HANDOVER_DIR={path}\n" in script
+    # The service writes it, and the run pods' group reads it.
+    owner = f"{service['securityContext']['runAsUser']}:{config.runner_uid}"
+    assert f"AMP_HANDOVER_OWNER={owner}\n" in script
+
+
+def test_an_update_ends_the_old_service_first_and_works_on_an_installation(
+    manifests: list[Manifest],
+) -> None:
+    """Never ``Recreate``: an installed Deployment has a ``rollingUpdate``, which Helm leaves
+    in place and the API server refuses beside ``Recreate``, so every update would fail."""
+    deployment = find(manifests, "Deployment", "amp-sandbox-service")
+
+    assert deployment["spec"]["replicas"] == 1
+    assert deployment["spec"]["strategy"] == {
+        "type": "RollingUpdate",
+        "rollingUpdate": {"maxSurge": 0, "maxUnavailable": 1},
+    }
+
+
 def _render_sandbox_service(
     helm: Path, tmp_path: Path, extra: str
 ) -> subprocess.CompletedProcess[str]:
@@ -227,3 +267,4 @@ def test_without_full_mode_nothing_of_the_microvm_backend_is_deployed(helm: Path
     assert ("DaemonSet", "amp-kvm-device-plugin") not in names
     assert ("ConfigMap", "amp-forwarder") not in names
     assert ("ConfigMap", "amp-sandbox-service-microvm") not in names
+    assert "PersistentVolume" not in {kind for kind, _ in names}

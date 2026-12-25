@@ -6,7 +6,9 @@ It checks what the backend sends (paths, objects, label selectors) and what it m
 the answers. That Kubernetes runs the pod as asked is T2's (``t2_microvm_backend.py``).
 """
 
+import dataclasses
 import json
+import os
 import threading
 import time
 import urllib.parse
@@ -23,16 +25,18 @@ from amp_sandbox.backend import (
     RunStatus,
     SandboxGoneError,
 )
-from amp_sandbox.kubernetes import Answer, KubernetesApi
+from amp_sandbox.kubernetes import Answer, KubernetesApi, KubernetesError
 from amp_sandbox.microvm import (
     LABEL_OWNER,
     LABEL_SANDBOX,
+    HandoverDirectory,
     MicroVMBackend,
     MicroVMConfig,
     input_name,
 )
 from amp_sandbox.microvm_runner import Outcome, result_line
 from amp_sandbox.testing.contract import git
+from amp_sandbox.workspace import bundle_commit, bundle_start_commit
 
 CONFIG = MicroVMConfig.from_toml(
     """
@@ -54,6 +58,7 @@ AGENT = AgentDefinition(
     "key-proxy",
 )
 Pod = Callable[[str], dict[str, Any]]
+MakeBackend = Callable[..., MicroVMBackend]
 
 
 def ended_pod(name: str) -> dict[str, Any]:
@@ -220,13 +225,32 @@ def request_(tmp_path: Path) -> RunRequest:
     )
 
 
-def backend(api: FakeApi, **kwargs: float) -> MicroVMBackend:
-    return MicroVMBackend(
-        api=api, config=CONFIG, wall_clock_limit_s=60, poll_interval_s=0.01, **kwargs
-    )
+@pytest.fixture
+def storage(tmp_path: Path) -> Path:
+    """The hand-over storage."""
+    directory = tmp_path / "handover"
+    directory.mkdir()
+    return directory
 
 
-def test_a_run_goes_through_a_job_its_input_and_the_runners_result(request_: RunRequest) -> None:
+@pytest.fixture
+def backend(storage: Path) -> MakeBackend:
+    def make(api: FakeApi, **kwargs: float) -> MicroVMBackend:
+        return MicroVMBackend(
+            api=api,
+            config=CONFIG,
+            handover=HandoverDirectory(storage),
+            wall_clock_limit_s=60,
+            poll_interval_s=0.01,
+            **kwargs,
+        )
+
+    return make
+
+
+def test_a_run_goes_through_a_job_its_input_and_the_runners_result(
+    backend: MakeBackend, storage: Path, request_: RunRequest
+) -> None:
     api = FakeApi(ended_pod, succeeded_log("run-1"))
     microvm = backend(api)
 
@@ -242,7 +266,11 @@ def test_a_run_goes_through_a_job_its_input_and_the_runners_result(request_: Run
         1000,
         60_000,
     )
-    assert config_map["binaryData"]["workspace.bundle"]
+    # The workspace is in the hand-over storage, under the sandbox's name, and only there.
+    assert "binaryData" not in config_map
+    [stored] = storage.rglob("*.bundle")
+    assert stored == storage / sandbox / "workspace.bundle"
+    assert bundle_commit(stored) == request_.base_commit
     assert microvm.live() == {sandbox}
 
     result = microvm.exec(sandbox)
@@ -257,6 +285,7 @@ def test_a_run_goes_through_a_job_its_input_and_the_runners_result(request_: Run
     assert not api.jobs
     assert not api.pods
     assert not api.config_maps
+    assert not list(storage.iterdir())
     with pytest.raises(SandboxGoneError):
         microvm.collect(sandbox)
     microvm.destroy(sandbox)  # idempotent
@@ -268,7 +297,7 @@ def forwarder_request(status: int, **fields: object) -> str:
 
 
 def test_the_pii_service_counts_in_the_forwarders_log_become_the_runs_pii_counts(
-    request_: RunRequest,
+    backend: MakeBackend, request_: RunRequest
 ) -> None:
     # Two model requests the PII service scanned (5 and 2 values); one it refused (no
     # count), one the forwarder refused itself, and lines that are not the forwarder's
@@ -297,7 +326,9 @@ def test_the_pii_service_counts_in_the_forwarders_log_become_the_runs_pii_counts
     microvm.destroy(sandbox)
 
 
-def test_a_run_without_scanned_model_requests_has_no_pii_counts(request_: RunRequest) -> None:
+def test_a_run_without_scanned_model_requests_has_no_pii_counts(
+    backend: MakeBackend, request_: RunRequest
+) -> None:
     api = FakeApi(ended_pod, succeeded_log("run-1"), forwarder_log=forwarder_request(401) + "\n")
     microvm = backend(api)
     sandbox = microvm.start(request_)
@@ -308,7 +339,9 @@ def test_a_run_without_scanned_model_requests_has_no_pii_counts(request_: RunReq
     microvm.destroy(sandbox)
 
 
-def test_a_failed_input_leaves_no_job(request_: RunRequest) -> None:
+def test_a_failed_input_leaves_no_job_and_no_workspace(
+    backend: MakeBackend, storage: Path, request_: RunRequest
+) -> None:
     api = FakeApi(ended_pod, "", refuse_config_maps=True)
     microvm = backend(api)
 
@@ -318,9 +351,12 @@ def test_a_failed_input_leaves_no_job(request_: RunRequest) -> None:
     assert microvm.live() == frozenset()
     assert not api.jobs
     assert not api.pods
+    assert not list(storage.iterdir())
 
 
-def test_an_unknown_base_commit_creates_nothing(request_: RunRequest) -> None:
+def test_an_unknown_base_commit_creates_nothing(
+    backend: MakeBackend, storage: Path, request_: RunRequest
+) -> None:
     api = FakeApi(ended_pod, "")
     missing = RunRequest(
         run_id="run-1",
@@ -334,9 +370,71 @@ def test_an_unknown_base_commit_creates_nothing(request_: RunRequest) -> None:
         backend(api).start(missing)
 
     assert api.calls == []
+    assert not list(storage.iterdir())
 
 
-def test_without_kvm_on_any_node_the_run_fails_instead_of_waiting(request_: RunRequest) -> None:
+def handed_over(request: RunRequest, bundle: Path) -> RunRequest:
+    """The same run, on a repository that the caller hands over."""
+    assert request.workspace_repository is not None
+    repository = Path(urllib.parse.urlparse(request.workspace_repository).path)
+    bundle_start_commit(repository / ".git" / "objects", request.base_commit, bundle)
+    return dataclasses.replace(request, workspace_repository=None, workspace_bundle=bundle)
+
+
+def test_a_handed_over_bundle_moves_into_the_storage(
+    backend: MakeBackend, storage: Path, request_: RunRequest, tmp_path: Path
+) -> None:
+    bundle = tmp_path / "handed-over.bundle"
+    microvm = backend(FakeApi(running_pod, ""))
+
+    sandbox = microvm.start(handed_over(request_, bundle))
+
+    assert not bundle.exists()
+    assert bundle_commit(storage / sandbox / "workspace.bundle") == request_.base_commit
+    microvm.destroy(sandbox)
+
+
+def test_a_workspace_above_the_limit_creates_nothing(
+    backend: MakeBackend, storage: Path, request_: RunRequest, tmp_path: Path
+) -> None:
+    request = handed_over(request_, tmp_path / "handed-over.bundle")
+    assert request.workspace_bundle is not None
+    limit = 100 * 1024 * 1024
+    os.truncate(request.workspace_bundle, limit + 1)
+    api = FakeApi(ended_pod, "")
+
+    with pytest.raises(BackendError, match=rf"{limit + 1} bytes.*limit is {limit} bytes"):
+        backend(api).start(request)
+
+    assert api.calls == []
+    assert not list(storage.iterdir())
+
+
+def test_the_workspace_goes_although_the_api_server_cannot_be_reached(
+    backend: MakeBackend, storage: Path, request_: RunRequest
+) -> None:
+    class Gone(FakeApi):
+        gone = False
+
+        def call(self, *args: Any, **kwargs: Any) -> Answer:
+            if self.gone:
+                raise KubernetesError("the API server cannot be reached")
+            return super().call(*args, **kwargs)
+
+    api = Gone(running_pod, "")
+    microvm = backend(api)
+    sandbox = microvm.start(request_)
+    api.gone = True
+
+    with pytest.raises(BackendError):
+        microvm.destroy(sandbox)
+
+    assert not list(storage.iterdir())
+
+
+def test_without_kvm_on_any_node_the_run_fails_instead_of_waiting(
+    backend: MakeBackend, request_: RunRequest
+) -> None:
     api = FakeApi(unschedulable_pod, "")
     microvm = backend(api, unschedulable_timeout_s=0.1)
     sandbox = microvm.start(request_)
@@ -348,7 +446,9 @@ def test_without_kvm_on_any_node_the_run_fails_instead_of_waiting(request_: RunR
     assert microvm.live() == frozenset()
 
 
-def test_a_pod_without_a_result_is_an_error_naming_why(request_: RunRequest) -> None:
+def test_a_pod_without_a_result_is_an_error_naming_why(
+    backend: MakeBackend, request_: RunRequest
+) -> None:
     def gate_failed(name: str) -> dict[str, Any]:
         terminated = {"exitCode": 1, "message": "the pod's NetworkPolicy is not enforced"}
         return {
@@ -368,7 +468,7 @@ def test_a_pod_without_a_result_is_an_error_naming_why(request_: RunRequest) -> 
     microvm.destroy(sandbox)
 
 
-def test_destroy_during_exec_ends_it(request_: RunRequest) -> None:
+def test_destroy_during_exec_ends_it(backend: MakeBackend, request_: RunRequest) -> None:
     api = FakeApi(running_pod, "")
     microvm = backend(api)
     sandbox = microvm.start(request_)
@@ -383,11 +483,14 @@ def test_destroy_during_exec_ends_it(request_: RunRequest) -> None:
     assert microvm.live() == frozenset()
 
 
-def test_live_lists_only_this_owners_sandboxes(request_: RunRequest) -> None:
+def test_live_lists_only_this_owners_sandboxes(
+    backend: MakeBackend, storage: Path, request_: RunRequest
+) -> None:
     api = FakeApi(running_pod, "")
     ours = backend(api)
     theirs = MicroVMBackend(
         api=api,
+        handover=HandoverDirectory(storage),
         config=CONFIG.with_owner("amp-t2-test"),
         wall_clock_limit_s=60,
         poll_interval_s=0.01,

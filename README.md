@@ -117,6 +117,12 @@ uv run --locked amp run coding-task      # (d) a task through the model path, a 
 uv run --locked amp runs
 ```
 
+Give a task to a repository of your own. Its last commit, or the one `--base` names, is handed over to the platform without the history, and the patch is among the run's outputs; nothing goes to GitHub. The `scripted` agent runs the task as a shell script, so this works with the mock model:
+
+```sh
+uv run --locked amp run --agent scripted --repository ~/src/my-project --task 'ls -R > listing.txt'
+```
+
 Ask the RAG agent about the invented job postings; it answers with citations, or refuses. It answers programs, [not web pages](packages/amp-rag-agent/README.md#who-may-call-it):
 
 ```sh

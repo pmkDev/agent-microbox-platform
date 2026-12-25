@@ -117,7 +117,7 @@ def test_the_run_pod_meets_the_restricted_pod_security_standard(config: MicroVMC
     assert pod["appArmorProfile"] == {"type": "RuntimeDefault"}
     for key in ("hostNetwork", "hostPID", "hostIPC"):
         assert not spec.get(key), key
-    allowed = {"configMap", "secret", "emptyDir", "projected"}
+    allowed = {"configMap", "secret", "emptyDir", "projected", "persistentVolumeClaim"}
     for volume in spec["volumes"]:
         assert set(volume) - {"name"} <= allowed, volume
     for container in containers(spec).values():
@@ -138,6 +138,23 @@ def test_only_microbox_gets_kvm_and_only_through_the_device_plugin(config: Micro
         assert not any("/dev" in m["mountPath"] for m in container.get("volumeMounts", []))
     assert containers(spec)["microbox"]["resources"]["limits"][config.kvm_resource] == "1"
     assert spec["securityContext"]["supplementalGroups"] == [993]
+
+
+def test_only_microbox_sees_a_workspace_and_only_its_own_runs(config: MicroVMConfig) -> None:
+    """The hand-over storage holds other runs' repositories: a pod gets one directory of it."""
+    sandbox = new_sandbox_id()
+    job = cast(dict[str, Any], job_manifest(config, sandbox, REQUEST, 60_000))
+    spec = job["spec"]["template"]["spec"]
+
+    [claim] = [v for v in spec["volumes"] if "persistentVolumeClaim" in v]
+    assert claim["persistentVolumeClaim"] == {"claimName": "amp-handover", "readOnly": True}
+    mounts = [
+        (name, mount["mountPath"], mount.get("subPath"), mount.get("readOnly"))
+        for name, container in containers(spec).items()
+        for mount in container.get("volumeMounts", [])
+        if mount["name"] == claim["name"]
+    ]
+    assert mounts == [("microbox", "/var/run/amp/workspace", sandbox, True)]
 
 
 # --- the model path ---------------------------------------------------------------------

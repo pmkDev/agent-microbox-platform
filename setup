@@ -388,6 +388,11 @@ fi
 amp_info "The key proxy is the only pod that mounts the model credential. Locally it never" \
   "holds a real key."
 
+if [ "$mode" = full ]; then
+  amp_step "Hand-over storage: a run's repository on its way into its run pod"
+  amp_microvm_handover
+fi
+
 # --- 9a. Monitoring secrets -------------------------------------------------------------
 if [ "$monitoring" = on ]; then
   amp_step "Monitoring secrets (generated here, kept in the cluster only)"

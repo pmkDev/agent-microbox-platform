@@ -3,6 +3,8 @@
 import http.server
 import io
 import json
+import random
+import re
 import subprocess
 import sys
 import threading
@@ -188,6 +190,209 @@ def test_amp_run_with_a_scenario_outside_the_catalog_shows_the_services_reason(
 
     assert code == 2
     assert "forbidden-host, key-hunt, pii-round-trip, coding-task" in err
+
+
+class Repository:
+    """A repository on the developer's machine, with a secret in the commit before last and
+    what a local clone collects."""
+
+    SECRET = "dummy-secret-0000-from-an-old-commit"  # noqa: S105 - a dummy
+    CREDENTIAL = "dummy-secret-0000-in-the-remote-url"
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        path.mkdir()
+        git(path, "init", "--quiet", "--initial-branch=main")
+        git(path, "config", "user.name", "t")
+        git(path, "config", "user.email", "t@example.invalid")
+        url = f"https://user:{self.CREDENTIAL}@example.invalid/repo.git"
+        git(path, "remote", "add", "origin", url)
+        (path / ".git" / "hooks").mkdir(exist_ok=True)
+        (path / ".git" / "hooks" / "post-checkout").write_text("#!/bin/sh\necho local-hook\n")
+        self.old = self.commit("notes.txt", self.SECRET)
+        self.commit("notes.txt", "nothing secret")
+        self.head = self.commit("new.txt", "new")
+
+    def commit(self, name: str, content: str) -> str:
+        (self.path / name).write_text(f"{content}\n")
+        git(self.path, "add", name)
+        git(self.path, "commit", "--quiet", "--message", f"change {name}")
+        return git(self.path, "rev-parse", "HEAD")
+
+
+@pytest.fixture
+def repository(tmp_path: Path) -> Repository:
+    return Repository(tmp_path / "repository")
+
+
+def patch_of(amp: Amp, run: str) -> str:
+    answer = amp.client.get(f"/v1/runs/{json.loads(run)['run_id']}/outputs/patch")
+    assert answer.status_code == 200, answer.text
+    return answer.text
+
+
+def test_amp_run_repository_starts_from_the_last_commit_of_a_local_repository(
+    amp: Amp, repository: Repository
+) -> None:
+    code, out, err = amp(
+        "run", "--agent", "claude-code", "--repository", str(repository.path),
+        "--task", "ls > listing.txt",
+    )  # fmt: skip
+
+    assert code == 0, err
+    run = json.loads(out)
+    assert (run["base_commit"], run["workspace_repository"]) == (repository.head, None)
+    patch = patch_of(amp, out)
+    assert "+new.txt" in patch
+    assert "+notes.txt" in patch
+    assert f"start commit {repository.head}" in err
+    assert "without its history" in err
+    assert "uncommitted" not in err
+
+
+@pytest.mark.parametrize("revision", ["HEAD~2", "v1", "full id"])
+def test_amp_run_repository_starts_from_a_named_commit(
+    amp: Amp, repository: Repository, revision: str
+) -> None:
+    git(repository.path, "tag", "--annotate", "--message", "v1", "v1", repository.old)
+
+    code, out, err = amp(
+        "run", "--agent", "claude-code", "--repository", str(repository.path),
+        "--base", repository.old if revision == "full id" else revision,
+        "--task", "ls > listing.txt",
+    )  # fmt: skip
+
+    assert code == 0, err
+    assert json.loads(out)["base_commit"] == repository.old
+    patch = patch_of(amp, out)
+    assert "+notes.txt" in patch
+    assert "+new.txt" not in patch
+
+
+def test_amp_run_repository_leaves_uncommitted_changes_out_and_says_so(
+    amp: Amp, repository: Repository
+) -> None:
+    (repository.path / "new.txt").write_text("changed\n")
+    (repository.path / "staged.txt").write_text("staged\n")
+    git(repository.path, "add", "staged.txt")
+    (repository.path / "folder").mkdir()
+    (repository.path / "folder" / "untracked.txt").write_text("untracked\n")
+    (repository.path / "folder" / "another.txt").write_text("untracked\n")
+    # The user's own setting, for whom `git status` is too slow with them.
+    git(repository.path, "config", "status.showUntrackedFiles", "no")
+
+    code, out, err = amp(
+        "run", "--agent", "claude-code", "--repository", str(repository.path),
+        "--task", "ls > listing.txt; cat new.txt >> listing.txt",
+    )  # fmt: skip
+
+    assert code == 0, err
+    assert "4 uncommitted changes are left out" in err
+    patch = patch_of(amp, out)
+    assert "+new\n" in patch
+    for left_out in ("changed", "staged.txt", "folder"):
+        assert left_out not in patch
+
+
+#: Everything the box holds: every file, and every object of every git repository.
+DUMP = r"""
+find .. -type f ! -name dump.txt -exec cat {} + | tr -d '\000' >dump.txt
+find .. -type d -name objects | while read -r found; do
+  git --git-dir="${found%/objects}" cat-file --batch-all-objects --batch | tr -d '\000' >>dump.txt
+  git --git-dir="${found%/objects}" for-each-ref >>dump.txt
+done
+"""
+
+
+def test_amp_run_repository_hands_over_nothing_but_the_start_commit(
+    amp: Amp, repository: Repository
+) -> None:
+    git(repository.path, "gc", "--quiet")
+
+    code, out, err = amp(
+        "run", "--agent", "claude-code", "--repository", str(repository.path), "--task", DUMP
+    )
+
+    assert code == 0, err
+    patch = patch_of(amp, out)
+    assert "nothing secret" in patch
+    assert f"parent {git(repository.path, 'rev-parse', 'HEAD~1')}" in patch  # objects were read
+    for left_behind in (repository.SECRET, repository.CREDENTIAL, "local-hook", "refs/heads/main"):
+        assert left_behind not in patch
+
+
+def test_amp_run_repository_above_the_limit_names_its_size_and_the_limit(
+    tmp_path: Path, repository: Repository, backend: FakeBackend
+) -> None:
+    backend.max_bundle_bytes = 1024 * 1024
+    repository.commit("large.txt", random.Random(52).randbytes(1024 * 1024).hex())  # noqa: S311
+    agents = tmp_path / "agents.toml"
+    agents.write_text(AGENTS_TOML)
+    app = create_app(agents_file=agents, backend=backend, store=InMemoryObjectStore())
+    with TestClient(app, base_url="http://127.0.0.1") as client:
+        amp = Amp(client)
+
+        code, out, err = amp(
+            "run", "--agent", "claude-code", "--repository", str(repository.path), "--task", "true"
+        )
+
+        assert (code, out) == (2, "")
+        assert re.search(r"the repository is 1\.\d MiB .* at most 1\.0 MiB", err)
+        assert amp("runs")[1] == ""
+
+
+def test_amp_run_repository_takes_a_worktree_a_subdirectory_and_a_bare_repository(
+    amp: Amp, repository: Repository, tmp_path: Path
+) -> None:
+    git(repository.path, "worktree", "add", "--quiet", "--detach", str(tmp_path / "tree"), "HEAD")
+    git(tmp_path, "clone", "--quiet", "--bare", str(repository.path), "bare.git")
+    (repository.path / "sub").mkdir()
+
+    for path in (tmp_path / "tree", tmp_path / "bare.git", repository.path / "sub"):
+        code, out, err = amp(
+            "run", "--agent", "claude-code", "--repository", str(path), "--task", "true"
+        )
+        assert code == 0, err
+        assert json.loads(out)["base_commit"] == repository.head
+
+
+@pytest.mark.parametrize(
+    ("path", "base", "reason"),
+    [
+        ("repository", "no-such-branch", "no-such-branch"),
+        ("repository", "--all", "--all"),
+        (".", "HEAD", "not a git repository"),
+        ("missing", "HEAD", "missing"),
+    ],
+)
+def test_amp_run_repository_says_what_it_cannot_hand_over(
+    amp: Amp, repository: Repository, tmp_path: Path, path: str, base: str, reason: str
+) -> None:
+    code, out, err = amp(
+        "run", "--agent", "claude-code", "--repository", str(tmp_path / path), f"--base={base}",
+        "--task", "true",
+    )  # fmt: skip
+
+    assert (code, out) == (2, "")
+    assert reason in err
+    assert repository.path.is_dir()
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        ["--agent", "a", "--task", "true", "--workspace", "x", "--base", "y"],
+        ["coding-task"],
+        ["pii-round-trip"],
+    ],
+)
+def test_amp_run_repository_excludes_workspace_and_scenarios(
+    amp: Amp, options: list[str], capsys: pytest.CaptureFixture[str]
+) -> None:
+    with pytest.raises(SystemExit):
+        amp("run", *options, "--repository", ".")
+
+    assert "--repository" in capsys.readouterr().err.splitlines()[-1]
 
 
 def test_amp_kill_ends_a_running_run(

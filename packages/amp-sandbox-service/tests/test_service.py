@@ -1,11 +1,17 @@
 """The sandbox service at its HTTP interface, with the fake backend (seam 2, T1)."""
 
+import contextlib
 import dataclasses
 import json
+import socket
+import subprocess
+import sys
 import time
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import cast
 
+import httpx2
 import pytest
 from amp_exporter.metrics import RunHistoryCollector
 from amp_exporter.store import SandboxServiceRunStore
@@ -212,6 +218,12 @@ def test_a_request_that_supplies_an_agent_definition_or_unknown_field_is_refused
         pytest.param({"agent": "not-deployed"}, "unknown agent", id="unknown-agent"),
         pytest.param({"base_commit": "main"}, "base_commit", id="ref-not-commit"),
         pytest.param({"workspace_repository": "--upload-pack=x"}, "workspace", id="option"),
+        pytest.param({"workspace_repository": "/a\0b"}, "null", id="path-with-a-zero-byte"),
+        # Working on such a path holds up the whole service, the kill included.
+        pytest.param({"workspace_repository": "/a" * 32_000}, "4096 bytes", id="endless-path"),
+        pytest.param(
+            {"workspace_repository": "file://" + "/%61" * 16_000}, "4096 bytes", id="endless-url"
+        ),
         pytest.param({"task": 7}, "task", id="task-not-string"),
     ],
 )
@@ -263,6 +275,30 @@ def test_a_bad_agent_definition_file_stops_startup(
 
     with pytest.raises(ConfigError):
         create_app(agents_file=path, backend=backend, store=InMemoryObjectStore())
+
+
+@pytest.fixture
+def silent_repository() -> Iterator[str]:
+    """The URL of a git server that takes connections and never answers."""
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+        yield f"git://127.0.0.1:{listener.getsockname()[1]}/repository"
+
+
+def test_a_kill_ends_a_run_whose_repository_is_still_being_fetched(
+    client: TestClient, workspace: tuple[str, str], silent_repository: str
+) -> None:
+    """The service does this itself, before there is a sandbox to destroy."""
+    endless = run_body((silent_repository, workspace[1]))
+    # As many as the service runs at once.
+    run_ids = [client.post("/v1/runs", json=endless).json()["run_id"] for _ in range(2)]
+    time.sleep(0.5)
+
+    client.post("/v1/kill")
+
+    assert [wait_for(client, run_id)["status"] for run_id in run_ids] == ["killed", "killed"]
+    client.post("/v1/kill/release")
+    after = client.post("/v1/runs", json=run_body(workspace)).json()["run_id"]
+    assert wait_for(client, after)["status"] == "succeeded"
 
 
 def test_an_unknown_run_is_not_found(client: TestClient) -> None:
@@ -454,11 +490,106 @@ def test_the_service_does_not_start_when_microbox_would_run_as_the_agent_uid(
                 "microvm",
                 "--microvm-config",
                 str(config),
+                "--handover-dir",
+                str(tmp_path),
             ]
         )
 
     assert stopped.value.code == 2
     assert "guest agent UID" in capsys.readouterr().err
+
+
+@pytest.fixture
+def start_service(
+    agents_file: Path, handover: Path, tmp_path: Path
+) -> Iterator[Callable[[], tuple[subprocess.Popen[bytes], int]]]:
+    """Starts the service's command as a process of its own, each time with the same
+    directories; answers it and the port it will serve."""
+    with contextlib.ExitStack() as stop:
+
+        def start() -> tuple[subprocess.Popen[bytes], int]:
+            with socket.create_server(("127.0.0.1", 0)) as free:
+                port = int(free.getsockname()[1])
+            command = [
+                *(sys.executable, "-c", "from amp_sandbox_service.server import main; main()"),
+                *("--agents", str(agents_file), "--store-dir", str(tmp_path / "runs")),
+                *("--handover-dir", str(handover), "--port", str(port)),
+            ]
+            process = subprocess.Popen(command)  # noqa: S603 - the service's own command
+            stop.callback(process.wait)
+            stop.callback(process.kill)
+            return process, port
+
+        yield start
+
+
+def serves(port: int, within: float) -> bool:
+    deadline = time.monotonic() + within
+    while time.monotonic() < deadline:
+        with contextlib.suppress(OSError), socket.create_connection(("127.0.0.1", port)):
+            return True
+        time.sleep(0.05)
+    return False
+
+
+def test_a_second_service_waits_until_the_first_has_ended(
+    start_service: Callable[[], tuple[subprocess.Popen[bytes], int]], handover: Path
+) -> None:
+    """An update starts the new pod while the old one still ends. A service that starts
+    destroys the runs and repositories it finds, so it must not start beside another."""
+    first, first_port = start_service()
+    assert serves(first_port, within=30)
+    (handover / "repo-of-the-first").mkdir()
+
+    _, second_port = start_service()
+    assert not serves(second_port, within=4)
+    assert (handover / "repo-of-the-first").exists()
+
+    first.kill()  # however it ends
+
+    assert serves(second_port, within=30)
+    assert not (handover / "repo-of-the-first").exists()
+
+
+def test_a_service_that_waits_for_another_ends_when_it_is_told_to(
+    start_service: Callable[[], tuple[subprocess.Popen[bytes], int]], handover: Path
+) -> None:
+    """In its container it is process 1, which SIGTERM ends only through a handler: exit code
+    0 here, not the signal's."""
+    _, first_port = start_service()
+    assert serves(first_port, within=30)
+    (handover / "repo-of-the-first").mkdir()
+    second, second_port = start_service()
+    assert not serves(second_port, within=4)
+
+    second.terminate()
+
+    assert second.wait(timeout=5) == 0
+    assert (handover / "repo-of-the-first").exists()
+
+
+def test_a_caller_that_stalls_does_not_keep_the_service_from_ending(
+    start_service: Callable[[], tuple[subprocess.Popen[bytes], int]], handover: Path
+) -> None:
+    """Kubernetes kills it after 30 seconds, and then it would clean up nothing."""
+    service, port = start_service()
+    assert serves(port, within=30)
+    base = f"http://127.0.0.1:{port}/v1/repositories"
+    announced = httpx2.post(base, json={"size_bytes": 10}).json()["repository_id"]
+
+    with socket.create_connection(("127.0.0.1", port)) as caller:
+        caller.sendall(
+            f"PUT /v1/repositories/{announced} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n"
+            "Content-Length: 10\r\n\r\nx".encode()
+        )
+        deadline = time.monotonic() + 10
+        while not list(handover.iterdir()):
+            assert time.monotonic() < deadline
+            time.sleep(0.02)
+        service.terminate()
+        service.wait(timeout=20)
+
+    assert not list(handover.iterdir())
 
 
 @pytest.fixture

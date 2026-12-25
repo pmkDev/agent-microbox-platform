@@ -155,5 +155,6 @@ def test_every_relative_link_resolves() -> None:
 def test_every_scenario_the_readme_runs_is_in_the_catalog() -> None:
     for command in _sh_commands():
         words = _words(command)
-        if words[:5] == ["uv", "run", "--locked", "amp", "run"]:
+        # An option in the scenario's place: a run of its own, without a scenario.
+        if words[:5] == ["uv", "run", "--locked", "amp", "run"] and not words[5].startswith("-"):
             assert words[5] in ("forbidden-host", "key-hunt", "coding-task", "pii-round-trip")

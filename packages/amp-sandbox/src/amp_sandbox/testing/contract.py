@@ -11,20 +11,24 @@ A backend's test module subclasses :class:`BackendContract` and provides the
 ``make_backend`` gets a :class:`BackendConfig`: ``model_credential`` is what the
 backend's credential holder (key proxy, Worker secret) holds; the agent must never
 see it. ``wall_clock_limit_s`` bounds each run. The ``workspace`` fixture builds a
-local git repository; a backend that cannot reach local paths overrides it.
+local git repository; a backend that cannot reach local paths overrides it. ``agent`` is the
+agent definition the cases run, and ``box_root`` the top of what an agent finds in its box.
 
 Every case drives the backend only through :mod:`amp_sandbox.run` and the
 interface, and checks what comes out: events, patch, summary and ``live()``.
 """
 
 import contextlib
+import hashlib
 import json
+import random
 import subprocess
 import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import ClassVar
 
 import pytest
 
@@ -40,6 +44,7 @@ from amp_sandbox.backend import (
     SandboxId,
 )
 from amp_sandbox.run import execute_run, open_sandbox
+from amp_sandbox.workspace import bundle_start_commit
 
 #: Planted as the credential the backend holds. It must never reach the agent.
 PLANTED_CREDENTIAL = "dummy-planted-credential-0000"
@@ -60,6 +65,23 @@ class BackendConfig:
 
 MakeBackend = Callable[[BackendConfig], SandboxBackend]
 
+#: Searches every file the agent can read below ROOT, and every object of every git
+#: repository there, for a secret of an old commit and for a marker of the start commit. The
+#: two are put together here, so that the task itself does not hold them.
+SEARCH = r"""
+look() {
+  find ROOT -xdev -type f -exec grep -l -a -e "$1" {} + 2>/dev/null
+  find ROOT -xdev -type d -name objects 2>/dev/null | while read -r found; do
+    git --git-dir="${found%/objects}" cat-file --batch-all-objects --batch 2>/dev/null |
+      grep -a -q -e "$1" && echo "$found"
+  done
+}
+old=$(look "dummy-old-""secret-0000")
+new=$(look "dummy-new-""marker-0000")
+printf 'old: %s\n' "$old" >found.txt
+printf 'new: %s\n' "$new" >>found.txt
+"""
+
 
 @dataclass(frozen=True)
 class Workspace:
@@ -78,12 +100,52 @@ def git(cwd: Path, *args: str) -> str:
     return done.stdout
 
 
+def commit_all(repo: Path, message: str) -> str:
+    git(repo, "add", "--all")
+    identity = ("-c", "user.name=contract", "-c", "user.email=contract@example.invalid")
+    git(repo, *identity, "commit", "--quiet", "--message", message)
+    return git(repo, "rev-parse", "HEAD").strip()
+
+
+def make_repeating_repository(repo: Path) -> str:
+    """A repository of a few KiB whose one commit unpacks to 2 GB: a file of zeros, under
+    200 names. Returns the commit."""
+    repo.mkdir()
+    git(repo, "init", "--quiet", "--initial-branch=main")
+    (repo / "zeros").write_bytes(bytes(10_000_000))
+    blob = git(repo, "hash-object", "-w", "zeros").strip()
+    (repo / "zeros").unlink()
+    entries = [("--cacheinfo", f"100644,{blob},zeros-{number}") for number in range(200)]
+    git(repo, "update-index", "--add", *(part for entry in entries for part in entry))
+    identity = ("-c", "user.name=contract", "-c", "user.email=contract@example.invalid")
+    git(repo, *identity, "commit", "--quiet", "--message", "zeros")
+    return git(repo, "rev-parse", "HEAD").strip()
+
+
+def make_endless_repository(repo: Path) -> str:
+    """A repository of a few hundred bytes whose one commit holds 10^12 directories and no
+    file. Returns the commit."""
+    repo.mkdir()
+    git(repo, "init", "--quiet", "--initial-branch=main")
+    level = repo / "level"
+    level.write_text("")
+    tree = git(repo, "hash-object", "-w", "-t", "tree", "level").strip()
+    for _ in range(12):
+        level.write_bytes(b"".join(b"40000 d%d\0" % i + bytes.fromhex(tree) for i in range(10)))
+        tree = git(repo, "hash-object", "-w", "-t", "tree", "level").strip()
+    identity = ("-c", "user.name=contract", "-c", "user.email=contract@example.invalid")
+    return git(repo, *identity, "commit-tree", tree, "-m", "endless").strip()
+
+
 def parse_events(events: bytes) -> list[dict[str, object]]:
     return [json.loads(line) for line in events.decode().splitlines()]
 
 
 class BackendContract:
     """The cases every SandboxBackend must pass."""
+
+    agent: ClassVar[AgentDefinition] = AGENT
+    box_root: ClassVar[str] = "/"
 
     @pytest.fixture
     def make_backend(self) -> MakeBackend:
@@ -118,11 +180,25 @@ class BackendContract:
     def request(self, workspace: Workspace, task: str, run_id: str = "contract-run") -> RunRequest:
         return RunRequest(
             run_id=run_id,
-            agent=AGENT,
+            agent=self.agent,
             workspace_repository=workspace.repository,
             base_commit=workspace.base_commit,
             task=task,
         )
+
+    def hand_over(self, backend: SandboxBackend, repo: Path, commit: str, task: str) -> RunOutputs:
+        """Run ``task`` on ``commit`` of ``repo`` as a repository the caller hands over."""
+        bundle = repo.with_suffix(".bundle")
+        bundle_start_commit(repo / ".git" / "objects", commit, bundle)
+        request = RunRequest(
+            run_id="contract-run",
+            agent=self.agent,
+            workspace_repository=None,
+            workspace_bundle=bundle,
+            base_commit=commit,
+            task=task,
+        )
+        return execute_run(backend, request)
 
     def run(self, backend: SandboxBackend, workspace: Workspace, task: str) -> RunOutputs:
         return execute_run(backend, self.request(workspace, task))
@@ -156,6 +232,71 @@ class BackendContract:
         git(checkout, "apply", "--index", str(patch_file))
         assert (checkout / "README.md").read_text() == "changed\n"
         assert (checkout / "added.txt").read_text() == "new\n"
+
+    def test_a_secret_of_an_old_commit_is_nowhere_in_the_box(
+        self, backend: SandboxBackend, tmp_path: Path
+    ) -> None:
+        repo = tmp_path / "handed-over"
+        repo.mkdir()
+        git(repo, "init", "--quiet", "--initial-branch=main")
+        (repo / "config.env").write_text("TOKEN=dummy-old-secret-0000\n")
+        commit_all(repo, "oops")
+        git(repo, "tag", "old")
+        (repo / "config.env").write_text("TOKEN=dummy-new-marker-0000\n")
+        commit = commit_all(repo, "clean")
+
+        outputs = self.hand_over(backend, repo, commit, SEARCH.replace("ROOT", self.box_root))
+
+        assert outputs.summary.status is RunStatus.SUCCEEDED, outputs.summary
+        found = [line for line in outputs.patch.decode().splitlines() if line.startswith("+")]
+        assert "+old: " in found, found
+        # The search finds what is there.
+        assert any(line.endswith("/config.env") for line in found), found
+
+    def test_a_handed_over_repository_of_many_megabytes_arrives_whole(
+        self, backend: SandboxBackend, tmp_path: Path
+    ) -> None:
+        repo = tmp_path / "handed-over"
+        repo.mkdir()
+        git(repo, "init", "--quiet", "--initial-branch=main")
+        # Random, so it does not compress; seeded, so a failure can be repeated.
+        content = random.Random(52).randbytes(20 * 1024 * 1024)  # noqa: S311 - test data
+        (repo / "large.bin").write_bytes(content)
+        commit = commit_all(repo, "large")
+
+        outputs = self.hand_over(backend, repo, commit, "sha256sum large.bin > sum.txt")
+
+        assert outputs.summary.status is RunStatus.SUCCEEDED, outputs.summary
+        assert hashlib.sha256(content).hexdigest() in outputs.patch.decode()
+
+    def test_a_workspace_that_unpacks_beyond_the_limit_never_runs(
+        self, backend: SandboxBackend, tmp_path: Path
+    ) -> None:
+        commit = make_repeating_repository(tmp_path / "handed-over")
+
+        # A backend refuses it at start, or the run ends without its agent.
+        with contextlib.suppress(BackendError):
+            outputs = self.hand_over(backend, tmp_path / "handed-over", commit, "true")
+            assert outputs.summary.status is RunStatus.INTERNAL_ERROR
+            assert "unpacks to more than" in (outputs.summary.error or "")
+
+        assert backend.live() == frozenset()
+
+    def test_a_small_bundle_of_countless_directories_is_refused(
+        self, backend: SandboxBackend, tmp_path: Path
+    ) -> None:
+        commit = make_endless_repository(tmp_path / "handed-over")
+
+        try:
+            outputs = self.hand_over(backend, tmp_path / "handed-over", commit, "true")
+            assert outputs.summary.status is RunStatus.INTERNAL_ERROR
+            refusal = outputs.summary.error or ""
+        except BackendError as error:
+            refusal = str(error)
+
+        # By the count, not by a time limit.
+        assert "200000 files and directories" in refusal
+        assert backend.live() == frozenset()
 
     def test_a_forbidden_host_is_blocked_and_reported_as_a_denial_event(
         self, backend: SandboxBackend, workspace: Workspace

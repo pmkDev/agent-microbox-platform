@@ -1,0 +1,41 @@
+{{- if eq .Values.backend "microvm" }}
+{{- $m := .Values.microvm }}
+{{- $service := printf "%s-handover" .Release.Name }}
+# The hand-over storage: a run's workspace on its way from the service into its run pod.
+#
+# One directory of the node (created by ./setup, deploy/microvm.sh), which two namespaces
+# claim, because a claim cannot be used from another one: here the service writes, and in the
+# run namespace each run pod mounts the one directory in it that belongs to its run,
+# read-only (amp_sandbox.microvm.job_manifest). A hostPath volume, because k3s's local-path
+# gives every claim a directory of its own. The size is a formality: nothing enforces it.
+{{- range $volume := list
+  (dict "name" $service "namespace" .Release.Namespace "mode" "ReadWriteOnce")
+  (dict "name" $m.handoverClaim "namespace" $m.namespace "mode" "ReadOnlyMany") }}
+---
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: amp-handover-{{ $volume.namespace }}
+  labels: {{- include "amp-sandbox-service.labels" $ | nindent 4 }}
+spec:
+  capacity: {storage: 1Gi}
+  accessModes: [{{ $volume.mode }}]
+  storageClassName: ""
+  persistentVolumeReclaimPolicy: Retain
+  claimRef: {apiVersion: v1, kind: PersistentVolumeClaim, name: {{ $volume.name }}, namespace: {{ $volume.namespace }}}
+  hostPath: {path: {{ $m.handoverPath }}, type: Directory}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ $volume.name }}
+  namespace: {{ $volume.namespace }}
+  labels: {{- include "amp-sandbox-service.labels" $ | nindent 4 }}
+spec:
+  accessModes: [{{ $volume.mode }}]
+  storageClassName: ""
+  volumeName: amp-handover-{{ $volume.namespace }}
+  resources:
+    requests: {storage: 1Gi}
+{{- end }}
+{{- end }}

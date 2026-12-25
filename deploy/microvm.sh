@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-# Full mode's microVM backend, for ./setup (docs/microvm-backend.md). Sourced after
+# Full mode's microVM backend, for ./setup and ./teardown (docs/microvm-backend.md). Sourced after
 # deploy/lib.sh.
 #
 # - amp_microvm_kvm_group: the GID that owns /dev/kvm, for the run pods'
@@ -12,6 +12,14 @@
 #   amp-forwarder profile). The CA's key exists only while this function runs: nothing
 #   can sign another certificate the box would trust for the forwarder.
 
+# - amp_microvm_handover: the hand-over storage's directory on this machine
+#   (deploy/charts/amp-sandbox-service/templates/handover.yaml). The sandbox service writes
+#   handed-over repositories there and deletes them; the run pods' group may only read.
+
+AMP_HANDOVER_DIR=/var/lib/amp-handover
+AMP_HANDOVER_OWNER=65532:10001
+# The set-group-id bit gives everything in it the run pods' group.
+AMP_HANDOVER_MODE=2750
 AMP_FORWARDER_NAME=host.microsandbox.internal
 AMP_FORWARDER_TLS_SECRET=amp-forwarder-tls
 AMP_FORWARDER_CA_CONFIGMAP=amp-forwarder-ca
@@ -24,6 +32,26 @@ amp_microvm_kvm_group() {
   # 0 means none: the root group is never handed to a run pod (the chart leaves
   # supplementalGroups out), so such a device must be world-writable, as on CI runners.
   printf '%s\n' "$gid"
+}
+
+amp_microvm_handover() {
+  if [ "$(stat -c %u:%g:%a "$AMP_HANDOVER_DIR" 2>/dev/null)" = "$AMP_HANDOVER_OWNER:$AMP_HANDOVER_MODE" ]; then
+    amp_already "the hand-over storage $AMP_HANDOVER_DIR"
+    return
+  fi
+  amp_sudo install -d -o "${AMP_HANDOVER_OWNER%:*}" -g "${AMP_HANDOVER_OWNER#*:}" \
+    -m "$AMP_HANDOVER_MODE" "$AMP_HANDOVER_DIR"
+  amp_did "the hand-over storage $AMP_HANDOVER_DIR, for the sandbox service to write and the run pods to read"
+}
+
+# For ./teardown, after the cluster: the directory, with anything a run left there.
+amp_microvm_handover_remove() {
+  if [ -e "$AMP_HANDOVER_DIR" ]; then
+    amp_sudo rm -rf "$AMP_HANDOVER_DIR"
+    amp_did "$AMP_HANDOVER_DIR removed"
+  else
+    amp_already "not there"
+  fi
 }
 
 # amp_microvm_forwarder_tls_present: both objects exist, and the certificate is for the

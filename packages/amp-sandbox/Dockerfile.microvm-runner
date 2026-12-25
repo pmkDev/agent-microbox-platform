@@ -113,9 +113,10 @@ ENV PATH=/opt/amp/venv/bin:$PATH \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     HOME=/amp/w/home
-# Mount points for the read-only root filesystem: the run's input, the forwarder's CA (the
-# path microbox's amp-forwarder profile names), the work volume. Then the pins, checked.
-RUN mkdir -p /var/run/amp/input /var/run/amp/forwarder \
+# Mount points for the read-only root filesystem: the run's input, its workspace, the
+# forwarder's CA (the path microbox's amp-forwarder profile names), the work volume. Then
+# the pins, checked.
+RUN mkdir -p /var/run/amp/input /var/run/amp/workspace /var/run/amp/forwarder \
     && install -d -o 10001 -g 10001 -m 0700 /amp /amp/w \
     && microbox --help >/dev/null \
     && /opt/microsandbox/bin/msb --version | grep -qx 'msb 0.8.4' \

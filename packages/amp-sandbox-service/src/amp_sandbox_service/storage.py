@@ -7,11 +7,15 @@ that is empty, absolute, contains ``..``, ``\\`` or an empty segment is refused,
 implementation can be made to write outside its store.
 """
 
+import fcntl
+import logging
 import os
 import tempfile
 import threading
 from pathlib import Path
 from typing import Protocol
+
+_LOG = logging.getLogger(__name__)
 
 
 def check_key(key: str) -> str:
@@ -51,6 +55,18 @@ class FilesystemObjectStore:
     def __init__(self, root: Path) -> None:
         self._root = root
         root.mkdir(parents=True, exist_ok=True)
+
+    def wait_until_alone(self) -> None:
+        """Wait until no other process has this store, and keep it until this one ends,
+        however that happens. In the cluster an update, or a pod that is deleted by hand,
+        starts the next service while the last one still ends."""
+        # Never closed: the lock goes with the process.
+        directory = os.open(self._root, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            _LOG.warning("waiting for the service before this one to end")
+            fcntl.flock(directory, fcntl.LOCK_EX)
 
     def put(self, key: str, data: bytes) -> None:
         path = self._root / check_key(key)

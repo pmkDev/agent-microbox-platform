@@ -67,6 +67,10 @@ microvm:
   setupAllowanceSeconds: 900
   # The VM's memory (microbox default 4 GiB) counts against the microbox container.
   memoryLimit: 6Gi
+  # The hand-over storage (templates/handover.yaml): a directory of the node that ./setup
+  # creates (deploy/microvm.sh), and the claim in the run namespace that the run pods mount.
+  handoverPath: /var/lib/amp-handover
+  handoverClaim: amp-handover
   # The microsandbox home (image cache, the box's disk), the workspace, the outputs.
   workSizeLimit: 12Gi
 

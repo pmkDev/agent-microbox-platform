@@ -50,6 +50,9 @@ class ErrorCode(Enum):
     BODY_TOO_LARGE = ("body_too_large", 413)
     INVALID_REQUEST = ("invalid_request", 422)
     PLATFORM_KILLED = ("platform_killed", 503)
+    REPOSITORY_TOO_LARGE = ("repository_too_large", 413)
+    INVALID_REPOSITORY = ("invalid_repository", 422)
+    UNKNOWN_REPOSITORY = ("unknown_repository", 404)
     UNKNOWN_RUN = ("unknown_run", 404)
     UNKNOWN_OUTPUT = ("unknown_output", 404)
 

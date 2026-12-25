@@ -64,10 +64,18 @@ def store() -> InMemoryObjectStore:
 
 
 @pytest.fixture
+def handover(tmp_path: Path) -> Path:
+    """The hand-over storage."""
+    directory = tmp_path / "handover"
+    directory.mkdir()
+    return directory
+
+
+@pytest.fixture
 def client(
-    agents_file: Path, backend: FakeBackend, store: InMemoryObjectStore
+    agents_file: Path, backend: FakeBackend, store: InMemoryObjectStore, handover: Path
 ) -> Iterator[TestClient]:
-    app = create_app(agents_file=agents_file, backend=backend, store=store)
+    app = create_app(agents_file=agents_file, backend=backend, store=store, handover=handover)
     with TestClient(app, base_url="http://127.0.0.1") as client:
         yield client
 

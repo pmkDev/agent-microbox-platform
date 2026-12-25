@@ -30,6 +30,7 @@ data:
     setup_allowance_s = {{ int $m.setupAllowanceSeconds }}
     memory_limit = {{ $m.memoryLimit | quote }}
     work_size_limit = {{ $m.workSizeLimit | quote }}
+    handover_claim = {{ $m.handoverClaim | quote }}
     owner = {{ .Release.Name | quote }}
     {{- range $image, $agent := $m.agentImages }}
 

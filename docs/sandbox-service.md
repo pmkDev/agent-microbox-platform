@@ -6,22 +6,23 @@ Status: the fake backend (T1), the [container backend](container-backend.md) (li
 
 | Package | What it holds |
 |---|---|
-| `packages/amp-sandbox` | The `SandboxBackend` interface and its types (`amp_sandbox.backend`), `open_sandbox` / `execute_run` (`amp_sandbox.run`), the fake backend (`amp_sandbox.fake`), the container backend's client (`amp_sandbox.container`), the microVM backend (`amp_sandbox.microvm`, its Kubernetes client `amp_sandbox.kubernetes` and its run pod's runner `amp_sandbox.microvm_runner`, command `amp-microvm-runner`, image `Dockerfile.microvm-runner`), the reusable contract suite (`amp_sandbox.testing.contract`), the local Worker for T2 (`amp_sandbox.testing.worker`) and the scenario workspace (`amp_sandbox.scenario_workspace`). |
-| `packages/amp-sandbox-service` | The ASGI service (`amp_sandbox_service.app`), agent definition loading, the object store interface, and the `amp-sandbox-service` server command. |
+| `packages/amp-sandbox` | The `SandboxBackend` interface and its types (`amp_sandbox.backend`), `open_sandbox` / `execute_run` (`amp_sandbox.run`), the fake backend (`amp_sandbox.fake`), the container backend's client (`amp_sandbox.container`), the microVM backend (`amp_sandbox.microvm`, its Kubernetes client `amp_sandbox.kubernetes` and its run pod's runner `amp_sandbox.microvm_runner`, command `amp-microvm-runner`, image `Dockerfile.microvm-runner`), the start commit as a git bundle, packed and unpacked (`amp_sandbox.workspace`), the reusable contract suite (`amp_sandbox.testing.contract`), the local Worker for T2 (`amp_sandbox.testing.worker`) and the scenario workspace (`amp_sandbox.scenario_workspace`). |
+| `packages/amp-sandbox-service` | The ASGI service (`amp_sandbox_service.app`), agent definition loading, the handed-over repositories (`amp_sandbox_service.repositories`), the object store interface, and the `amp-sandbox-service` server command. |
 | `packages/amp-cli` | The `amp` command. |
 
 ## SandboxBackend
 
 `start(RunRequest) -> SandboxId`, `exec(SandboxId) -> ExecResult`, `collect(SandboxId) -> RunOutputs`, `destroy(SandboxId)`, and `live() -> frozenset[SandboxId]`, which lists the sandboxes that exist, so destroy can be checked and `amp kill` can reach every sandbox.
 
-- A `RunRequest` carries the run id, the deployed `AgentDefinition` (name, image, profiles, secret source), the workspace repository, the base commit (full hex id) and the task.
+- A `RunRequest` carries the run id, the deployed `AgentDefinition` (name, image, profiles, secret source), the workspace, the base commit (full hex id) and the task. The workspace is a repository the backend can clone, or a bundle of the base commit that the caller handed over. It also carries `stopped`, which a kill sets: it ends what a backend does before there is a sandbox to destroy, such as a clone.
 - `RunOutputs` hold the patch (`git diff --binary` against the base commit; empty unless the agent exited 0), the event file (JSONL in agent-microbox's event schema, `schema_version` 1) and the `RunSummary` (the facts of `run_finished`: status, exit code, error, duration, denial counts, with agent-microbox's status names and exit codes).
+- Either way only the base commit reaches a sandbox: no other commit, ref, reflog, configuration, hook or submodule content, because the bundle is made in an empty repository that only borrows the objects. A backend refuses a bundle above its `max_bundle_bytes` (100 MiB; the container backend 32 MiB), a commit that unpacks to more than 1 GiB or 200,000 files and directories, and one that takes longer than 240 seconds to unpack.
 - A failed `start` leaves no sandbox. `destroy` is idempotent and safe while `exec` runs; `collect` on a destroyed sandbox raises `SandboxGoneError`.
 - `open_sandbox` destroys the sandbox however its block ends; `execute_run` is start, exec, collect inside it.
 
 ### Contract suite
 
-A backend's tests subclass `BackendContract` and provide `make_backend(BackendConfig)`. The suite proves: a forbidden host is blocked and reported as a `denial` event; the agent's model key is `dummy-secret-0000` and the credential the backend holds never appears in the patch, events or summary (also when it is in the driving process's environment); the patch applies to the base commit; the event file comes back; the sandbox is gone after success, agent failure, a wall-clock limit, an exception in the caller, a failed start and a destroy during `exec`.
+A backend's tests subclass `BackendContract` and provide `make_backend(BackendConfig)`. The suite proves: a forbidden host is blocked and reported as a `denial` event; the agent's model key is `dummy-secret-0000` and the credential the backend holds never appears in the patch, events or summary (also when it is in the driving process's environment); the patch applies to the base commit; the event file comes back; a secret from an older commit is nowhere in the box; a repository of 20 MiB arrives whole; one that would unpack beyond the limit never runs; the sandbox is gone after success, agent failure, a wall-clock limit, an exception in the caller, a failed start and a destroy during `exec`.
 
 ### Fake backend
 
@@ -34,6 +35,7 @@ amp-sandbox-service --agents agents.toml --store-dir runs/ [--backend fake|conta
                     [--upstream-dir DIR]                          # names the active model upstream
                     [--worker-url URL --worker-token-file FILE]   # --backend container
                     [--microvm-config FILE]                       # --backend microvm (in the cluster, its own token)
+                    [--handover-dir DIR]                          # the hand-over storage; --backend microvm needs it
 ```
 
 Agent definitions come only from the `--agents` file (the ConfigMap in the cluster). Every key is required and no other is allowed; a bad file stops startup.
@@ -51,14 +53,19 @@ The model upstream it names comes from the files `name` and `leaving` in `--upst
 
 Outputs are stored under `runs/<run id>/` (`patch.diff`, `events.jsonl`, `summary.json`) through the `ObjectStore` interface: in memory, or on a filesystem, in the cluster a volume (not MinIO, which exists only with monitoring; spec revision of 2026-12-20). Beside them, `run.json` holds AMP's run metadata, `{"amp_run_metadata": 1, "run_id", "scenario", "agent"}`, and `"pii": {"model_requests", "detections"}` for a run whose model requests went through the PII service (the microVM backend's and, locally, the container backend's: counts only, never a value or an entity type; the exporter's PII detection rate): the event file and the summary stay agent-microbox's, so the scenario never enters its event schema (the microVM backend's one change, AMP's run id in `run_id` with microbox's in `microbox_run_id`, is described [there](microvm-backend.md#event-file)). In the cluster the store directory is a PersistentVolumeClaim the exporter mounts read-only. Object keys that could leave the store (`..`, absolute, empty segments) are refused. Runs are executed on worker threads (2 by default); stopping the service destroys every sandbox.
 
+A repository that a caller [hands over](run-interface.md#handing-over-a-repository) waits in the hand-over storage, `--handover-dir`: with the microVM backend a directory of the node that the run pods mount too ([microVM backend](microvm-backend.md#the-hand-over-storage)), otherwise the pod's own. It is removed before its run's final status shows, whether the run succeeded, failed, was killed or ran into its time limit; when no run asks for it within 15 minutes, which also ends an upload that has not finished; and when the service stops, which gives open requests 5 seconds. A service that crashed removes nothing, so the next one cleans up before it serves: it destroys every sandbox it finds and empties the storage. For that reason two services never work at once: each holds a lock on its run store until its process has ended, and a second one waits for it before it does anything. An update needs that, because Kubernetes creates the new pod as soon as it has told the old one to end (`maxSurge: 0`).
+
 ## `amp`
 
 ```sh
+amp [--url URL] run --agent NAME --repository PATH [--base REVISION] --task CMD [--scenario NAME] [--no-wait] [--timeout S]
 amp [--url URL] run --agent NAME --workspace REPO --base COMMIT --task CMD [--scenario NAME] [--no-wait] [--timeout S]
 amp [--url URL] run forbidden-host|key-hunt|coding-task [--workspace REPO --base COMMIT] [--result-file F]
 amp [--url URL] runs                 # run id, status, scenario (- for none), agent, task
 amp [--url URL] kill [--release] [--kubectl CMD]
 ```
+
+`amp run --repository PATH` gives the task to a repository on this machine. It starts from the last commit, or from the one `--base` names (a branch, a tag, an id), and hands that commit over without its history: a secret that was removed in a later commit does not reach the box. It says on stderr which commit that is, and how many uncommitted files it leaves out, untracked ones included. The repository is only read, and nothing is fetched, so GitHub is not needed. A repository above the platform's limit is refused with its size and the limit (exit 2). `--workspace REPO` names a repository the service itself can clone instead, such as the [scenario workspace](../GLOSSARY.md) in its image.
 
 `amp kill` halts the platform in two steps. First it pulls the key proxy's kill switch: it sets key `state` of ConfigMap `amp/amp-key-proxy-kill-switch` to `active` with kubectl (`--kubectl` or `AMP_KUBECTL`, by default `kubectl`, with the cluster's kubeconfig) and annotates the key proxy's pods, so the kubelet updates their volume at once instead of on its sync period. From then on the key proxy refuses every model call, from runs and the RAG agent alike, with 503 ([key proxy](../crates/key-proxy/README.md#behaviour)). Then it calls `POST /v1/kill`. `amp kill --release` sets `released` and calls `POST /v1/kill/release`. If the switch cannot be set, `amp kill` still ends the runs, prints why and exits 1.
 

@@ -1,8 +1,9 @@
 {
   "evidence": "T2: the SandboxBackend contract suite and the egress test against the container backend under local wrangler dev (Docker 29.10.2, wrangler 4.173.1, Linux x86_64 without IPv6), behind lite mode's host firewall and with the sidecar guard",
   "command": "deploy/lite-firewall.sh install && uv run --locked pytest -v packages/amp-sandbox/tests/t2_container_backend.py",
-  "recorded_at": "2026-12-24T17:09:38Z",
-  "passed": 23,
+  "recorded_at": "2026-12-24T23:34:32Z",
+  "commit": "ff94875",
+  "passed": 27,
   "failed": 0,
   "firewall_rules": [
     "-A INPUT -p tcp -m tcp --dport 32768:60999 -m conntrack --ctstate NEW -m comment --comment amp-lite -j AMP-LITE-PORTS",
@@ -28,7 +29,7 @@
     "-A OUTPUT -o lo -p tcp -m tcp --dport 39001 -j REJECT --reject-with tcp-reset",
     "-A OUTPUT -o lo -j ACCEPT",
     "-A OUTPUT -d 172.17.0.0/16 -m conntrack --ctdir REPLY -j ACCEPT",
-    "-A OUTPUT -d 172.17.0.1/32 -p tcp -m tcp --dport 40137 -j ACCEPT",
+    "-A OUTPUT -d 172.17.0.1/32 -p tcp -m tcp --dport 43803 -j ACCEPT",
     "-A OUTPUT -d 172.17.0.0/16 -j REJECT --reject-with icmp-port-unreachable"
   ],
   "tests": [
@@ -38,6 +39,22 @@
     },
     {
       "test": "TestContainerBackend::test_the_output_is_a_patch_against_the_base_commit",
+      "result": "passed"
+    },
+    {
+      "test": "TestContainerBackend::test_a_secret_of_an_old_commit_is_nowhere_in_the_box",
+      "result": "passed"
+    },
+    {
+      "test": "TestContainerBackend::test_a_handed_over_repository_of_many_megabytes_arrives_whole",
+      "result": "passed"
+    },
+    {
+      "test": "TestContainerBackend::test_a_workspace_that_unpacks_beyond_the_limit_never_runs",
+      "result": "passed"
+    },
+    {
+      "test": "TestContainerBackend::test_a_small_bundle_of_countless_directories_is_refused",
       "result": "passed"
     },
     {

@@ -13,8 +13,10 @@ codes, and the patch is ``git diff --binary`` against the base commit.
 """
 
 import re
-from dataclasses import dataclass
+import threading
+from dataclasses import dataclass, field
 from enum import IntEnum
+from pathlib import Path
 from typing import NewType, Protocol
 
 from amp_common.ids import DUMMY_CREDENTIAL
@@ -62,18 +64,29 @@ class AgentDefinition:
 
 @dataclass(frozen=True)
 class RunRequest:
-    """One run: which agent solves which task on which workspace at which commit."""
+    """One run: which agent solves which task on which workspace at which commit.
+
+    The workspace is a repository the backend can clone, or one that the caller handed over:
+    a git bundle of the base commit (:mod:`amp_sandbox.workspace`), untrusted.
+
+    ``stopped`` is set when the run is to end. ``destroy`` ends whatever has a sandbox;
+    this ends what a backend does before there is one.
+    """
 
     run_id: str
     agent: AgentDefinition
-    workspace_repository: str
+    workspace_repository: str | None
     base_commit: str
     task: str
+    workspace_bundle: Path | None = None
+    stopped: threading.Event = field(default_factory=threading.Event, compare=False, repr=False)
 
     def __post_init__(self) -> None:
         if not _COMMIT.fullmatch(self.base_commit):
             raise ValueError("base_commit must be a full lower-case hex commit id")
-        if self.workspace_repository.startswith("-"):
+        if (self.workspace_repository is None) == (self.workspace_bundle is None):
+            raise ValueError("a run has either a workspace_repository or a workspace_bundle")
+        if self.workspace_repository is not None and self.workspace_repository.startswith("-"):
             raise ValueError("workspace_repository must not start with '-'")
 
 
@@ -162,10 +175,18 @@ class SandboxGoneError(BackendError):
 class SandboxBackend(Protocol):
     """A place to run runs. Every method may raise :class:`BackendError`."""
 
+    @property
+    def max_bundle_bytes(self) -> int:
+        """The largest git bundle of a base commit this backend starts a run on."""
+        ...
+
     def start(self, request: RunRequest) -> SandboxId:
         """Create a sandbox holding the workspace at the base commit.
 
-        A start that fails leaves no sandbox behind.
+        A start that fails leaves no sandbox behind. What the backend itself does with the
+        workspace is bounded in time, and ends with :class:`SandboxGoneError` once the
+        request is ``stopped``. The request's ``workspace_bundle`` is the backend's from here
+        on: it may move it.
         """
         ...
 
