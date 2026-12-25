@@ -156,6 +156,7 @@ AMP's own images are referenced as `localhost/amp/<name>:<tag>` with `imagePullP
 |---|---|---|
 | run pods (`amp-runs`, `app.kubernetes.io/component=run`) | nobody | the PII service |
 | microVM run pods (also `app.kubernetes.io/name=amp-microvm-run`) | nobody | also HTTPS (443) to public addresses, for microbox's image pull and signature check ([ADR-0012](adr/0012-microvm-run-pods-fetch-their-image.md)) |
+| pods of check boxes (`app.kubernetes.io/component=check`, `app.kubernetes.io/name=amp-microvm-run`) | nobody | only that HTTPS, not the PII service ([ADR-0019](adr/0019-checks-in-a-second-sandbox.md)) |
 | PII service | run pods, the RAG agent, the sandbox service (for [run logs](adr/0017-run-log-from-the-model-traffic.md)); in lite mode also the Worker from the node's `cni0` address, port 8080 | the key proxy, its Redis, the API server (TokenReview); with monitoring also Langfuse's web server |
 | RAG agent | nobody ([callers](../packages/amp-rag-agent/README.md#who-may-call-it) come through a port-forward) | the PII service, its Postgres |
 | its Postgres | the RAG agent | nothing |
