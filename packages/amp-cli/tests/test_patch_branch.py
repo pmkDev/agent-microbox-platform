@@ -441,6 +441,33 @@ def test_a_patch_whose_checks_failed_needs_an_explicit_confirmation(
 
 
 @pytest.mark.parametrize(
+    ("command", "result", "said"),
+    [("grep -q agent new.txt", "passed", "Checks: passed"), ("exit 3", "failed", '"tests"')],
+)
+def test_the_services_own_check_results_decide_whether_a_patch_needs_it(
+    client: TestClient, repository: Path, command: str, result: str, said: str
+) -> None:
+    (repository / ".amp.toml").write_text(f'[checks]\ntests = "{command}"\n')
+    commit(repository)
+    out, err = io.StringIO(), io.StringIO()
+    task = ("--repository", str(repository), "--task", "echo agent > new.txt")
+    ran = main(["run", "--agent", "scripted", *task], client=client, out=out, err=err)
+    run = json.loads(out.getvalue())
+    assert [check["result"] for check in run["checks"]] == [result], err.getvalue()
+    assert ran == (0 if result == "passed" else 20)
+    branch = (run["run_id"], "--repository", str(repository), "--branch", "agent")
+
+    code, _, shown = amp_branch(client, *branch)
+
+    assert code == (0 if result == "passed" else 2)
+    assert said in shown
+    if result != "passed":
+        code, _, shown = amp_branch(client, *branch, "--accept-failed-checks")
+        assert code == 0, shown
+    assert said in text(repository, "log", "-1", "--format=%B", "agent")
+
+
+@pytest.mark.parametrize(
     ("checks", "said"), [([{"name": "test", "result": "passed"}], "passed"), ([], "none ran")]
 )
 def test_a_patch_whose_checks_did_not_fail_needs_none(
