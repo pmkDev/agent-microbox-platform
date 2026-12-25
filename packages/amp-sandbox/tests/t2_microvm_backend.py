@@ -1073,6 +1073,7 @@ class TestRunLog:
         assert [json.loads(line) for line in kept.split("\n") if line] == entries
         assert [entry["sequence"] for entry in entries] == list(range(1, len(entries) + 1))
         first, second = {"model_call": 1}, {"model_call": 2}
+        answered = {"complete": True, "model": "claude-haiku-5-5"}
         assert conversation(entries) == [
             {
                 **{"type": "user_message", **first},
@@ -1080,10 +1081,10 @@ class TestRunLog:
             },
             {
                 **{"type": "model_message", **first},
-                **{"text": FIRST_ANSWER[0]["text"], "complete": True},
+                **{"text": FIRST_ANSWER[0]["text"], **answered},
             },
             {
-                **{"type": "tool_call", **first, "complete": True},
+                **{"type": "tool_call", **first, **answered},
                 **{"tool_call_id": TOOL_USE["id"], "tool": "get_weather"},
                 "input": TOOL_USE["input"],
             },
@@ -1093,7 +1094,7 @@ class TestRunLog:
                 **{"is_error": False, "omitted": []},
             },
             {
-                **{"type": "model_message", **second, "complete": True},
+                **{"type": "model_message", **second, **answered},
                 "text": "It is sunny and 21 degrees in Testville.",
             },
         ]
@@ -1106,6 +1107,31 @@ class TestRunLog:
             e for e in entries if e["type"] == "process_start" and e["argv"] == ["sleep", "21"]
         ]
         assert [(e["tool_call_id"], e["uncertain"]) for e in sleeps] == [(None, True)]
+
+    def test_the_factory_state_is_what_the_real_box_and_the_model_traffic_reported(
+        self, small_repository: MakeRepository
+    ) -> None:
+        files = {CONFIG_NAME: '[toolchains]\npython = "3.13.18"\n'}
+        repository = small_repository("", files)
+        head = subprocess.run(  # noqa: S603 - git with fixed arguments
+            ["git", "-C", str(repository), "rev-parse", "HEAD"],  # noqa: S607
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+        with sandbox_service() as url:
+            run, _ = run_repository(url, repository, f"{model_call([QUESTION])} >/tmp/answer.json")
+            answer = httpx2.get(f"{url}/v1/runs/{run['run_id']}/outputs/factory_state", timeout=60)
+        assert answer.status_code == 200, answer.text
+        state = answer.json()["state"]
+
+        assert state["start_commit"] == {"value": head}
+        assert state["models"] == {"value": ["claude-haiku-5-5"]}
+        assert re.fullmatch(r"\d+\.\d+\.\d+", state["microbox_version"]["value"]), state
+        assert re.search(r"@sha256:[0-9a-f]{64}$", state["agent_image"]["value"]), state
+        [python] = state["toolchains"]["value"]
+        assert (python["name"], python["version"]) == ("python", "3.13.18")
+        assert re.search(r"@sha256:[0-9a-f]{64}$", python["bundle"]), state
 
     def test_the_log_says_what_a_tool_call_started_and_the_agent_cannot_add_to_it(
         self, small_repository: MakeRepository
