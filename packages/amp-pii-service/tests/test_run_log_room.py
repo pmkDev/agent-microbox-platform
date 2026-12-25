@@ -13,7 +13,7 @@ from typing import Any
 import httpx
 import pytest
 from amp_pii_service.mapping import RedisMappingStore
-from amp_pii_service.run_log import RedisRunLogStore
+from amp_pii_service.run_log_store import RedisRunLogStore
 from amp_pii_service.testing import ServePii, forwarder_headers, rag_agent_headers
 from amp_pii_service.testing.redis import client, deployed_redis, fill, used_mib
 from amp_pii_service.testing.run_log import MODEL, RUN, Agent, model, read, text

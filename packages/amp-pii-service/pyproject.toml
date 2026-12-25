@@ -36,5 +36,5 @@ build-backend = "uv_build"
 dev = [
     "amp-conformance",
     "amp-mock-model",
-    "fakeredis==2.41.0",
+    "fakeredis[lua]==2.41.0",
 ]

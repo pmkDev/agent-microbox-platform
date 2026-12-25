@@ -17,7 +17,7 @@ from amp_conformance import serve_asgi
 from amp_pii_service.app import create_app as create_pii_app
 from amp_pii_service.detection import Finding
 from amp_pii_service.mapping import InMemoryMappingStore
-from amp_pii_service.run_log import InMemoryRunLogStore
+from amp_pii_service.run_log_store import InMemoryRunLogStore
 from amp_pii_service.testing import SANDBOX_SERVICE_TOKEN, static_verifier
 from amp_pii_service.testing.run_log import Agent, bash, model, result, text
 from amp_sandbox.fake import FakeBackend

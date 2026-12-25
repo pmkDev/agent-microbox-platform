@@ -37,7 +37,7 @@ from amp_pii_service.auth import (
 )
 from amp_pii_service.detection import PresidioDetector
 from amp_pii_service.mapping import InMemoryMappingStore, MappingStore, RedisMappingStore
-from amp_pii_service.run_log import InMemoryRunLogStore, RedisRunLogStore, RunLogStore
+from amp_pii_service.run_log_store import InMemoryRunLogStore, RedisRunLogStore, RunLogStore
 from amp_pii_service.streaming import STREAM_MODES
 from amp_pii_service.traces import RunTracer
 

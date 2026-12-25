@@ -7,20 +7,22 @@ forwarder does, and reads the entries over HTTP, as the sandbox service does.
 import asyncio
 import io
 import json
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
 import httpx
 import pytest
 from amp_common.logs import JsonLogger
-from amp_conformance import serve_asgi
+from amp_conformance import parse_sse, serve_asgi
 from amp_mock_model import create_app as create_mock_app
-from amp_pii_service import app, run_log
+from amp_pii_service import app, run_log, run_log_store
 from amp_pii_service.app import RUN_LOG, create_app
 from amp_pii_service.detection import Detector
 from amp_pii_service.mapping import InMemoryMappingStore
 from amp_pii_service.pseudonyms import PATTERN
-from amp_pii_service.run_log import InMemoryRunLogStore
+from amp_pii_service.run_log_store import InMemoryRunLogStore
 from amp_pii_service.streaming import STREAM_MODES
 from amp_pii_service.testing import (
     DUMMY_KEY,
@@ -525,12 +527,19 @@ def test_only_the_sandbox_service_reads_the_log_and_it_does_nothing_else(
             return httpx.post(f"{pii}{path}", json=body, headers=headers, timeout=30).status_code
 
         assert status(RUN_LOG, ask, {}) == 401
+        assert status(RUN_LOG, {}, sandbox_service_headers()) == 400
         assert status(RUN_LOG, ask, forwarder_headers(RUN)) == 403
         assert status(RUN_LOG, ask, rag_agent_headers(RUN)) == 403
         as_forwarder = {**forwarder_headers(RUN), **sandbox_service_headers()}
         for path in ("/v1/messages", "/v1/messages/count_tokens", "/amp/v1/pseudonymize"):
             assert status(path, message, as_forwarder) == 403
-        for wrong in ({}, {**ask, "run_id": "a b"}, {**ask, "after": -1}, {**ask, "stream": 1}):
+        for wrong in (
+            {},
+            {**ask, "run_id": "a b"},
+            {**ask, "after": -1},
+            {**ask, "stream": 1},
+            {**ask, "done": 1},
+        ):
             assert status(RUN_LOG, wrong, sandbox_service_headers()) == 400
     assert received.bodies == []
 
@@ -555,9 +564,9 @@ def test_a_call_the_log_has_no_room_for_is_not_made(
     with model(*script) as (upstream, received), serve_pii(upstream) as pii:
         agent = Agent(pii)
         agent.call(text("First."))
-        monkeypatch.setattr(run_log, "MAX_PENDING_BYTES", 10)
+        monkeypatch.setattr(run_log_store, "MAX_PENDING_BYTES", 10)
         waiting = agent.send()
-        monkeypatch.setattr(run_log, "MAX_RUN_BYTES", 10)
+        monkeypatch.setattr(run_log_store, "MAX_RUN_BYTES", 10)
         full = agent.send()
         monkeypatch.setattr(app, "MAX_BODY_BYTES", 10)
         large = agent.send()
@@ -566,6 +575,94 @@ def test_a_call_the_log_has_no_room_for_is_not_made(
     assert (full.status_code, full.json()["error"]["type"]) == (403, "permission_error")
     assert (large.status_code, large.json()["error"]["type"]) == (413, "request_too_large")
     assert len(received.bodies) == 1
+
+
+def test_a_request_that_the_log_can_never_hold_is_refused_for_good(
+    serve_pii: ServePii, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(run_log_store, "MAX_PENDING_BYTES", 600 * 1024)
+    with model([text("One.")]) as (upstream, received), serve_pii(upstream) as pii:
+        agent = Agent(pii)
+        thinking = {"type": "thinking", "thinking": "x" * 100 * 1024, "signature": "s"}
+        agent.messages = [{"role": "user", "content": [thinking]}]
+        large = agent.send()
+        logged = entries(pii)
+        agent.messages = [{"role": "user", "content": "Go."}]
+        small = agent.send()
+
+    assert (large.status_code, large.json()["error"]["type"]) == (413, "request_too_large")
+    assert [(e["type"], e["status"], e["text"]) for e in logged] == [
+        ("model_error", 413, "this is too large for the run log")
+    ]
+    assert small.status_code == 200, "a refused call gives its room back"
+    assert len(received.bodies) == 1
+
+
+def test_a_streamed_answer_the_log_has_no_room_for_ends_with_an_error(
+    serve_pii: ServePii, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(run_log, "ANSWER_BYTES", 1000)
+    monkeypatch.setattr(run_log_store, "MAX_PENDING_BYTES", 4000)
+    with model([text("Short."), text("x" * 5000)]) as (upstream, _), serve_pii(upstream) as pii:
+        agent = Agent(pii, stream=True)
+        agent.messages = [{"role": "user", "content": "Go."}]
+        answer = agent.send()
+        page = read(pii)
+
+    last = parse_sse(answer.text)[-1].data
+    assert (last["type"], last["error"]["type"]) == ("error", "request_too_large")
+    assert [(e["type"], e.get("text")) for e in page["entries"]][-2:] == [
+        ("model_message", "Short."),
+        ("model_error", "this is too large for the run log"),
+    ]
+    assert page["open_calls"] == 0
+
+
+def test_the_open_requests_of_a_run_have_a_size_together(
+    serve_pii: ServePii, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """They are in the service's memory, which is everybody's."""
+    monkeypatch.setattr(app, "MAX_OPEN_BYTES", 3000)
+    waiting, gate = threading.Event(), threading.Event()
+
+    async def held(scope: Any, receive: Any, send: Any) -> None:
+        headers = [(b"content-type", b"text/event-stream")]
+        await send({"type": "http.response.start", "status": 200, "headers": headers})
+        waiting.set()
+        while not gate.is_set():
+            await asyncio.sleep(0.01)
+        await send({"type": "http.response.body", "body": b""})
+
+    def call(pii: str, run: str = RUN) -> int:
+        agent = Agent(pii, stream=True, run=run)
+        agent.messages = [{"role": "user", "content": "x " * 700}]
+        return agent.send().status_code
+
+    with (
+        serve_asgi(held) as upstream,
+        serve_pii(upstream) as pii,
+        ThreadPoolExecutor(2) as pool,
+    ):
+        try:
+            first = pool.submit(call, pii)
+            assert waiting.wait(10)
+            assert call(pii) == 503
+            other = pool.submit(call, pii, "20261225T093005Z-ffffffffffffffff")
+        finally:
+            gate.set()
+        assert (first.result(), other.result()) == (200, 200)
+        assert call(pii) == 200
+
+
+def test_a_run_that_is_done_is_forgotten(serve_pii: ServePii) -> None:
+    with model([text("One.")]) as (upstream, _), serve_pii(upstream) as pii:
+        Agent(pii).call(text("First."))
+        ask = {"run_id": RUN, "stream": None, "after": 0, "done": True}
+        for _ in range(2):
+            done = httpx.post(
+                f"{pii}{RUN_LOG}", json=ask, headers=sandbox_service_headers(), timeout=30
+            )
+            assert done.json() == {"stream": None, "after": 0, "entries": [], "open_calls": 0}
 
 
 def test_reading_the_log_writes_no_request_line_unless_it_is_refused(
