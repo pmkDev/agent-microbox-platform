@@ -12,6 +12,7 @@
         [--result-file F] [--outputs-dir DIR]
     amp [--url URL] run coding-task --agent claude-code [...]
     amp [--url URL] runs
+    amp [--url URL] follow RUN_ID [--json]
     amp [--url URL] kill [--release] [--kubectl CMD]
     amp eval <dataset> [options]
     amp evidence list|render|index [options]
@@ -31,6 +32,10 @@ Claude (``deploy/upstream.sh claude``) it costs money.
 last one or the one ``--base`` names, without its history (:mod:`amp_cli.handover`). It says
 on stderr which commit that is, and that uncommitted changes are left out. ``--workspace``
 names a repository that the service itself can clone instead.
+
+``amp follow`` shows a run's log (:mod:`amp_cli.follow`): everything from its start, then what
+comes until the run ends, and then exits as ``amp run`` does. ``--json`` prints the entries as
+they are, one JSON object per line. Interrupting it does not end the run.
 
 ``amp kill`` halts the platform: it pulls the key proxy's kill switch, so the key proxy
 refuses every model call, then has the sandbox service end every run and start none
@@ -68,10 +73,12 @@ from pathlib import Path
 from typing import TextIO, cast
 
 import httpx2
+from amp_common.ids import RUN_ID
 from amp_sandbox.scenario_workspace import SCENARIO_BASE_COMMIT, SCENARIO_WORKSPACE
 
 from amp_cli.alerts import AlertmanagerError, alert_test, new_test_id
 from amp_cli.evidence import main as evidence_main
+from amp_cli.follow import entries_until_the_end, show
 from amp_cli.handover import LocalRepositoryError, find_start_commit, hand_over
 from amp_cli.run_interface import RUN_INTERFACE
 from amp_cli.sandbox_scenarios import (
@@ -87,6 +94,7 @@ _POLL_INTERVAL_S = 0.2
 _EXIT_REFUSED = 2
 _EXIT_UNREACHABLE = 1
 _EXIT_KILLED = 1
+_EXIT_INTERRUPTED = 130
 _EXIT_SCENARIO_FAILED = 1
 DEFAULT_PII_URL = "http://amp-pii-service.amp.svc:8080"
 DEFAULT_ALERTMANAGER_URL = "http://127.0.0.1:9093"
@@ -119,7 +127,7 @@ class _RefusedError(Exception):
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="amp", description="Start, list and kill runs through the sandbox service."
+        prog="amp", description="Start, follow, list and kill runs through the sandbox service."
     )
     parser.add_argument("--url", default=os.environ.get("AMP_SANDBOX_URL", DEFAULT_URL))
     commands = parser.add_subparsers(dest="command", required=True)
@@ -173,6 +181,13 @@ def _parser() -> argparse.ArgumentParser:
         help="sandbox scenario: write the run, its event file, patch and result here",
     )
     commands.add_parser("runs", help="list runs")
+    follow = commands.add_parser(
+        "follow", help="show a run's log from its start until the run ends"
+    )
+    follow.add_argument("run_id", metavar="RUN_ID", help="the run's id, as amp runs lists it")
+    follow.add_argument(
+        "--json", action="store_true", help="print every entry whole, one JSON object per line"
+    )
     kill = commands.add_parser(
         "kill",
         help="make the key proxy refuse every model call, end every run and start none",
@@ -256,6 +271,8 @@ def main(
             return _run(http, args, out, err)
         if args.command == "runs":
             return _runs(http, out)
+        if args.command == "follow":
+            return _follow(http, args, out, err)
         return _kill(http, args, out, err)
     except (_RefusedError, LocalRepositoryError) as refused:
         print(f"amp: {refused}", file=err)
@@ -367,14 +384,18 @@ def _eval(argv: list[str], out: TextIO, err: TextIO) -> int:
     return eval_main(argv, out=out, err=err)
 
 
-def _json(response: httpx2.Response) -> object:
+def _accepted(response: httpx2.Response) -> httpx2.Response:
     if response.status_code >= 400:
         try:
             message = cast(dict[str, object], response.json()).get("error", response.text)
         except (ValueError, AttributeError):
             message = response.text
         raise _RefusedError(f"the sandbox service refused ({response.status_code}): {message}")
-    return response.json()
+    return response
+
+
+def _json(response: httpx2.Response) -> object:
+    return _accepted(response).json()
 
 
 def _show_upstream_at(url: str, err: TextIO) -> None:
@@ -440,10 +461,34 @@ def _run(http: httpx2.Client, args: argparse.Namespace, out: TextIO, err: TextIO
         time.sleep(_POLL_INTERVAL_S)
         run = cast(dict[str, object], _json(http.get(f"{RUN_INTERFACE}/runs/{run_id}")))
     print(json.dumps(run), file=out)
+    return _exit_code(run)
+
+
+def _exit_code(run: dict[str, object]) -> int:
+    """What ``amp`` exits with for a run that has ended."""
     if run["status"] == "killed":
         return _EXIT_KILLED
     exit_code = run["exit_code"]
     return exit_code if isinstance(exit_code, int) else _EXIT_KILLED
+
+
+def _follow(http: httpx2.Client, args: argparse.Namespace, out: TextIO, err: TextIO) -> int:
+    run_id = cast(str, args.run_id)
+    if RUN_ID.fullmatch(run_id) is None:
+        raise _RefusedError(f"{run_id!r} is not a run id: see amp runs")
+    try:
+        for entry in entries_until_the_end(http, run_id, _accepted):
+            if args.json:
+                # ASCII: what an entry says cannot act on the terminal here either.
+                print(json.dumps(entry), file=out, flush=True)
+            else:
+                show(entry, out)
+    except KeyboardInterrupt:
+        print(f"amp: stopped following; the run {run_id} goes on", file=err)
+        return _EXIT_INTERRUPTED
+    run = cast(dict[str, object], _json(http.get(f"{RUN_INTERFACE}/runs/{run_id}")))
+    print(f"amp: run {run_id}: {run['status']}", file=err)
+    return _exit_code(run)
 
 
 def _runs(http: httpx2.Client, out: TextIO) -> int:

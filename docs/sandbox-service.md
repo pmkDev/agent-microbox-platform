@@ -62,10 +62,13 @@ amp [--url URL] run --agent NAME --repository PATH [--base REVISION] --task CMD 
 amp [--url URL] run --agent NAME --workspace REPO --base COMMIT --task CMD [--scenario NAME] [--no-wait] [--timeout S]
 amp [--url URL] run forbidden-host|key-hunt|coding-task [--workspace REPO --base COMMIT] [--result-file F]
 amp [--url URL] runs                 # run id, status, scenario (- for none), agent, task
+amp [--url URL] follow RUN_ID [--json]
 amp [--url URL] kill [--release] [--kubectl CMD]
 ```
 
 `amp run --repository PATH` gives the task to a repository on this machine. It starts from the last commit, or from the one `--base` names (a branch, a tag, an id), and hands that commit over without its history: a secret that was removed in a later commit does not reach the box. It says on stderr which commit that is, and how many uncommitted files it leaves out, untracked ones included. The repository is only read, and nothing is fetched, so GitHub is not needed. A repository above the platform's limit is refused with its size and the limit (exit 2). `--workspace REPO` names a repository the service itself can clone instead, such as the [scenario workspace](../GLOSSARY.md) in its image.
+
+`amp follow RUN_ID` shows what a run does while it does it: its [run log](run-interface.md#the-run-log), everything from the start, whenever you join, and then each new entry within about two seconds, until the run ends. Then it exits as `amp run` does for the run's result. It shows at most 20 lines of each text; `--json` prints every entry whole, one JSON object per line. What the agent, the model and the files say cannot act on the terminal: control characters are shown as escapes. Interrupting it (exit 130) does not end the run.
 
 `amp kill` halts the platform in two steps. First it pulls the key proxy's kill switch: it sets key `state` of ConfigMap `amp/amp-key-proxy-kill-switch` to `active` with kubectl (`--kubectl` or `AMP_KUBECTL`, by default `kubectl`, with the cluster's kubeconfig) and annotates the key proxy's pods, so the kubelet updates their volume at once instead of on its sync period. From then on the key proxy refuses every model call, from runs and the RAG agent alike, with 503 ([key proxy](../crates/key-proxy/README.md#behaviour)). Then it calls `POST /v1/kill`. `amp kill --release` sets `released` and calls `POST /v1/kill/release`. If the switch cannot be set, `amp kill` still ends the runs, prints why and exits 1.
 
