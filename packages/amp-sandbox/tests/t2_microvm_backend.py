@@ -916,7 +916,10 @@ def model_call(messages: list[dict[str, Any]], **more: object) -> str:
 
 #: An agent in one process, as real ones are: it asks the model, carries the tool call out by
 #: starting a script, and tells the model what came of it. Before and after, it tries what
-#: only the box's process recorder may do.
+#: only the box's process recorder may do. It waits before and after the tool call's script:
+#: by the box's clock, which can be some milliseconds behind the platform's, a script that
+#: starts at once can seem to start before the tool call, and is uncertain then (#115). AMP
+#: notices a difference of more than a second, so a longer wait makes the script certain.
 AGENT = """
 import json, os, ssl, subprocess, sys, time, urllib.error, urllib.request
 
@@ -965,7 +968,9 @@ def forge():
 
 answers = forge()
 ask(question)
+time.sleep(1.1)
 subprocess.run(["sh", "build.sh"], check=True)
+time.sleep(1.1)
 ask(question, said, told)
 answers += forge()
 time.sleep(3)
@@ -1105,7 +1110,9 @@ class TestRunLog:
         sleeps = [
             e for e in entries if e["type"] == "process_start" and e["argv"] == ["sleep", "21"]
         ]
-        assert [(e["tool_call_id"], e["uncertain"]) for e in sleeps] == [(None, True)]
+        assert [(e["tool_call_id"], e["uncertain_because"]) for e in sleeps] == [
+            (None, "other_program")
+        ]
 
     def test_the_log_says_what_a_tool_call_started_and_the_agent_cannot_add_to_it(
         self, small_repository: MakeRepository
@@ -1132,6 +1139,8 @@ class TestRunLog:
         starts = {e["process"]: e for e in entries if e["type"] == "process_start"}
         exits = {e["process"]: e for e in entries if e["type"] == "process_exit"}
         assert "/forged" not in {e["exe"] for e in starts.values()}
+        # As text, or pytest shortens it: a failure needs every time and every reason.
+        whole_log = "\n".join(map(json.dumps, entries))
 
         def line(process: int | None) -> str | None:
             return " ".join(starts[process]["argv"]) if process in starts else None
@@ -1145,11 +1154,12 @@ class TestRunLog:
             ("sh compile.sh", "sh build.sh", "toolu_mock_weather_0001", False),
             ("uname -r", "sh compile.sh", "toolu_mock_weather_0001", False),
             ("id", "sh build.sh", "toolu_mock_weather_0001", False),
-        ], entries
+        ], whole_log
         assert [exits[e["process"]]["exit_code"] for e in during] == [0, 3, 0, 0]
         # After the tool call, by the agent itself.
         [after] = [e for e in starts.values() if e["argv"] == ["uname"]]
         assert (line(after["parent"]), after["tool_call_id"]) == ("python3 agent.py", None)
+        assert {e["uncertain_because"] for e in starts.values()} == {None}, whole_log
         # The recording is complete.
         assert not [e for e in entries if e["type"] == "gap"]
         assert re.search(
