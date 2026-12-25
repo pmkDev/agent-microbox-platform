@@ -2,9 +2,9 @@
   "evidence": "T2: the SandboxBackend contract suite with the repository config's cases, several toolchains in one box, the run pod's tests, scenarios (a), (b), (d), handed-over repositories and the run log against the microVM backend, after ./setup --mode full --no-monitoring on a GitHub-hosted runner with KVM (ubuntu-24.04, 4 vCPUs, 16 GB, /dev/kvm opened to every user)",
   "command": "KUBECONFIG=<setup's kubeconfig> AMP_KUBECTL='k3s kubectl' uv run --locked pytest -v packages/amp-sandbox/tests/t2_microvm_backend.py",
   "workflow": ".github/workflows/t2-microvm-backend.yml",
-  "workflow_run": "https://github.com/pmkDev/agent-microbox-platform/actions/runs/51785888550",
-  "commit": "af570e8",
-  "summary": "38 passed in 595.36s (0:09:55)",
+  "workflow_run": "https://github.com/pmkDev/agent-microbox-platform/actions/runs/51808257940",
+  "commit": "0470b08",
+  "summary": "39 passed in 617.59s (0:10:17)",
   "tests": [
     {
       "test": "TestMicroVMBackend::test_the_event_file_comes_back",
@@ -151,7 +151,11 @@
       "result": "PASSED"
     },
     {
-      "test": "TestRunLog::test_a_run_is_followed_live_and_its_log_is_the_conversation_and_nothing_else",
+      "test": "TestRunLog::test_a_run_is_followed_live_and_its_log_is_the_conversation_and_what_ran",
+      "result": "PASSED"
+    },
+    {
+      "test": "TestRunLog::test_the_log_says_what_a_tool_call_started_and_the_agent_cannot_add_to_it",
       "result": "PASSED"
     },
     {
