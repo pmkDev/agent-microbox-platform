@@ -480,7 +480,7 @@ class RepositoryConfigContract(BackendContract):
         assert backend.live() == frozenset()
 
     @pytest.mark.parametrize(
-        ("config", "said"),
+        ("written", "said"),
         [
             pytest.param('image = "mine"\n', "unknown key `image`", id="unknown"),
             pytest.param("[packages]\nonline_scripts = []\n", "is reserved", id="reserved"),
@@ -489,9 +489,9 @@ class RepositoryConfigContract(BackendContract):
         ],
     )
     def test_a_config_that_is_refused_ends_the_run_before_its_agent(
-        self, backend: SandboxBackend, tmp_path: Path, config: str, said: str
+        self, backend: SandboxBackend, tmp_path: Path, written: str, said: str
     ) -> None:
-        status, error, outputs = self.outcome(backend, tmp_path / "repo", config, "echo > ran")
+        status, error, outputs = self.outcome(backend, tmp_path / "repo", written, "echo > ran")
 
         assert status is RunStatus.POLICY_REJECTED, error
         assert said in error
