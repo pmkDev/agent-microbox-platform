@@ -51,8 +51,8 @@ amp_after_task() {
   find . -mindepth 1 -delete
   find "$AMP_STATE/workspace" -mindepth 1 -maxdepth 1 -exec mv -t . -- {} + || exit 1
   # Whatever the repository ignores.
-  rm -rf .gitignore
-  echo '!*' >.gitignore
+  rm -rf "$PWD/.gitignore"
+  echo '!*' >"$PWD/.gitignore"
   mkdir "$2" && head -c 8000 "$AMP_STATE/problem" >"$2/problem" || exit 1
   exit 0
 }
