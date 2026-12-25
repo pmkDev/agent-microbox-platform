@@ -4,14 +4,18 @@ The entries come from the real PII service, which a scripted agent talks to as a
 forwarder does; the run's task itself only waits until the test lets it end.
 """
 
+import asyncio
 import json
 import re
+import threading
 import time
 from collections.abc import Callable, Generator, Sequence
 from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, cast
 
+import httpx
 import pytest
 from amp_conformance import serve_asgi
 from amp_pii_service.app import create_app as create_pii_app
@@ -22,7 +26,7 @@ from amp_pii_service.testing import SANDBOX_SERVICE_TOKEN, static_verifier
 from amp_pii_service.testing.run_log import Agent, bash, model, result, text
 from amp_sandbox.fake import FakeBackend
 from amp_sandbox_service.app import create_app
-from amp_sandbox_service.run_log import PiiServiceRunLog
+from amp_sandbox_service.run_log import ModelTraffic, Page, PiiServiceRunLog
 from amp_sandbox_service.storage import FilesystemObjectStore
 from starlette.testclient import TestClient
 
@@ -82,7 +86,9 @@ def platform(agents_file: Path, body: dict[str, object], tmp_path: Path) -> Serv
 
     @contextmanager
     def serve(
-        *answers: list[dict[str, Any]], waiting: InMemoryRunLogStore | None = None
+        *answers: list[dict[str, Any]],
+        waiting: InMemoryRunLogStore | None = None,
+        between: Callable[[str], Any] | None = None,
     ) -> Generator[Platform]:
         token = tmp_path / "token"
         token.write_text(SANDBOX_SERVICE_TOKEN)
@@ -98,16 +104,40 @@ def platform(agents_file: Path, body: dict[str, object], tmp_path: Path) -> Serv
                 )
             ) as pii,
         ):
+            broken = between(pii) if between is not None else None
             app = create_app(
                 agents_file=agents_file,
                 backend=FakeBackend(model_credential="dummy-secret-0000", wall_clock_limit_s=30),
                 store=FilesystemObjectStore(tmp_path / "store"),
-                run_log=PiiServiceRunLog(pii, token),
+                run_log=PiiServiceRunLog(broken.url if broken else pii, token),
             )
-            with TestClient(app, base_url="http://127.0.0.1") as client:
-                yield Platform(client, pii, body, tmp_path / "gate")
+            try:
+                with TestClient(app, base_url="http://127.0.0.1") as client:
+                    yield Platform(client, pii, body, tmp_path / "gate")
+            finally:
+                if broken is not None:
+                    broken.close()
 
     return serve
+
+
+@pytest.fixture
+def run_with(agents_file: Path, body: dict[str, object], tmp_path: Path) -> Callable[..., Any]:
+    """``run_with(source)``: a run that is over, and its log."""
+
+    def run(source: ModelTraffic | None) -> tuple[dict[str, Any], list[Entry]]:
+        app = create_app(
+            agents_file=agents_file,
+            backend=FakeBackend(model_credential="dummy-secret-0000", wall_clock_limit_s=30),
+            store=FilesystemObjectStore(tmp_path / "store"),
+            run_log=source,
+        )
+        with TestClient(app, base_url="http://127.0.0.1") as client:
+            p = Platform(client, "", body, tmp_path / "gate")
+            run_id = p.start()
+            return p.end(run_id), p.log(run_id)
+
+    return run
 
 
 def said(entries: Sequence[Entry]) -> list[tuple[int, str, str]]:
@@ -194,6 +224,120 @@ def test_the_log_says_so_when_entries_were_lost(platform: Serve) -> None:
     assert said(whole)[-1] == (7, "model_message", "Two.")
 
 
+class _Breaking:
+    """In front of the PII service: its first answers about a run log end early, as when it is
+    killed while it answers, or hold something else than entries."""
+
+    def __init__(self, pii: str, first: int, *, cut: bool) -> None:
+        left = [first]
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self) -> None:
+                body = self.rfile.read(int(self.headers["content-length"]))
+                headers = {"authorization": self.headers["authorization"]}
+                answer = httpx.post(f"{pii}{self.path}", content=body, headers=headers).content
+                left[0] -= 1
+                broken = left[0] >= 0
+                if broken and not cut:
+                    answer = json.dumps({**json.loads(answer), "entries": [None]}).encode()
+                self.send_response(200)
+                self.send_header("content-length", str(len(answer)))
+                self.end_headers()
+                self.wfile.write(answer[: len(answer) // 2] if broken and cut else answer)
+                self.close_connection = True
+
+            def log_message(self, format: str, *args: Any) -> None:
+                pass
+
+        self._server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self._server.server_port}"
+        threading.Thread(target=self._server.serve_forever, daemon=True).start()
+
+    def close(self) -> None:
+        self._server.shutdown()
+        self._server.server_close()
+
+
+@pytest.mark.parametrize("cut", [True, False], ids=["cut-off", "no-entries"])
+@pytest.mark.parametrize("first", [2, 10_000], ids=["twice", "always"])
+def test_a_run_ends_with_a_whole_log_or_a_gap_when_answers_are_broken(
+    first: int, cut: bool, platform: Serve, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("amp_sandbox_service.run_log.DRAIN_S", 1.0)
+
+    def breaking(pii: str) -> _Breaking:
+        return _Breaking(pii, first, cut=cut)
+
+    with platform([text("Done.")], between=breaking) as p:
+        run_id = p.start()
+        Agent(p.pii, run=run_id).call(text("Fix it."))
+        assert p.end(run_id)["status"] == "succeeded"
+        whole = p.log(run_id)
+
+    if first == 2:
+        assert said(whole)[-1] == (3, "model_message", "Done.")
+    else:
+        [gap] = whole
+        assert gap["type"] == "gap"
+        assert "could not be read" in gap["text"]
+
+
+class _Source:
+    """A source that gives these answers, one after the other: a page, or a problem."""
+
+    def __init__(self, *answers: Any) -> None:
+        self._answers = list(answers)
+        self.forgotten: list[str] = []
+
+    def read(self, run_id: str, stream: str | None, after: int) -> Page:
+        answer = self._answers.pop(0) if self._answers else Page(stream, after, [], 0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    def forget(self, run_id: str) -> None:
+        self.forgotten.append(run_id)
+
+
+ENTRY = {"type": "model_message", "text": "One."}
+
+
+def test_an_error_nobody_thought_of_does_not_end_a_run_s_log(
+    run_with: Callable[..., tuple[dict[str, Any], list[Entry]]],
+) -> None:
+    source = _Source(RuntimeError("what is this"), Page("s", 0, [ENTRY], 0))
+    run, whole = run_with(source)
+
+    assert run["status"] == "succeeded"
+    assert [e["type"] for e in whole] == ["model_message"]
+    assert source.forgotten == [run["run_id"]]
+
+
+def test_a_run_whose_log_cannot_be_stored_ends_and_says_so(
+    run_with: Callable[..., tuple[dict[str, Any], list[Entry]]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def full(*_: object) -> None:
+        raise OSError("no space left on device")
+
+    monkeypatch.setattr(FilesystemObjectStore, "append", full)
+    source = _Source(Page("s", 0, [ENTRY], 0))
+    run, _ = run_with(source)
+
+    assert (run["status"], run["outputs"]["log"]) == ("internal_error", None)
+    assert "cannot store the run log" in run["error"]
+    assert source.forgotten == [run["run_id"]]
+
+
+def test_the_source_forgets_a_run_once_its_log_is_complete(platform: Serve) -> None:
+    waiting = InMemoryRunLogStore()
+    with platform([text("Done.")], waiting=waiting) as p:
+        run_id = p.start()
+        Agent(p.pii, run=run_id).call(text("Fix it."))
+        p.end(run_id)
+        assert len(p.log(run_id)) == 3
+        assert asyncio.run(waiting.read(run_id, None, 0)).stream is None
+
+
 def test_every_entry_is_documented_with_its_fields(platform: Serve) -> None:
     """The page's table of entries, against one of each."""
     page = Path(__file__).resolve().parents[3] / "docs" / "run-interface.md"
@@ -230,28 +374,18 @@ def test_every_entry_is_documented_with_its_fields(platform: Serve) -> None:
 
 
 def test_the_log_says_so_when_it_could_not_be_collected(
-    agents_file: Path, body: dict[str, object], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    run_with: Callable[..., tuple[dict[str, Any], list[Entry]]],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr("amp_sandbox_service.run_log.DRAIN_S", 0.2)
     token = tmp_path / "token"
     token.write_text("dummy-secret-0000")
 
-    def ended(source: PiiServiceRunLog | None) -> list[Entry]:
-        app = create_app(
-            agents_file=agents_file,
-            backend=FakeBackend(model_credential="dummy-secret-0000", wall_clock_limit_s=30),
-            store=FilesystemObjectStore(tmp_path / "store"),
-            run_log=source,
-        )
-        with TestClient(app, base_url="http://127.0.0.1") as client:
-            p = Platform(client, "", body, tmp_path / "gate")
-            run_id = p.start()
-            assert p.end(run_id)["status"] == "succeeded"
-            return p.log(run_id)
+    _, [unreachable] = run_with(PiiServiceRunLog("http://127.0.0.1:9", token))
+    run, [without] = run_with(None)
 
-    [unreachable] = ended(PiiServiceRunLog("http://127.0.0.1:9", token))
-    [without] = ended(None)
-
+    assert run["status"] == "succeeded"
     assert unreachable["type"] == without["type"] == "gap"
     assert "could not be read" in unreachable["text"]
     assert "not recorded" in without["text"]
