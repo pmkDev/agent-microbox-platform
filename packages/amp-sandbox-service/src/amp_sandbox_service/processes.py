@@ -8,8 +8,10 @@ was carrying out. :class:`ProcessTree` works it out while the entries arrive, an
   still running after the call's result.
 - **Time.** A program that the agent itself started belongs to a tool call when that was the
   only one open: asked for by the model, and its result not told yet. "The agent itself" is
-  the one program that can have asked: of the agent's own programs, started by no tool call,
-  the only one that ran when the model asked and had none of the others running below it.
+  the one program that can have asked: the only one that ran in the box when the model asked,
+  whoever started the others and whether they ran above or below it. Not counted are the
+  platform's own programs and the shell in which the platform starts the task. A shell cannot
+  ask by itself: the model answers over TLS, for which it needs a program, and that counts.
 - Anything else has no tool call: for certain when no tool call was near in time, otherwise
   ``uncertain``. That is so with two open tool calls, two programs that can have asked, a
   parent the kernel did not report, and from the first ``gap`` on.
@@ -33,17 +35,9 @@ _COARSE_MS = 5
 _NEAR_MS = 1000
 #: How long after its result a tool call is remembered, for starts that are reported late.
 _LATE_MS = 60_000
-#: With more programs of its own than this, nobody says which of them the agent is, and with
-#: more open tool calls, time does not decide.
+#: With more programs running than this, nobody looks for the one that asked, and with more
+#: open tool calls, time does not decide.
 _MANY = 100
-#: And with this many the tree gives up deciding by time: the agent chooses the number.
-_TOO_MANY = 10_000
-
-
-@dataclass
-class _Call:
-    start: int
-    end: int | None = None
 
 
 @dataclass(eq=False)
@@ -57,12 +51,16 @@ class _Process:
     uncertain: bool
     started: int
     parent: "_Process | None"
-    ended: int | None = None
+    #: The shell in which the platform starts the task, until a program takes its place.
+    task_shell: bool = False
 
-    def ran_at(self, moment: int) -> bool:
-        return self.started <= moment + _COARSE_MS and (
-            self.ended is None or self.ended >= moment - _COARSE_MS
-        )
+
+@dataclass
+class _Call:
+    start: int
+    #: The programs that can have asked for it. None: too many to say.
+    askers: set[_Process] | None
+    end: int | None = None
 
 
 class ProcessTree:
@@ -73,10 +71,8 @@ class ProcessTree:
         self._task = ["/bin/sh", "-c", task]
         #: By the number of each start, those that replaced one included.
         self._processes: dict[int, _Process] = {}
-        #: The agent's that no tool call is known to have started, by identity.
-        self._own: dict[int, _Process] = {}
-        #: How many of them there may be before those that have ended are looked for.
-        self._crowded = 1000
+        #: Those that can ask the model now.
+        self._running: set[_Process] = set()
         self._open: dict[str, _Call] = {}
         self._closed: deque[tuple[str, _Call]] = deque()
         #: No tool call that ended by then is remembered.
@@ -100,9 +96,7 @@ class ProcessTree:
         elif kind == "tool_result":
             self._told(entry)
         elif kind == "process_exit":
-            ended = self._processes.get(entry["process"])
-            if ended is not None:
-                ended.ended = _milliseconds(entry["ended_at"])
+            self._ended(entry)
         elif kind == "process_start":
             process = self._started(entry)
             return {
@@ -118,12 +112,12 @@ class ProcessTree:
         name, now = entry.get("tool_call_id"), _milliseconds(entry.get("ts"))
         if not isinstance(name, str) or now is None or name in self._open:
             return self.lost()
-        self._open[name] = _Call(now)
+        askers = set(self._running) if len(self._running) <= _MANY else None
+        self._open[name] = _Call(now, askers)
         if len(self._open) > _MANY:
             return self.lost()
         while self._closed and (self._closed[0][1].end or 0) < now - _LATE_MS:
             self._forgotten = self._closed.popleft()[1].end or 0
-        self._forget_ended(now)
 
     def _told(self, entry: Entry) -> None:
         call = self._open.pop(str(entry.get("tool_call_id")), None)
@@ -149,6 +143,7 @@ class ProcessTree:
         parent = self._processes.get(above)
         if parent is not None and entry["replaced"]:
             process = parent
+            process.task_shell = False
         elif above == 0:
             process = _Process("platform", None, False, started, None)
         elif parent is None:
@@ -156,32 +151,29 @@ class ProcessTree:
         elif parent.part == "platform":
             # The loop next to the agent (agent_command) is a child of what starts it, too.
             is_task = parent.parent is None and entry["argv"] == self._task
-            process = _Process("agent" if is_task else "platform", None, False, started, parent)
+            part = "agent" if is_task else "platform"
+            process = _Process(part, None, False, started, parent, task_shell=is_task)
         elif parent.tool_call is not None or parent.uncertain:
             process = _Process("agent", parent.tool_call, parent.uncertain, started, parent)
         else:
             tool_call, uncertain = self._by_time(parent, started)
             process = _Process("agent", tool_call, uncertain, started, parent)
         self._processes[number] = process
-        if process.part == "agent" and process.tool_call is None:
-            self._own[id(process)] = process
-            if len(self._own) > self._crowded:
-                self._forget_ended(started - _NEAR_MS)
+        if process.part == "agent" and not process.task_shell:
+            self._running.add(process)
+            for _, call in self._calls():
+                if call.askers is not None and process.started <= call.start + _COARSE_MS:
+                    call.askers.add(process)
         return process
 
-    def _forget_ended(self, now: int) -> None:
-        """Who can have asked is looked for among those that ran at the start of a call: of
-        those there are, or of a later one than ``now``."""
-        first = min((call.start for _, call in self._calls()), default=now)
-        self._own = {
-            key: process
-            for key, process in self._own.items()
-            if process.ended is None or process.ended >= first - _COARSE_MS
-        }
-        self._crowded = max(1000, 2 * len(self._own))
-        if len(self._own) > _TOO_MANY:
-            self._own.clear()
-            self.lost()
+    def _ended(self, entry: Entry) -> None:
+        process, ended = self._processes.get(entry["process"]), _milliseconds(entry["ended_at"])
+        if process is None or ended is None:
+            return
+        self._running.discard(process)
+        for _, call in self._calls():
+            if call.askers is not None and ended < call.start - _COARSE_MS:
+                call.askers.discard(process)
 
     def _by_time(self, parent: _Process, started: int) -> tuple[str | None, bool]:
         """The tool call for which ``parent`` started a program then, and whether that is
@@ -202,17 +194,9 @@ class ProcessTree:
             )
             return None, near
         [(name, call), *others] = during
-        if others or not self._asked_for(call, parent):
+        if others or call.askers != {parent}:
             return None, True
         return name, False
-
-    def _asked_for(self, call: _Call, process: _Process) -> bool:
-        """Whether only ``process`` can have got ``call`` from the model."""
-        if len(self._own) > _MANY:
-            return False
-        ran = [each for each in self._own.values() if each.ran_at(call.start)]
-        above = {id(each.parent) for each in ran}
-        return [each for each in ran if id(each) not in above] == [process]
 
     def _clocks_agree(self) -> bool:
         return -_COARSE_MS <= self._delay <= _NEAR_MS
