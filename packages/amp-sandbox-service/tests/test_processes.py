@@ -104,10 +104,12 @@ Placed = dict[int, tuple[str | None, bool]]
 
 
 @pytest.fixture
-def placed(agents_file: Path, body: dict[str, object], tmp_path: Path) -> Callable[..., Placed]:
-    """Each program's tool call and whether that is uncertain, from the log of a run."""
+def starts(
+    agents_file: Path, body: dict[str, object], tmp_path: Path
+) -> Callable[..., dict[int, Entry]]:
+    """The entry of each program's start, from the log of a run."""
 
-    def run(script: Script, *, task: str = TASK) -> Placed:
+    def run(script: Script, *, task: str = TASK) -> dict[int, Entry]:
         app = create_app(
             agents_file=agents_file,
             backend=FakeBackend(model_credential="dummy-secret-0000", wall_clock_limit_s=30),
@@ -120,11 +122,18 @@ def placed(agents_file: Path, body: dict[str, object], tmp_path: Path) -> Callab
                 time.sleep(0.02)
             log = client.get(f"/v1/runs/{run_id}/outputs/log").text
         entries = [json.loads(line) for line in log.split("\n") if line]
-        return {
-            entry["process"]: (entry["tool_call_id"], entry["uncertain"])
-            for entry in entries
-            if entry["type"] == "process_start"
-        }
+        return {entry["process"]: entry for entry in entries if entry["type"] == "process_start"}
+
+    return run
+
+
+@pytest.fixture
+def placed(starts: Callable[..., dict[int, Entry]]) -> Callable[..., Placed]:
+    """Each program's tool call and whether that is uncertain."""
+
+    def run(script: Script, *, task: str = TASK) -> Placed:
+        found = starts(script, task=task)
+        return {n: (entry["tool_call_id"], entry["uncertain"]) for n, entry in found.items()}
 
     return run
 
@@ -207,6 +216,94 @@ def test_a_start_that_is_reported_late_goes_to_the_call_it_fell_into(
     late = script.starts(5500, AGENT, "make", after=3600)
 
     assert placed(script)[late] == ("one", False)
+
+
+@pytest.mark.parametrize("delay", [150, 1500], ids=["just-late", "above-a-second"])
+def test_an_agent_that_is_reported_after_it_asked_has_its_tool_calls(
+    delay: int, placed: Callable[..., Placed]
+) -> None:
+    """The process recorder collects its reports for 100 ms, and an agent can have its first
+    answer by then (#115). It ran before it asked, so no tool call started it."""
+    script = Script()
+    script.asks(145, "one")
+    root = script.starts(0, 0, "setpriv", "microbox", after=delay)
+    shell = script.starts(5, root, "/bin/sh", "-c", agent_command(TASK), replaced=True, after=delay)
+    task = script.starts(5, shell, "/bin/sh", "-c", TASK, after=delay)
+    agent = script.starts(10, task, "python", "agent.py", after=delay)
+    tool = script.starts(150, agent, "sh", "build.sh", after=delay)
+    below = script.starts(155, tool, "id", after=delay)
+    script.tells(delay + 200, "one")
+    after = script.starts(5000, agent, "uname")
+
+    found = placed(script)
+    assert found[agent] == NONE
+    # With reports this late, nobody can say that the clocks agree.
+    assert [found[n] for n in (tool, below)] == [("one", False) if delay < 1000 else MARKED] * 2
+    assert found[after] == NONE
+
+
+def test_a_second_program_that_is_reported_after_a_tool_call_is_marked(
+    placed: Callable[..., Placed],
+) -> None:
+    """The first one can have asked, and the task's shell can have acted on the answer."""
+    script = Script()
+    root = script.starts(0, 0, "/bin/sh", "-c", agent_command(TASK))
+    task = script.starts(5, root, "/bin/sh", "-c", TASK)
+    script.asks(145, "one")
+    curl = script.starts(10, task, "curl", after=150)
+    script.ends(140, curl)
+    second = script.starts(143, task, "sh", "act.sh")
+
+    found = placed(script)
+    assert [found[n] for n in (curl, second)] == [NONE, MARKED]
+
+
+def test_the_first_program_after_a_gap_is_marked(placed: Callable[..., Placed]) -> None:
+    script = Script()
+    root = script.starts(0, 0, "/bin/sh", "-c", agent_command(TASK))
+    task = script.starts(5, root, "/bin/sh", "-c", TASK)
+    script.asks(145, "one")
+    script.gap("process_starts")
+    program = script.starts(10, task, "python", "agent.py", after=150)
+
+    assert placed(script)[program] == MARKED
+
+
+def test_the_log_says_why_a_program_is_uncertain(
+    starts: Callable[..., dict[int, Entry]],
+) -> None:
+    script = Script()
+    script.boot()
+    script.asks(2000, "zero")
+    sure = script.starts(2010, AGENT, "ls")
+    script.ends(2020, sure)
+    script.tells(2100, "zero")
+    script.asks(5000, "one")
+    # By the box's clock, which can be some milliseconds behind the platform's (#115).
+    early = script.starts(4994, AGENT, "sh", "build.sh")
+    below = script.starts(5010, early, "id")
+    for ended in (below, early):
+        script.ends(5020, ended)
+    script.asks(5040, "two")
+    either = script.starts(5050, AGENT, "ls")
+    script.tells(5100, "one")
+    script.tells(5100, "two")
+    script.asks(9000, "three")
+    helped = script.starts(9010, AGENT, "ls")
+    orphan = script.starts(9020, None, "ls")
+    script.gap("process_starts")
+    last = script.starts(9030, AGENT, "ls")
+
+    found = starts(script)
+    assert {n: found[n]["uncertain_because"] for n in found} == {
+        **dict.fromkeys((1, 2, 3, AGENT, sure)),
+        **dict.fromkeys((early, below), "near_tool_call"),
+        either: "several_tool_calls",
+        helped: "other_program",
+        orphan: "unknown_parent",
+        last: "entries_missing",
+    }
+    assert all(e["uncertain"] is (e["uncertain_because"] is not None) for e in found.values())
 
 
 def test_with_two_open_tool_calls_only_ancestry_decides(placed: Callable[..., Placed]) -> None:
@@ -399,15 +496,19 @@ def test_what_starts_near_a_tool_call_but_outside_it_is_marked(
 
 
 @pytest.mark.parametrize("ahead", [500, -5000], ids=["box-ahead", "box-behind"])
-def test_clocks_that_differ_decide_nothing(ahead: int, placed: Callable[..., Placed]) -> None:
+def test_clocks_that_differ_decide_nothing(
+    ahead: int, starts: Callable[..., dict[int, Entry]]
+) -> None:
     """A report arrives after its program started, and the first ones within a second."""
     script = Script()
     root = script.starts(ahead, 0, "setpriv", after=100 - ahead)
     task = script.starts(ahead, root, "/bin/sh", "-c", TASK, after=100 - ahead)
+    agent = script.starts(ahead, task, "python", "agent.py", after=100 - ahead)
     script.asks(5000, "one")
-    program = script.starts(5010 + ahead, task, "ls", after=100 - ahead)
+    program = script.starts(5010 + ahead, agent, "ls", after=100 - ahead)
 
-    assert placed(script)[program] == MARKED
+    found = starts(script)[program]
+    assert (found["tool_call_id"], found["uncertain_because"]) == (None, "clocks_differ")
 
 
 def test_a_tool_call_the_agent_got_only_in_part_starts_nothing(
