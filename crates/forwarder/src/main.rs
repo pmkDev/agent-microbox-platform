@@ -1,12 +1,13 @@
 //! AMP's forwarder: next to microbox in a run's pod
 //! ([ADR-0002](../../../docs/adr/0002-model-path-forwarder-pii-service-key-proxy.md)).
 //!
-//! `forwarder --config <file> --run-id <id> --recorder-dir <dir>` listens on loopback for the Messages API over
-//! TLS, as the box reaches it through agent-microbox's host-service entry. It drops every
-//! credential the agent sends, adds `X-Run-Id` and the pod's projected service-account
-//! token, forwards to the PII service, and streams the answer back unchanged. It also takes
-//! the reports of the box's process recorder, without which no agent starts, and passes them
-//! on to the PII service for the run log. See the crate's README for configuration, log lines and exit codes.
+//! `forwarder --config <file> --run-id <id> --recorder-dir <dir>` listens on loopback for the
+//! Messages API over TLS, as the box reaches it through agent-microbox's host-service entry.
+//! It drops every credential the agent sends, adds `X-Run-Id` and the pod's projected
+//! service-account token, forwards to the PII service, and streams the answer back unchanged.
+//! It also takes the reports of the box's process recorder, without which no agent starts, and
+//! passes them on to the PII service for the run log. See the crate's README for configuration,
+//! log lines and exit codes.
 
 mod config;
 mod forward;
