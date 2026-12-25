@@ -97,7 +97,12 @@ from amp_sandbox.repository_config import (
     read_lockfiles,
     read_repository_config,
 )
-from amp_sandbox.workspace import remove_directory, start_commit_objects, workspace_bundle
+from amp_sandbox.workspace import (
+    TooMuchMemoryError,
+    remove_directory,
+    start_commit_objects,
+    workspace_bundle,
+)
 
 LABEL_SANDBOX = "amp.pmkdev.github.io/sandbox"
 LABEL_OWNER = "amp.pmkdev.github.io/sandbox-owner"
@@ -872,33 +877,29 @@ class MicroVMBackend:
         return frozenset(self._listed())
 
     def fetch_packages(self, request: RunRequest) -> PackagesId | None:
-        with (
-            workspace_bundle(request, self.max_bundle_bytes) as bundle,
-            start_commit_objects(
-                bundle,
-                request.base_commit,
-                parent=self._handover.scratch,
-                stopped=request.stopped,
-            ) as git_dir,
-        ):
-            try:
-                config = read_repository_config(git_dir, request.base_commit)
+        commit, stopped = request.base_commit, request.stopped
+        try:
+            with (
+                workspace_bundle(request, self.max_bundle_bytes) as bundle,
+                start_commit_objects(
+                    bundle, commit, parent=self._handover.scratch, stopped=stopped
+                ) as git_dir,
+            ):
+                config = read_repository_config(git_dir, commit)
                 if config is None or not config.lockfiles:
                     return None
                 lockfiles = read_lockfiles(
-                    git_dir,
-                    request.base_commit,
-                    config,
-                    max_bytes=MAX_LOCKFILE_BYTES,
-                    stopped=request.stopped,
+                    git_dir, commit, config, max_bytes=MAX_LOCKFILE_BYTES, stopped=stopped
                 )
-            except RepositoryConfigError:
-                # The runner refuses it, with the events of a refused run.
-                return None
+        except RepositoryConfigError:
+            # The runner refuses it, with the events of a refused run.
+            return None
+        except TooMuchMemoryError:
+            # The run pod has the memory. Its runner refuses the run if there are lockfiles.
+            return None
         packages = PackagesId(f"pkg-{secrets.token_hex(8)}")
         try:
-            toolchains = {toolchain.name: toolchain.version for toolchain in config.toolchains}
-            self._handover.place_lockfiles(packages, lockfiles, toolchains)
+            self._handover.place_lockfiles(packages, lockfiles, config.versions)
             self._fetch(packages, request.stopped)
         except OSError as error:
             self.remove_packages(packages)

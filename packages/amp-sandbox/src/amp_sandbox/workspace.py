@@ -74,6 +74,10 @@ class WorkspaceTooLargeError(BackendError):
     """The start commit is more, or more work, than a run may ask for."""
 
 
+class TooMuchMemoryError(BackendError):
+    """git would need more memory for the start commit than it may have here."""
+
+
 class StartFileError(BackendError):
     """A file of the start commit that the platform reads is not one it may read."""
 
@@ -96,6 +100,9 @@ class _Limit:
             raise WorkspaceTooLargeError(self._late)
 
 
+#: What git may ask for in one piece where the sandbox service itself runs it. It has to hold a
+#: file as a whole when that is stored as a difference from another one.
+_MAX_ALLOCATION_MIB = 64
 _POLL_S = 0.1
 _UNLIMITED = _Limit(math.inf)
 
@@ -190,11 +197,13 @@ def start_commit_objects(
 ) -> Generator[Path]:
     """git's data of ``commit`` from the untrusted ``bundle``, to read single files of it with
     :func:`read_start_file`; no file is unpacked. In a new directory in ``parent``, gone after
-    the block."""
+    the block. Raises :class:`TooMuchMemoryError` for a commit with large files that git stores as
+    differences: this runs in the sandbox service, whose memory all runs share, and
+    :func:`unpack_start_commit` in a sandbox takes them."""
     limit = _Limit(MAX_UNPACK_SECONDS, "reading the start commit", stopped)
     with tempfile.TemporaryDirectory(prefix="amp-start-commit-", dir=parent) as scratch:
         git_dir = Path(scratch) / "objects.git"
-        _take_in(bundle, commit, git_dir, None, limit, max_object="64m")
+        _take_in(bundle, commit, git_dir, None, limit, max_allocation_mib=_MAX_ALLOCATION_MIB)
         yield git_dir
 
 
@@ -223,23 +232,28 @@ def _take_in(
     git_dir: Path,
     work_tree: Path | None,
     limit: _Limit,
-    max_object: str = "",
+    max_allocation_mib: int = 0,
 ) -> None:
-    """Make the new repository ``git_dir`` with the objects of ``bundle``, checked by git. None
-    that has to be in memory as a whole is larger than ``max_object``, in git's units."""
+    """Make the new repository ``git_dir`` with the objects of ``bundle``, checked by git, which
+    asks for at most ``max_allocation_mib`` of memory in one piece, if that is not 0."""
     if bundle_commit(bundle) != commit:
         raise BundleError(f"the bundle does not hold the start commit {commit}")
     _init(git_dir, commit, limit, work_tree)
-    _git(
-        git_dir,
-        # One thread, and large files not in memory: this also runs in the sandbox service.
-        *("-c", "fetch.fsckObjects=true", "-c", "pack.threads=1"),
-        *("-c", "core.bigFileThreshold=16m"),
-        *("fetch", "--quiet", "--no-tags", str(bundle.absolute()), f"{BASE_REF}:{BASE_REF}"),
-        work_tree=work_tree,
-        limit=limit,
-        environment={"GIT_ALLOC_LIMIT": max_object} if max_object else {},
-    )
+    try:
+        _git(
+            git_dir,
+            # One thread, and large files not in memory: this also runs in the sandbox service.
+            *("-c", "fetch.fsckObjects=true", "-c", "pack.threads=1"),
+            *("-c", "core.bigFileThreshold=16m"),
+            *("fetch", "--quiet", "--no-tags", str(bundle.absolute()), f"{BASE_REF}:{BASE_REF}"),
+            work_tree=work_tree,
+            limit=limit,
+            environment={"GIT_ALLOC_LIMIT": f"{max_allocation_mib}m"} if max_allocation_mib else {},
+        )
+    except GitError as error:
+        if max_allocation_mib and "attempting to allocate" in str(error):
+            raise TooMuchMemoryError(str(error)) from error
+        raise
 
 
 def read_start_file(

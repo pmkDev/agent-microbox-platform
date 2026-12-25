@@ -30,6 +30,13 @@ MAX_INSTALL_SECONDS = 900
 #: More than amp-packages.sh writes.
 MAX_PROBLEM_BYTES = 16 * 1024
 _MAX_REASON = 2000
+#: Why a run whose repository names lockfiles has no fetched packages. Whatever is wrong with the
+#: config or the lockfiles is said before.
+NOT_FETCHED = (
+    "the packages of the repository's lockfiles were not fetched. AMP cannot read the lockfiles"
+    " of a commit that has files of more than 64 MiB which git stores as differences from each"
+    " other"
+)
 
 #: The scripts of :mod:`amp_sandbox.box`, by where they are in the folder.
 _SCRIPTS: Mapping[str, str] = {

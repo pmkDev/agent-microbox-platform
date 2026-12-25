@@ -139,6 +139,11 @@ class RepositoryConfig:
     #: Paths from the root of the repository.
     lockfiles: tuple[str, ...] = ()
 
+    @property
+    def versions(self) -> dict[str, str]:
+        """The version of each toolchain, by name."""
+        return {toolchain.name: toolchain.version for toolchain in self.toolchains}
+
 
 def read_repository_config(
     git_dir: Path,

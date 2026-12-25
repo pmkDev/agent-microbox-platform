@@ -69,6 +69,7 @@ from amp_sandbox.lockfiles import MAX_LOCKFILE_BYTES, LockfileError, locked_pack
 from amp_sandbox.package_fetch import PACKAGES_DIR, PackageError, run_fetch
 from amp_sandbox.package_folder import (
     MAX_PROBLEM_BYTES,
+    NOT_FETCHED,
     BoxedPackages,
     prepare_folder,
     problem_message,
@@ -585,10 +586,9 @@ class Runner:
         git_dir, start = self.repo / ".git", self.run.base_commit
         lockfiles = read_lockfiles(git_dir, start, config, max_bytes=MAX_LOCKFILE_BYTES)
         if not self.fetched.is_dir():
-            raise BackendError("the packages of the repository's lockfiles were not fetched")
-        versions = {toolchain.name: toolchain.version for toolchain in config.toolchains}
+            raise BackendError(NOT_FETCHED)
         prepare_folder(
-            locked_packages(lockfiles, versions),
+            locked_packages(lockfiles, config.versions),
             config.lockfiles,
             self.fetched,
             self.packages_folder,

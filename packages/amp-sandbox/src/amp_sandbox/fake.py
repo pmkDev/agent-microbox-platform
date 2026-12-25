@@ -51,7 +51,12 @@ from amp_sandbox.backend import (
 from amp_sandbox.checks import BoxedChecks, check_seconds
 from amp_sandbox.lockfiles import MAX_LOCKFILE_BYTES, LockfileError, locked_packages
 from amp_sandbox.package_fetch import Downloads, HttpsDownloads, PackageError, fetch_packages
-from amp_sandbox.package_folder import BoxedPackages, prepare_folder, problem_message
+from amp_sandbox.package_folder import (
+    NOT_FETCHED,
+    BoxedPackages,
+    prepare_folder,
+    problem_message,
+)
 from amp_sandbox.repository_config import (
     RepositoryConfig,
     RepositoryConfigError,
@@ -59,7 +64,12 @@ from amp_sandbox.repository_config import (
     read_lockfiles,
     read_repository_config,
 )
-from amp_sandbox.workspace import start_commit_objects, unpack_start_commit, workspace_bundle
+from amp_sandbox.workspace import (
+    TooMuchMemoryError,
+    start_commit_objects,
+    unpack_start_commit,
+    workspace_bundle,
+)
 
 
 def _now(precision: str = "milli") -> str:
@@ -168,10 +178,6 @@ class _Sandbox:
             )
 
 
-def _versions(config: RepositoryConfig) -> dict[str, str]:
-    return {toolchain.name: toolchain.version for toolchain in config.toolchains}
-
-
 def _kill_group(process: subprocess.Popen[bytes]) -> None:
     """Kill the task and everything it started, and reap it."""
     with contextlib.suppress(ProcessLookupError, PermissionError):
@@ -207,12 +213,16 @@ class FakeBackend:
         self._lock = threading.Lock()
 
     def fetch_packages(self, request: RunRequest) -> PackagesId | None:
-        with (
-            workspace_bundle(request, self.max_bundle_bytes) as bundle,
-            start_commit_objects(bundle, request.base_commit, stopped=request.stopped) as git_dir,
-        ):
-            config = self._config(git_dir, request.base_commit)
-            lockfiles = self._lockfiles(git_dir, request.base_commit, config)
+        commit = request.base_commit
+        try:
+            with (
+                workspace_bundle(request, self.max_bundle_bytes) as bundle,
+                start_commit_objects(bundle, commit, stopped=request.stopped) as git_dir,
+            ):
+                config = self._config(git_dir, commit)
+                lockfiles = self._lockfiles(git_dir, commit, config)
+        except TooMuchMemoryError:
+            return None  # The run goes on, and ends if it turns out to need packages.
         if not lockfiles:
             return None
 
@@ -222,7 +232,7 @@ class FakeBackend:
 
         directory = Path(tempfile.mkdtemp(prefix="amp-fake-packages-"))
         try:
-            packages = locked_packages(lockfiles, _versions(config))
+            packages = locked_packages(lockfiles, config.versions)
             fetch_packages(packages, directory, self._downloads, check=check)
         except (LockfileError, PackageError) as error:
             shutil.rmtree(directory)
@@ -435,11 +445,11 @@ class FakeBackend:
             return None
         directory = self._packages.get(box.request.packages or PackagesId(""))
         if directory is None:
-            raise BackendError("the packages of the repository's lockfiles were not fetched")
+            raise BackendError(NOT_FETCHED)
         lockfiles = self._lockfiles(box.git_dir, box.request.base_commit, box.config)
         folder = box.root / "packages"
         try:
-            packages = locked_packages(lockfiles, _versions(box.config))
+            packages = locked_packages(lockfiles, box.config.versions)
             prepare_folder(packages, box.config.lockfiles, directory, folder)
         except (LockfileError, PackageError) as error:
             raise RunRefusedError(RunStatus.PACKAGES_REJECTED, str(error)) from error
