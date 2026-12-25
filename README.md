@@ -153,6 +153,12 @@ k3s kubectl port-forward --namespace amp svc/amp-rag-agent 8081:8080 &
 curl -s localhost:8081/ask -H 'Content-Type: application/json' -d '{"session": "readme", "question": "Wie hoch ist das Gehalt für die Stelle Projektleiter:in Tiefbau (m/w/d) bei Kranichsand Logistik AG in Ostwaldenau?"}'
 ```
 
+A run has 30 minutes unless you give it up to 60 (`amp run --time-limit 60`). Stop one run; it keeps its log, and the others go on:
+
+```sh
+uv run --locked amp stop RUN_ID
+```
+
 Stop every model call and every run at once, and release it again:
 
 ```sh

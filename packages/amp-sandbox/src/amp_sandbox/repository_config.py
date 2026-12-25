@@ -55,8 +55,8 @@ DEFAULT_LIMITS: Mapping[str, int] = {"vcpus": 2, "memory_mib": 4096, "disk_mib":
 _RESERVED = {
     "packages": "it will list packages that may run their scripts online, each with a reason;"
     " until then no package does, so remove it",
-    "limits.wall_clock": "a repository cannot set the time limit yet: every run has the"
-    " platform's, so remove it",
+    "limits.wall_clock": "a repository cannot set the time limit: whoever starts a run does"
+    " (amp run --time-limit), so remove it",
 }
 
 # As microbox takes them on its command line (its crates/microbox/src/toolchain).

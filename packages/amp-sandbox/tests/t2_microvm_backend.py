@@ -31,6 +31,9 @@ fails; nothing is skipped.
 - ``TestChecks``: a repository's checks through the deployed service, with an agent whose
   own box has the model: they pass and fail as they should, their box has neither the model
   nor a host, and the agent's changes to ``.amp.toml`` and ``.microbox.toml`` decide nothing.
+- ``TestTimeLimitAndStop``: microbox gives both boxes of a run the longer time that was asked
+  for, also with ``amp run --time-limit``, and ``amp stop`` leaves nothing of a run in the
+  cluster but its log and events in the service.
 - ``TestRunLog``: a run followed live with ``amp follow`` through the deployed service: the
   scripted conversation, streamed and not, and nothing that only the box printed; and an
   agent that works without output is not stopped as idle, while a stuck one is.
@@ -82,7 +85,7 @@ from amp_sandbox.kubernetes import KubernetesApi
 from amp_sandbox.microvm import MicroVMBackend, MicroVMConfig, RunnerReport
 from amp_sandbox.microvm_runner import BUNDLE_NAME, PATCH_NAME, STOP_NAME
 from amp_sandbox.repository_config import CONFIG_NAME
-from amp_sandbox.run import open_sandbox
+from amp_sandbox.run import execute_run, open_sandbox
 from amp_sandbox.scenario_workspace import build as build_scenario_workspace
 from amp_sandbox.testing.contract import (
     BackendConfig,
@@ -803,11 +806,11 @@ def repository_with_a_bug(directory: Path) -> Path:
 
 @pytest.mark.usefixtures("config")  # which fails it without T2
 class TestChecks:
-    def run(self, repository: Path, task: str) -> tuple[int, dict[str, Any], str]:
+    def run(self, repository: Path, task: str, *options: str) -> tuple[int, dict[str, Any], str]:
         out, err = io.StringIO(), io.StringIO()
         with sandbox_service() as url:
             command = ["--url", url, "run", "--agent", "scripted", "--repository", str(repository)]
-            code = amp([*command, "--task", task], out=out, err=err)
+            code = amp([*command, "--task", task, *options], out=out, err=err)
         assert ServicesStorage().names() == []
         return code, cast(dict[str, Any], json.loads(out.getvalue())), err.getvalue()
 
@@ -815,9 +818,12 @@ class TestChecks:
         code, run, said = self.run(
             repository_with_a_bug(tmp_path / "repo"),
             f"{model_call([QUESTION])} > answer.json && sed -i 's/a - b/a + b/' add.py",
+            # The longest there is: neither box may mind.
+            *("--time-limit", "60"),
         )
 
         assert (code, run["status"]) == (0, "succeeded"), (run, said)
+        assert run["time_limit_seconds"] == 3600
         assert {check["name"]: check["result"] for check in run["checks"]} == dict.fromkeys(
             ("tests", "no-key", "no-model", "no-host"), "passed"
         ), said
@@ -909,6 +915,71 @@ def small_repository(tmp_path: Path) -> Callable[[str], Path]:
         return repository
 
     return make
+
+
+#: An agent's patch, for a check box.
+NEW_FILE = b"""\
+diff --git a/new.txt b/new.txt
+new file mode 100644
+--- /dev/null
++++ b/new.txt
+@@ -0,0 +1 @@
++new
+"""
+
+
+@pytest.mark.usefixtures("config")  # which fails it without T2
+class TestTimeLimitAndStop:
+    @pytest.mark.parametrize("patch", [None, NEW_FILE], ids=["agent", "checks"])
+    def test_microbox_gives_a_box_more_than_its_own_30_minutes_when_the_run_has_them(
+        self, api: KubernetesApi, config: MicroVMConfig, tmp_path: Path, patch: bytes | None
+    ) -> None:
+        commit = configured_repository(tmp_path / "repo", '[checks]\nquick = "true"\n')
+        request = RunRequest(
+            run_id=new_run_id(),
+            agent=SCRIPTED,
+            workspace_repository=(tmp_path / "repo").as_uri(),
+            base_commit=commit,
+            task="echo done > done.txt",
+            patch=patch,
+            time_limit_s=3600,
+        )
+
+        outputs = execute_run(backend_for(api, config, RUN_LIMIT_S), request)
+
+        assert outputs.summary.status is RunStatus.SUCCEEDED, outputs.summary
+        policy = cast(dict[str, Any], parse_events(outputs.events)[0]["policy"])
+        limits = {limit["limit"]: limit["value"] for limit in policy["limits"]}
+        assert limits["wall_clock"] == 3600 * 1000, policy
+
+    def test_a_run_stopped_through_the_service_leaves_its_log_and_events_and_nothing_else(
+        self,
+        api: KubernetesApi,
+        config: MicroVMConfig,
+        small_repository: Callable[[str], Path],
+    ) -> None:
+        deployed = backend_for(api, config.with_owner("amp-sandbox-service"), RUN_LIMIT_S)
+        task = f"{model_call([QUESTION])} >/dev/null; sleep 900"
+        with sandbox_service() as url:
+            run, _ = run_repository(url, small_repository(""), task, "--no-wait")
+            path = f"{url}/v1/runs/{run['run_id']}"
+            until(lambda: "tool_call" in httpx2.get(f"{path}/log").text, "the agent works")
+            assert len(deployed.live()) == 1
+            began = time.monotonic()
+            out = io.StringIO()
+
+            code = amp(["--url", url, "stop", str(run["run_id"])], out=out, err=io.StringIO())
+
+            assert (code, out.getvalue()) == (0, f"{run['run_id']}: stopped by request\n")
+            assert time.monotonic() - began < 60
+            assert deployed.live() == frozenset()
+            assert ServicesStorage().names() == []
+            assert httpx2.get(path).json()["status"] == "stopped"
+            assert "tool_call" in httpx2.get(f"{path}/outputs/log").text
+            events = parse_events(httpx2.get(f"{path}/outputs/events").content)
+        types = [event["type"] for event in events]
+        # The second is microbox's own record, from before the stop.
+        assert (types[0], types[1], types[-1]) == ("run_started", "image_verified", "run_finished")
 
 
 @pytest.mark.usefixtures("config")  # which fails it without T2
