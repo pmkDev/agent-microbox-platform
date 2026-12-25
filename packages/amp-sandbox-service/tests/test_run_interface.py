@@ -16,9 +16,10 @@ from typing import cast
 
 import httpx2
 import pytest
-from amp_sandbox.backend import RunOutputs, RunStatus, SandboxId
+from amp_sandbox.backend import CheckStatus, RunOutputs, RunStatus, SandboxId
 from amp_sandbox.fake import FakeBackend
 from amp_sandbox.scenario_workspace import SCENARIO_BASE_COMMIT, build
+from amp_sandbox.testing.contract import commit_all
 from amp_sandbox.workspace import bundle_start_commit
 from amp_sandbox_service.app import (
     OPTIONAL_FIELDS,
@@ -73,7 +74,23 @@ REQUEST_FIELDS = {code(row["Field"]): row for row in table("Starting a run")}
 ONE_OF_TWO = "one of the two"
 RUN_FIELDS = {code(row["Field"]) for row in table("A run")}
 STATUSES = {code(row["Status"]): row["Exit code"] for row in table("Statuses")}
+CHECK_FIELDS = {code(row["Field"]) for row in table("Checks")}
+RESULTS = {code(row["Result"]) for row in table("Results")}
 OUTPUTS = {code(row["Output"]): code(row["Content type"]) for row in table("Outputs")}
+
+
+@pytest.fixture
+def body(workspace: tuple[str, str]) -> dict[str, object]:
+    """A complete ``POST /v1/runs`` body whose task succeeds at once, on a repository that
+    names a check."""
+    repository = Path(workspace[0].removeprefix("file://"))
+    (repository / ".amp.toml").write_text('[checks]\ntests = "echo all well"\n')
+    return {
+        "agent": "claude-code",
+        "workspace_repository": workspace[0],
+        "base_commit": commit_all(repository, "with a check"),
+        "task": "true",
+    }
 
 
 @pytest.fixture
@@ -285,6 +302,22 @@ def test_a_run_killed_after_its_outputs_were_collected_keeps_its_patch(
     # So a caller goes by the status, as the page says, not by the patch.
     assert run["status"] == "killed"
     assert patch.status_code == 200
+
+
+def test_a_check_has_exactly_the_documented_fields(
+    client: TestClient, body: dict[str, object]
+) -> None:
+    run = finished(client, {**body, "task": "echo changed > README.md"})
+
+    [check] = cast(list[dict[str, object]], run["checks"])
+    assert set(check) == CHECK_FIELDS
+    # In the output, each has what the page's text names besides.
+    [entry] = client.get(f"/v1/runs/{run['run_id']}/outputs/checks").text.splitlines()
+    more = {"schema_version", "run_id", "output", "omitted_bytes"}
+    assert set(json.loads(entry)) == CHECK_FIELDS | more
+    [content] = [row["Content"] for row in table("Outputs") if row["Output"] == "`checks`"]
+    assert more <= set(names(content))
+    assert {status.value for status in CheckStatus} == RESULTS
 
 
 def test_every_output_is_served_as_documented(client: TestClient, body: dict[str, object]) -> None:

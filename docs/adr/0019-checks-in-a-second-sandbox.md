@@ -1,0 +1,33 @@
+# ADR-0019: A repository's checks run in a second sandbox, from the start commit's commands, and report through their patch
+
+- Status: accepted (maintainer decision, 2026-12-25, for the merge of [#107](https://github.com/pmkDev/agent-microbox-platform/pull/107); that checks run in a second box without model and egress, from the start commit's command, and report as a file in the box's patch is the spec's; how it is built was decided with ticket [#54](https://github.com/pmkDev/agent-microbox-platform/issues/54))
+- Date: 2026-12-25
+- Spec: [Checks](../spec/repository-runs.md#checks-1); builds on [ADR-0004](0004-kvm-pod-non-agent-uid.md), [ADR-0012](0012-microvm-run-pods-fetch-their-image.md), [ADR-0015](0015-versioned-run-interface.md), [ADR-0018](0018-repository-config.md) and agent-microbox's INV-11, INV-31 and INV-32
+
+## Context
+
+An agent says that its patch works, and nobody has to believe it. The platform runs the repository's own tests on the patch. The patch is untrusted: it can change the tests, the file that names the test command, and agent-microbox's project policy `.microbox.toml`, which can open hosts and run hooks outside the box.
+
+## Decision
+
+- **A check box is a second sandbox of the run's backend,** started from the same request with the agent's patch. In full mode it is a second Job and pod. The first one is gone by then, so nothing of the agent's box is left but the patch.
+- **What a check box can reach is not configurable.** The runner gives it agent-microbox's `offline` profile, whatever the agent definition's profiles are. Its pod has no forwarder, no projected token, no certificate, the namespace's default service account, and the label `app.kubernetes.io/component: check`, which no NetworkPolicy lets reach the PII service. So the model is out of reach in the box, in the pod and in the cluster's network. The pod keeps public HTTPS for microbox's image and toolchains (ADR-0012).
+- **Commands, toolchains and size come from the start commit.** microbox gets a commit that exists only in the pod: the start commit, the patch, AMP's directory with the commands, and a `.microbox.toml` of AMP's with nothing but the box's size. So no egress, secret or hook of the repository applies to a check box, neither the patch's nor the start commit's. The commands see the `.microbox.toml` that the agent left.
+- **The report is a file in the box's patch** (INV-31). A shell script in the box runs the commands one after the other, keeps the end of what each prints, then puts the workspace back as it was and writes the report, so that what a build leaves (large files, links) does not get the patch refused (INV-32). AMP reads the report as untrusted data; the rest of that patch is dropped.
+- **All checks of a run share one box and one time limit,** the platform's wall-clock limit once more. The script stops the check that runs when the time is used up, and leaves the box enough time to report. So a check that takes too long has a result and keeps its output.
+- **Results are facts of their own.** The run has a list `checks`, each with one of `passed`, `failed`, `timed_out` and `error`; what they printed is the output `checks`. The run's `status` stays agent-microbox's, about the agent, and is `running` until the checks have ended. `amp` exits with 0 only when both are good, and with 20 when only the checks are not.
+- **Without a patch there is nothing to check.** An agent that failed or changed nothing has no checks run.
+
+Rejected:
+
+- **The checks in the agent's box, after the agent.** What the agent left behind could make them pass.
+- **One box per check.** Each costs a boot, the image and the toolchains again; the spec asks for a box that is fresh of the agent, not of the check before. A check can disturb the next one of its own repository, as in any CI job.
+- **Another run status for a patch that does not pass.** The agent did succeed, and callers map the status to agent-microbox's exit codes.
+- **The output in the run itself.** A list of runs would carry up to 512 KiB for each.
+
+## Consequences
+
+- A run with checks takes up to twice the platform's wall-clock limit, and a second download of the image and the toolchains until [#63](https://github.com/pmkDev/agent-microbox-platform/issues/63).
+- Code under test can fake its own result. The second box only removes what the agent left behind; the spec accepts that, and the patch is still to be read.
+- A repository whose tests need the network, a service or a hook fails its checks, also when its `.microbox.toml` allows them for the agent.
+- Lite mode refuses a repository with an `.amp.toml` until [#66](https://github.com/pmkDev/agent-microbox-platform/issues/66), so it runs no checks.

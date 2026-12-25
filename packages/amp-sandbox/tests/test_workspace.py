@@ -27,9 +27,12 @@ from amp_sandbox.workspace import (
     MAX_UNPACKED_BYTES,
     BundleError,
     GitError,
+    StartFileError,
     WorkspaceTooLargeError,
     bundle_commit,
     bundle_start_commit,
+    commit_with_patch,
+    read_patched_file,
     unpack_start_commit,
     workspace_bundle,
 )
@@ -406,6 +409,53 @@ def test_a_bundle_is_no_repository_to_fetch(repo: Path, tmp_path: Path, spelling
 
     with pytest.raises(GitError), workspace_bundle(request, 1024 * 1024):
         pass
+
+
+def added(path: str, content: str, mode: str = "100644") -> str:
+    """The patch that adds a file of one line."""
+    return (
+        f"diff --git a/{path} b/{path}\nnew file mode {mode}\n--- /dev/null\n+++ b/{path}\n"
+        f"@@ -0,0 +1 @@\n+{content}\n"
+    )
+
+
+def test_a_patch_makes_a_commit_of_its_own(repo: Path, tmp_path: Path) -> None:
+    start = pack(repo, "HEAD", tmp_path / "w.bundle")
+    work = unpack(tmp_path / "w.bundle", start, tmp_path / "box")
+    (tmp_path / "patch").write_text(added("new.txt", "new"))
+
+    made = commit_with_patch(tmp_path / "box" / "git", work, start, tmp_path / "patch")
+
+    assert made != start
+    assert (work / "new.txt").read_text() == "new\n"
+    assert (work / "src" / "main.py").exists()
+
+
+@pytest.mark.parametrize("path", ["../out", ".git/config", "a/../../out", "/tmp/out"])  # noqa: S108
+def test_a_patch_cannot_lead_out_of_the_workspace(repo: Path, tmp_path: Path, path: str) -> None:
+    start = pack(repo, "HEAD", tmp_path / "w.bundle")
+    work = unpack(tmp_path / "w.bundle", start, tmp_path / "box")
+    (tmp_path / "patch").write_text(added(path, "owned"))
+
+    with pytest.raises(GitError, match="the patch does not apply"):
+        commit_with_patch(tmp_path / "box" / "git", work, start, tmp_path / "patch")
+
+
+def test_a_file_is_read_from_a_patch_without_the_rest_of_it(repo: Path, tmp_path: Path) -> None:
+    start = pack(repo, "HEAD", tmp_path / "w.bundle")
+    unpack(tmp_path / "w.bundle", start, tmp_path / "box")
+    git_dir = tmp_path / "box" / "git"
+    (tmp_path / "patch").write_text(added("dir/report", "all well") + added("big", "x" * 5000))
+
+    def read(name: str, max_bytes: int = 100) -> bytes | None:
+        return read_patched_file(git_dir, start, tmp_path / "patch", name, max_bytes=max_bytes)
+
+    assert read("dir/report") == b"all well\n"
+    with pytest.raises(StartFileError):
+        read("big")
+    (tmp_path / "patch").write_text(added("dir/report", "/etc/passwd", mode="120000"))
+    with pytest.raises(StartFileError):
+        read("dir/report")
 
 
 def number(value: int) -> bytes:

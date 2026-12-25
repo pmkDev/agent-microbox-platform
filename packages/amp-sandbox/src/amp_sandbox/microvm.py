@@ -13,6 +13,10 @@ Each sandbox is a Job in the run namespace (``amp-runs``) whose pod holds:
    :attr:`MicroVMConfig.runner_uid`, which must differ from the guest agent UID of every
    agent image (the spec, ADR-0004). It runs ``amp-microvm-runner run``.
 
+The pod of a check box (:mod:`amp_sandbox.checks`) has no ``forwarder``, nothing the forwarder
+needs, and another label, so that the NetworkPolicies let it reach no model either. It runs
+``amp-microvm-runner check``.
+
 The backend's steps:
 
 - ``start`` puts the bundle of the base commit, the caller's or one made here (a base commit
@@ -47,10 +51,13 @@ import tomllib
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Protocol, cast
+from typing import Any, Protocol, cast
 
 from amp_sandbox.backend import (
     BackendError,
+    Check,
+    CheckResult,
+    CheckStatus,
     DenialCounts,
     ExecResult,
     PiiCounts,
@@ -65,6 +72,7 @@ from amp_sandbox.kubernetes import Answer, KubernetesApi, KubernetesError
 from amp_sandbox.microvm_runner import (
     BUNDLE_NAME,
     INPUT_DIR,
+    PATCH_NAME,
     WORK_DIR,
     WORKSPACE_DIR,
     parse_result,
@@ -92,6 +100,8 @@ _POD_MEMORY_MIB = 2 * 1024
 _POD_WORK_MIB = 7 * 1024
 #: The most virtual CPUs a repository config can ask for.
 MAX_VCPUS = 8
+#: Of the run pod's volumes, those that the pod of a check box has too.
+_CHECK_VOLUMES = frozenset({"input", "workspace", "work"})
 _RESOURCE = re.compile(r"[a-z0-9.-]+/[a-z0-9_.-]+")
 _PULL_POLICIES = frozenset({"Always", "IfNotPresent", "Never"})
 
@@ -249,12 +259,13 @@ def job_deadline_s(config: MicroVMConfig, wall_clock_limit_ms: int) -> int:
     return config.setup_allowance_s + -(-wall_clock_limit_ms // 1000) + _DEADLINE_GRACE_S
 
 
-def _labels(config: MicroVMConfig, sandbox: SandboxId) -> dict[str, str]:
+def _labels(config: MicroVMConfig, sandbox: SandboxId, request: RunRequest) -> dict[str, str]:
     return {
+        # amp-microvm: microbox's fetch of its image, for a check box too.
         "app.kubernetes.io/name": RUN_POD_NAME,
         "app.kubernetes.io/part-of": "amp",
-        # amp-base: the run pods' DNS and their egress to the PII service.
-        "app.kubernetes.io/component": "run",
+        # amp-base: the run pods' egress to the PII service, which a check box does not have.
+        "app.kubernetes.io/component": "run" if request.patch is None else "check",
         LABEL_SANDBOX: sandbox,
         LABEL_OWNER: config.owner,
     }
@@ -277,7 +288,8 @@ def job_manifest(
     config: MicroVMConfig, sandbox: SandboxId, request: RunRequest, wall_clock_limit_ms: int
 ) -> dict[str, object]:
     """The run's Job. Every security property of a run pod is set here, nowhere else."""
-    labels = _labels(config, sandbox)
+    labels = _labels(config, sandbox, request)
+    checks = request.patch is not None
     pod_security: dict[str, object] = {
         "runAsNonRoot": True,
         "runAsUser": config.runner_uid,
@@ -318,11 +330,11 @@ def job_manifest(
             {"name": "forwarder-recorder", "mountPath": FORWARDER_RECORDER_DIR},
         ],
     }
-    microbox = {
+    microbox: dict[str, object] = {
         "name": "microbox",
         "image": config.runner_image,
         "imagePullPolicy": config.image_pull_policy,
-        "command": ["amp-microvm-runner", "run"],
+        "command": ["amp-microvm-runner", "check" if checks else "run"],
         "securityContext": _restricted(),
         "resources": {
             "requests": {"cpu": "500m", "memory": "1Gi"},
@@ -378,6 +390,11 @@ def job_manifest(
         {"name": "forwarder-recorder", "emptyDir": {"sizeLimit": "1Mi"}},
         {"name": "work", "emptyDir": {"sizeLimit": config.work_size_limit}},
     ]
+    if checks:
+        # No model path: neither its first hop, nor the pod's identity, nor the CA.
+        volumes = [volume for volume in volumes if volume["name"] in _CHECK_VOLUMES]
+        mounts = cast(list[dict[str, object]], microbox["volumeMounts"])
+        microbox["volumeMounts"] = [mount for mount in mounts if mount["name"] in _CHECK_VOLUMES]
     return {
         "apiVersion": "batch/v1",
         "kind": "Job",
@@ -391,12 +408,13 @@ def job_manifest(
                 "metadata": {"labels": labels},
                 "spec": {
                     "restartPolicy": "Never",
-                    "serviceAccountName": config.service_account,
+                    # The default one of the namespace is nobody to the PII service.
+                    "serviceAccountName": "default" if checks else config.service_account,
                     "automountServiceAccountToken": False,
                     "enableServiceLinks": False,
                     "terminationGracePeriodSeconds": 5,
                     "securityContext": pod_security,
-                    "initContainers": [gate, forwarder],
+                    "initContainers": [gate] if checks else [gate, forwarder],
                     "containers": [microbox],
                     "volumes": volumes,
                 },
@@ -454,8 +472,9 @@ class HandoverStorage(Protocol):
     """The storage in the cluster through which a run pod gets its workspace: one directory
     per sandbox, named after it."""
 
-    def place(self, sandbox: SandboxId, bundle: Path) -> None:
-        """Move ``bundle`` into the sandbox's new directory. Raises OSError."""
+    def place(self, sandbox: SandboxId, bundle: Path, patch: bytes | None) -> None:
+        """Put ``bundle`` into the sandbox's new directory, and for a check box the ``patch``
+        next to it. Raises OSError."""
         ...
 
     def remove(self, sandbox: SandboxId) -> None:
@@ -469,12 +488,20 @@ class HandoverDirectory:
     def __init__(self, root: Path) -> None:
         self._root = root
 
-    def place(self, sandbox: SandboxId, bundle: Path) -> None:
+    def place(self, sandbox: SandboxId, bundle: Path, patch: bytes | None) -> None:
         directory = self._root / sandbox
         # Who may enter is the storage's group (its set-group-id bit), the run pods' UID.
         directory.mkdir(mode=0o750)
-        placed = Path(shutil.move(bundle, directory / BUNDLE_NAME))
+        placed = directory / BUNDLE_NAME
+        try:
+            # No second copy of a repository that was handed over: it is in the same storage.
+            placed.hardlink_to(bundle)
+        except OSError:
+            shutil.copyfile(bundle, placed)
         placed.chmod(0o640)
+        if patch is not None:
+            (directory / PATCH_NAME).write_bytes(patch)
+            (directory / PATCH_NAME).chmod(0o640)
 
     def remove(self, sandbox: SandboxId) -> None:
         remove_directory(self._root / sandbox)
@@ -548,7 +575,7 @@ class MicroVMBackend:
         try:
             with workspace_bundle(request, self.max_bundle_bytes) as bundle:
                 # Before the Job: the kubelet mounts the directory when the pod starts.
-                self._handover.place(sandbox, bundle)
+                self._handover.place(sandbox, bundle, request.patch)
             created = self._call("POST", self._jobs, job)
             if created.status != 201:
                 raise BackendError(
@@ -573,7 +600,7 @@ class MicroVMBackend:
                     "metadata": {
                         "name": input_name(sandbox),
                         "namespace": self._config.namespace,
-                        "labels": _labels(self._config, sandbox),
+                        "labels": _labels(self._config, sandbox, request),
                         "ownerReferences": [
                             {"apiVersion": "batch/v1", "kind": "Job", "name": sandbox, "uid": uid}
                         ],
@@ -894,9 +921,29 @@ def _outputs(result: dict[str, object]) -> RunOutputs:
         )
         patch = base64.b64decode(cast(str, result["patch"]), validate=True)
         events = cast(str, result["events"]).encode()
+        checks = tuple(_check(entry) for entry in cast(list[object], result["checks"]))
+        check_results = tuple(
+            _check_result(entry) for entry in cast(list[object], result["check_results"])
+        )
     except (KeyError, TypeError, ValueError, binascii.Error) as error:
         raise BackendError(f"the runner's result is malformed: {error}") from error
-    return RunOutputs(patch=patch, events=events, summary=run_summary)
+    return RunOutputs(
+        patch=patch,
+        events=events,
+        summary=run_summary,
+        checks=checks,
+        check_results=check_results,
+    )
+
+
+def _check(entry: object) -> Check:
+    return Check(**cast(dict[str, str], entry))
+
+
+def _check_result(entry: object) -> CheckResult:
+    fields = dict(cast(dict[str, Any], entry))
+    check, status = _check(fields.pop("check")), CheckStatus(fields.pop("status"))
+    return CheckResult(check, status, **fields)
 
 
 __all__ = [

@@ -49,6 +49,7 @@ Version 1 may grow without a new number:
 - runs from before the service's last start in the list and by their id;
 - an output that is removed some time after the run has ended;
 - new event types in `events`, and new fields in its events and in `summary`, as long as their `schema_version` stays 1;
+- new results of a [check](#checks), and new fields in the entries of `checks`, as long as their `schema_version` stays 1;
 - new entry types and sources in the [run log](#the-run-log), and new fields in its entries, as long as their `schema_version` stays 1;
 - the wording of `error`.
 
@@ -58,7 +59,7 @@ So a caller
 - treats every `status` but `running` as final: a run that has not ended is always `running`;
 - goes by the HTTP status when it does not know an error's `code`.
 
-Anything else that a caller could notice needs version 2: a field, a status or an operation that goes away or changes its meaning, a new required field, or another `schema_version` in `log`, or in `events` or `summary`, which agent-microbox raises only for a breaking change.
+Anything else that a caller could notice needs version 2: a field, a status or an operation that goes away or changes its meaning, a new required field, or another `schema_version` in `log` or `checks`, or in `events` or `summary`, which agent-microbox raises only for a breaking change.
 
 ## Operations
 
@@ -138,7 +139,8 @@ The example runs against the [scenario workspace](../GLOSSARY.md), at its pinned
 | `status` | One of the [statuses](#statuses). |
 | `exit_code` | The status as agent-microbox's exit code, `null` while the run is `running`. |
 | `error` | Why the run did not succeed, a sentence for people; `null` when there is nothing to say. |
-| `outputs` | For each of `patch`, `events`, `summary`, `log` and `metadata`, `null` when the run has not kept it (yet), otherwise where AMP stores it. That place is AMP's own: a caller only asks whether it is `null` and fetches the [output](#outputs) by its name. |
+| `checks` | What the repository's own [checks](#checks) came to, in the order of the repository config. An empty array until they have ended, which is shortly before the run's `status` changes, and when none ran. |
+| `outputs` | For each of `patch`, `events`, `summary`, `log`, `checks` and `metadata`, `null` when the run has not kept it (yet), otherwise where AMP stores it. That place is AMP's own: a caller only asks whether it is `null` and fetches the [output](#outputs) by its name. |
 
 ### Statuses
 
@@ -146,8 +148,8 @@ The example runs against the [scenario workspace](../GLOSSARY.md), at its pinned
 
 | Status | Exit code | Meaning |
 |---|---|---|
-| `running` | `null` | Accepted, and not over yet. |
-| `succeeded` | 0 | The agent ended with 0. |
+| `running` | `null` | Accepted, and not over yet: the agent works, or the [checks](#checks) run on its patch. |
+| `succeeded` | 0 | The agent ended with 0. Whether its patch is any good is in [`checks`](#checks). |
 | `internal_error` | 1 | The platform failed, not the agent: `error` says where. |
 | `policy_rejected` | 4 | The run's rules were refused, no box started: the [repository config](repository-config.md), by AMP, or agent-microbox's own policy. `error` names the key. |
 | `limit_reached` | 5 | The run reached a limit, for example its time. |
@@ -160,9 +162,35 @@ The example runs against the [scenario workspace](../GLOSSARY.md), at its pinned
 | `packages_rejected` | 12 | agent-microbox refused the prepared packages; no box started. AMP prepares none yet. |
 | `killed` | 1 | Ended by `POST /v1/kill` (`amp kill`). |
 
+### Checks
+
+The start commit's [repository config](repository-config.md#checks) can name checks. When the agent has succeeded with a patch, the platform runs them on it in a second box, one after the other, and the run ends after them. `status` stays what the agent's work came to, so a run can have `succeeded` with a check that `failed`. The patch is good to use when every check in `checks` has `passed`.
+
+| Field | Meaning |
+|---|---|
+| `name` | Its name in the repository config. |
+| `command` | The command that ran, as the start commit has it. |
+| `result` | One of the [results](#results). |
+| `exit_code` | The command's exit code, `null` when it did not end by itself. |
+| `duration_ms` | How long it ran. |
+| `error` | Why it has no exit code, a sentence for people; otherwise `null`. |
+
+What a check printed is in the [output](#outputs) `checks`.
+
+#### Results
+
+| Result | Meaning |
+|---|---|
+| `passed` | The command ended with 0. |
+| `failed` | The command ended with another code. |
+| `timed_out` | The time for the checks was used up before it ended, or before it began. |
+| `error` | The platform could not run it, or did not get its result. |
+
+Only `passed` speaks for the patch; a caller treats a value it does not know like `failed`.
+
 ### Outputs
 
-Stored when the run has ended. An output the run does not have is `null` in the run and answers `unknown_output`. Whether a run succeeded is in its `status`, not in what it kept: a run that changed nothing succeeds without a patch, and one that was killed late may have a patch.
+Stored when the run has ended; `patch`, `events` and `summary` are there as soon as the agent has, before its [checks](#checks) run. An output the run does not have is `null` in the run and answers `unknown_output`. Whether a run succeeded is in its `status`, not in what it kept: a run that changed nothing succeeds without a patch, and one that was killed late may have a patch.
 
 | Output | Content type | Content |
 |---|---|---|
@@ -170,6 +198,7 @@ Stored when the run has ended. An output the run does not have is `null` in the 
 | `events` | `application/jsonl` | The event file, in agent-microbox's [event schema](https://github.com/pmkDev/agent-microbox/blob/main/docs/configuration.md#events), `schema_version` 1. |
 | `summary` | `application/json` | The run summary, the facts of agent-microbox's `run_finished` event, `schema_version` 1. |
 | `log` | `application/jsonl` | The whole [run log](#the-run-log), `schema_version` 1. Of every run that got as far as its sandbox, also of one that failed or was killed. |
+| `checks` | `application/jsonl` | One entry for each of the run's [checks](#checks), with the fields it has there and `schema_version` (1), `run_id`, `output` (what the command printed on stdout and stderr, as text: its end, when it is long) and `omitted_bytes` (how much is missing before that). Only when checks ran. |
 
 `metadata` is AMP's own record for the exporter and is not served; what a caller needs of it is in the run.
 

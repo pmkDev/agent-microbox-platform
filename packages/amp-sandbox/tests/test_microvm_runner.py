@@ -296,7 +296,7 @@ def test_microboxs_refusal_of_a_version_is_the_runs(
 @pytest.mark.parametrize(
     ("files", "said"),
     [
-        ({"amp": "checks = 1\n"}, "`checks` is reserved"),
+        ({"amp": "packages = 1\n"}, "`packages` is reserved"),
         (
             {"amp": '[limits]\nmemory_mib = { value = 8193, reason = "r" }\n'},
             "at most 8192",
