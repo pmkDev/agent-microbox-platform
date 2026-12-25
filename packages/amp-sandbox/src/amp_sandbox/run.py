@@ -7,7 +7,6 @@ from collections.abc import Generator
 from contextlib import contextmanager
 
 from amp_sandbox.backend import (
-    BackendError,
     RunOutputs,
     RunRequest,
     SandboxBackend,
@@ -59,14 +58,15 @@ def _end_when_stopped(
         if left.wait(_STOP_GRACE_S):
             return
         _LOG.warning("sandbox %s did not end when it was stopped: destroying it", sandbox)
-    except BackendError as error:
-        _LOG.info("destroying sandbox %s, which cannot be stopped: %s", sandbox, error)
-    # Until it works: nobody else ends the task before its time is up.
+    except Exception as error:
+        _LOG.info("destroying sandbox %s, which cannot be stopped: %r", sandbox, error)
+    # Until it works, whatever goes wrong: nobody else ends the task before its time is up.
     while not left.is_set():
         try:
             backend.destroy(sandbox)
-        except BackendError as error:
-            _LOG.warning("cannot destroy sandbox %s: %s", sandbox, error)
+            return
+        except Exception as error:
+            _LOG.warning("cannot destroy sandbox %s: %r", sandbox, error)
         left.wait(1)
 
 

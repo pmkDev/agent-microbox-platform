@@ -398,13 +398,16 @@ class _Runs:
             # Not before: a run that is told to end may destroy its sandbox itself.
             for run in killed:
                 run.request.stopped.set()
-        destroyed = 0
-        for sandbox in sandboxes:
-            self._backend.destroy(sandbox)
-            destroyed += 1
+        try:
+            # And those that came up meanwhile. From here on a new one is destroyed by its run
+            # before its task begins (open_sandbox).
+            sandboxes |= self._backend.live()
+        finally:
+            for sandbox in sandboxes:
+                self._backend.destroy(sandbox)
         return {
             "killed_runs": [run.request.run_id for run in killed],
-            "destroyed_sandboxes": destroyed,
+            "destroyed_sandboxes": len(sandboxes),
         }
 
     def release(self) -> dict[str, object]:
