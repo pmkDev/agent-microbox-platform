@@ -6,9 +6,11 @@
 # agent UID, the model path negotiates HTTP/1.1, the agent starts after the pod's
 # NetworkPolicy, libkrun under the runtime's default seccomp and AppArmor profiles) and
 # the scenarios again with the exporter's metrics, the NetworkPolicies and ./teardown
-# (images.yml scans the images). Fails, never skips, without KVM. No real model: the key
-# proxy holds the dummy credential and the upstream is the mock model. A pull request that
-# changes only text and images skips all of it.
+# (images.yml scans the images). The tests run in parts on several runners at once, each
+# with a ./setup of its own; what one part is enough for runs in one (ticket #142). Fails,
+# never skips, without KVM. No real model: the key proxy holds the dummy credential and the
+# upstream is the mock model. A pull request that changes only text and images skips all of
+# it.
 name: t2-microvm-backend
 
 on:
@@ -52,7 +54,23 @@ jobs:
     needs: microvm-changes
     if: "!cancelled() && needs.microvm-changes.outputs.platform != 'false'"
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 60
+    strategy:
+      # One run shows every part's failures.
+      fail-fast: false
+      matrix:
+        # `tests` is pytest's -k. The last part takes whatever the others do not, so a new
+        # test needs no change here (packages/amp-charts/tests/test_t2_microvm_parts.py).
+        include:
+          # One test that takes as long as many: AMP's own checks in a box.
+          - part: own-repository
+            tests: test_amps_own_repository
+          - part: backend
+            tests: TestMicroVMBackend or TestRepositoryConfig or TestRunPod or TestScenarios
+          - part: service
+            tests: >-
+              not (test_amps_own_repository
+              or TestMicroVMBackend or TestRepositoryConfig or TestRunPod or TestScenarios)
     defaults:
       run:
         shell: bash
@@ -109,12 +127,14 @@ jobs:
         run: uv sync --locked --all-packages
 
       # Fails, never skips, without KVM, the device plugin's resource or the platform.
-      - name: Contract suite, run pod and scenarios against the microVM backend
+      - name: The part's tests against the microVM backend
+        env:
+          TESTS: ${{ matrix.tests }}
         run: |
           KUBECONFIG="$AMP_STATE_DIR/kubeconfig" AMP_KUBECTL="k3s kubectl" \
-            uv run --locked pytest -v packages/amp-sandbox/tests/t2_microvm_backend.py
+            uv run --locked pytest -v -k "$TESTS" packages/amp-sandbox/tests/t2_microvm_backend.py
 
-      - name: No run Job or pod is left
+      - name: No run Job, pod or handed-over repository is left
         run: |
           export KUBECONFIG="$AMP_STATE_DIR/kubeconfig"
           left=$(k3s kubectl get jobs,pods,configmaps --namespace amp-runs --selector amp.pmkdev.github.io/sandbox --output name)
@@ -123,11 +143,19 @@ jobs:
             echo "::error::a run's Job, pod or input outlived its run"
             exit 1
           fi
+          left=$(sudo ls -A /var/lib/amp-handover)
+          if [ -n "$left" ]; then
+            echo "$left"
+            echo "::error::the hand-over storage is not empty after the runs"
+            exit 1
+          fi
 
       - name: NetworkPolicies hold
+        if: matrix.part == 'backend'
         run: KUBECONFIG="$AMP_STATE_DIR/kubeconfig" KUBECTL="k3s kubectl" deploy/check-network-policies.sh
 
       - name: A second ./setup changes nothing
+        if: matrix.part == 'service'
         run: |
           ./setup --non-interactive --allow-undersized 2>&1 | tee "$RUNNER_TEMP/setup-2.log"
           if grep -F '[done]' "$RUNNER_TEMP/setup-2.log"; then
@@ -148,7 +176,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: microvm-backend-evidence
+          name: microvm-backend-evidence-${{ matrix.part }}
           if-no-files-found: ignore
           path: |
             docs/evidence/setup/
@@ -157,9 +185,11 @@ jobs:
             ${{ runner.temp }}/amp-state-logs/
 
       - name: ./teardown
+        if: matrix.part == 'service'
         run: ./teardown --non-interactive
 
       - name: Nothing is left
+        if: matrix.part == 'service'
         run: |
           left=0
           for path in /usr/local/bin/k3s /etc/rancher/k3s /var/lib/rancher/k3s "$AMP_STATE_DIR"; do
@@ -183,8 +213,8 @@ jobs:
           tail -n 100 "$AMP_STATE_DIR"/*.log || true
 
   # The required check. It judges the run instead of being it, because GitHub counts a
-  # skipped required check as passed: it passes for a good run, and for a skipped one only
-  # when the pull request changes nothing but text and images.
+  # skipped required check as passed: it passes for a good run, which is one with every part
+  # good, and for a skipped one only when the pull request changes nothing but text and images.
   microvm-backend:
     needs: [microvm-changes, microvm-backend-run]
     if: always()

@@ -131,7 +131,7 @@ KUBECTL="k3s kubectl" deploy/check-network-policies.sh    # the run pods' networ
 ./teardown --non-interactive
 ```
 
-The T2 module drives the backend from the host through `kubectl proxy`, with the deployed configuration under an owner label of its own, so it never touches the sandbox service's runs. Without `/dev/kvm`, without a node offering `devic.es/kvm` or without the platform every test fails; none is skipped.
+The T2 module drives the backend from the host through `kubectl proxy`, with the deployed configuration under an owner label of its own, so it never touches the sandbox service's runs. Without `/dev/kvm`, without a node offering `devic.es/kvm` or without the platform every test fails; none is skipped. CI splits it into [three parts](setup.md#t2-in-ci) that run at once.
 
 ### What the tests prove
 

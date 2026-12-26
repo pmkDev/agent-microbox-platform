@@ -1,5 +1,8 @@
 """T2: the microVM backend against a full-mode platform (needs KVM and a running k3s).
 
+CI runs these tests in parts, each on a platform of its own (``microvm-backend-run`` in
+``.github/workflows/t2-microvm-backend.yml``).
+
 Not collected by the T1 run (its name does not match ``test_*.py``); invoke it by path
 after ``./setup --mode full``:
 
@@ -745,8 +748,8 @@ def until(condition: Callable[[], bool], what: str, timeout_s: float = 180) -> N
 @pytest.mark.usefixtures("config")  # which fails it without T2
 class TestHandedOverRepository:
     def test_amps_own_repository_is_handed_over_whole_and_nothing_else_is_in_the_box(self) -> None:
-        # Nothing of the contract suite's runs is left either: they failed, were killed and
-        # ran into their time limit.
+        # Nothing of the runs before is left either. In CI the contract suite, whose runs fail,
+        # are killed and run into their time limit, runs in another part, which checks it itself.
         assert ServicesStorage().names() == []
         entries = git(REPOSITORY, "ls-tree", "-r", "HEAD").splitlines()
         files = [entry for entry in entries if entry.startswith("100")]
