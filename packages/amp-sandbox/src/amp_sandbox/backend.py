@@ -264,7 +264,9 @@ class SandboxBackend(Protocol):
 
         No code of a package runs, and only files with the hash of their lockfile are kept.
         Raises :class:`RunRefusedError` with ``PACKAGES_REJECTED`` for a package that cannot be
-        had like that, and leaves nothing behind then. A backend that cannot do this answers
+        had like that, and :class:`SandboxGoneError` once the request is ``stopped``; either way
+        it leaves nothing behind. Its time is bounded, and no part of the request's
+        ``time_limit_s``, which is the sandboxes'. A backend that cannot do this answers
         None, and its ``start`` refuses a repository config with lockfiles.
         """
         ...

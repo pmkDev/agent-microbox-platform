@@ -24,8 +24,9 @@ Its status stays the agent's; the checks' results are a field and an output of t
 The packages that the start commit's lockfiles name are fetched before the first sandbox, for
 both, and deleted when the run ends (:func:`amp_sandbox.run.with_packages`).
 
-A run can be stopped by itself: whichever sandbox it has then ends, with the log and the events
-up to there (:func:`amp_sandbox.run.open_sandbox`). The kill switch destroys every sandbox.
+A run can be stopped by itself: its package fetch ends, or whichever sandbox it has then, with the
+log and the events up to there (:func:`amp_sandbox.run.open_sandbox`). The kill switch destroys
+every sandbox.
 
 A run's workspace is a repository the backend can clone, or one the caller handed over
 (:mod:`amp_sandbox_service.repositories`). That one is removed before the run's final status
@@ -488,7 +489,8 @@ class _Runs:
         return ended
 
     def _run_with_packages(self, run: _Run) -> tuple[RunStatus, str | None]:
-        """:meth:`_run`, for the agent's box and the check box with the same fetched packages."""
+        """:meth:`_run`, for the agent's box and the check box with the same fetched packages.
+        A stop ends the fetch too."""
         if run.is_to_end:
             return self._run(run)
         try:
@@ -503,6 +505,8 @@ class _Runs:
             return RunStatus.INTERNAL_ERROR, str(error)
         except OSError as error:
             return RunStatus.INTERNAL_ERROR, f"cannot fetch the packages: {error}"
+        except Exception as error:
+            return RunStatus.INTERNAL_ERROR, f"unexpected error: {error!r}"
 
     def _run(self, run: _Run) -> tuple[RunStatus, str | None]:
         """Run ``run`` in its sandbox and store its outputs; how it ended. A run that only

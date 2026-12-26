@@ -181,11 +181,29 @@ class _Sandbox:
             )
 
 
-def _kill_group(process: subprocess.Popen[bytes]) -> None:
-    """Kill the task and everything it started, and reap it."""
+def _kill(process: subprocess.Popen[bytes]) -> None:
+    """Kill the task and everything it started, and reap it. What it started can be in a process
+    group of its own (`timeout` makes one), but stays in the task's session."""
     with contextlib.suppress(ProcessLookupError, PermissionError):
         os.killpg(process.pid, signal.SIGKILL)
     process.wait()
+    while members := _session(process.pid):
+        for pid in members:
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.kill(pid, signal.SIGKILL)
+        time.sleep(0.01)
+
+
+def _session(leader: int) -> list[int]:
+    """The processes of the session that ``leader`` began, without those that have ended."""
+    members: list[int] = []
+    for stat in Path("/proc").glob("[0-9]*/stat"):
+        with contextlib.suppress(OSError):
+            # After the command's name, which can hold anything: state, parent, group, session.
+            state, _, _, session = stat.read_text(errors="replace").rpartition(")")[2].split()[:4]
+            if int(session) == leader and state not in "ZX":
+                members.append(int(stat.parent.name))
+    return members
 
 
 _PROXY_VARIABLES = ("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY")
@@ -328,7 +346,7 @@ class FakeBackend:
                 exit_code: int | None = process.wait(timeout=box.limit_s)
                 limit_reached = False
             except subprocess.TimeoutExpired:
-                _kill_group(process)
+                _kill(process)
                 exit_code, limit_reached = None, True
         finally:
             proxy.shutdown()
@@ -397,7 +415,7 @@ class FakeBackend:
             if box.process is None:
                 raise BackendError(f"sandbox {sandbox} has not begun its task")
             box.stopped = True
-        _kill_group(box.process)
+        _kill(box.process)
 
     def destroy(self, sandbox: SandboxId) -> None:
         with self._lock:
@@ -408,7 +426,7 @@ class FakeBackend:
             box.destroyed = True
             process = box.process
         if process is not None:
-            _kill_group(process)
+            _kill(process)
         shutil.rmtree(box.root, ignore_errors=True)
 
     def live(self) -> frozenset[SandboxId]:

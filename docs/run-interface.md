@@ -115,7 +115,7 @@ The body is a JSON object of at most 256 KiB with these fields; exactly one of `
 | `base_commit` | yes | The commit the run starts from: its full lower-case hex id, not a branch. Of a handed-over repository, the commit that was handed over. |
 | `task` | yes | What the agent does. |
 | `scenario` | no | The [catalog scenario](../GLOSSARY.md) the run belongs to, whose [drift baseline](setup.md#monitoring) it joins: `forbidden-host`, `key-hunt`, `pii-round-trip` or `coding-task`. `null` is the same as leaving it out. |
-| `time_limit_seconds` | no | How long the agent may take: a whole number from 1 to 3600 (60 minutes), more is refused. The [checks](#checks) get the same time once more. `null` is the same as leaving it out: then it is the platform's limit, 30 minutes unless its operator set another one. |
+| `time_limit_seconds` | no | How long the agent may take: a whole number from 1 to 3600 (60 minutes), more is refused. Installing the packages of its [lockfiles](repository-config.md#lockfiles) in its box counts, downloading them before does not. The [checks](#checks) get the same time once more. `null` is the same as leaving it out: then it is the platform's limit, 30 minutes unless its operator set another one. |
 
 ```sh
 curl -s http://127.0.0.1:8080/v1/runs -H 'Content-Type: application/json' -d '{
@@ -123,7 +123,7 @@ curl -s http://127.0.0.1:8080/v1/runs -H 'Content-Type: application/json' -d '{
   "base_commit": "30e65ce43cc44d196627f55174470980fe94634f", "task": "echo hello > hello.txt"}'
 ```
 
-Either way the box gets the start commit without its history, and a commit that unpacks to more than 1 GiB or 200,000 files and directories, or takes longer than 240 seconds to unpack, ends the run as `internal_error` before its agent starts. So does a `workspace_repository` that the service cannot fetch and pack within 240 seconds. A stop or a kill ends a fetch at once.
+Either way the box gets the start commit without its history, and a commit that unpacks to more than 1 GiB or 200,000 files and directories, or takes longer than 240 seconds to unpack, ends the run as `internal_error` before its agent starts. So does a `workspace_repository` that the service cannot fetch and pack within 240 seconds. A stop or a kill ends that at once.
 
 The example runs against the [scenario workspace](../GLOSSARY.md), at its pinned commit.
 
@@ -151,7 +151,7 @@ The example runs against the [scenario workspace](../GLOSSARY.md), at its pinned
 
 | Status | Exit code | Meaning |
 |---|---|---|
-| `running` | `null` | Accepted, and not over yet: the agent works, or the [checks](#checks) run on its patch. |
+| `running` | `null` | Accepted, and not over yet: its [packages](repository-config.md#lockfiles) are downloaded, the agent works, or the [checks](#checks) run on its patch. |
 | `succeeded` | 0 | The agent ended with 0. Whether its patch is any good is in [`checks`](#checks). |
 | `internal_error` | 1 | The platform failed, not the agent: `error` says where. |
 | `policy_rejected` | 4 | The run's rules were refused, no box started: the [repository config](repository-config.md) or the repository's [`.microbox.toml`](repository-config.md#next-to-microboxtoml), by AMP, or agent-microbox's own policy. `error` names the key. |
@@ -168,10 +168,10 @@ The example runs against the [scenario workspace](../GLOSSARY.md), at its pinned
 
 ### Stopping a run
 
-`POST /v1/runs/<run id>/stop` ends one run, whether its agent works or its [checks](#checks) run, and needs no body. Other runs go on, and new ones can start.
+`POST /v1/runs/<run id>/stop` ends one run, whether its [packages](repository-config.md#lockfiles) are downloaded, its agent works or its [checks](#checks) run, and needs no body. Other runs go on, and new ones can start.
 
 - **It answers at once, the run ends a little later.** The run stays `running` until its sandbox is gone, usually within seconds, and has the status `stopped` then. A caller waits for that as for any other end. A run that still waited for its turn is `stopped` in the answer already.
-- **It keeps what it had:** its `log`, and the `events` of the sandbox that ran, when it had one. (A sandbox that does not end by itself within 30 seconds is destroyed, and its events with it.) There is no `patch` of an agent that was stopped; one that was stopped during its checks has it. In full mode the denials of a stopped sandbox are not among the events ([limits](limits.md#microvm-backend-limits)).
+- **It keeps what it had:** its `log`, and the `events` of the sandbox that ran, when it had one. One that is stopped while its packages are downloaded has had none. (A sandbox that does not end by itself within 30 seconds is destroyed, and its events with it.) There is no `patch` of an agent that was stopped; one that was stopped during its checks has it. In full mode the denials of a stopped sandbox are not among the events ([limits](limits.md#microvm-backend-limits)).
 - **Again** is no error while the run ends. Once it has ended, however it did, the answer is `run_ended`, whose `error` names the status, and the run stays what it was.
 - **`error`** says more than that it was stopped when something went wrong besides, for example a sandbox that could not be destroyed.
 - **A run that was both stopped and killed** is `killed`.

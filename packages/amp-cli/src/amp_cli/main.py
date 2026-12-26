@@ -114,7 +114,7 @@ from amp_cli.scenarios import SCENARIOS, ScenarioError
 DEFAULT_URL = "http://127.0.0.1:8080"
 _POLL_INTERVAL_S = 0.2
 #: How long ``amp run`` waits: both sandboxes of a run at the longest time limit there is, and
-#: an hour for starting them and for the runs before this one.
+#: an hour for fetching the packages, for starting them and for the runs before this one.
 _WAIT_S = 3 * 60 * 60.0
 #: How long ``amp stop`` waits: a sandbox that does not end by itself is destroyed before that.
 _STOP_WAIT_S = 300.0

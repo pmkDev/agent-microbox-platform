@@ -53,6 +53,7 @@ Rejected:
 ## Consequences
 
 - A run with lockfiles takes one more pod: about 10 s of start and gate, and the downloads. Nothing is kept for the next run until [#63](https://github.com/pmkDev/agent-microbox-platform/issues/63); the files are already named so that they could be.
+- The run's time limit begins after the fetch, which has its own; the installation in the box counts towards it. `amp stop` ends a run in either.
 - The repository's own Python packages are not installed: that needs a build backend, which `uv.lock` does not name. Tests run with the packages' directories on the path ([limits](../limits.md#package-limits)).
 - The run pod's work volume may grow to 26 GiB instead of 24, because packages lie there up to twice.
 - A run refused in the fetch has a message and no events: no box was started. The same holds for a config that lite mode refuses.

@@ -47,7 +47,7 @@ The box has no internet. The packages that these files name are downloaded befor
 - **Only the start commit's lockfiles count,** and each file must have the hash that its lockfile names. One that has another hash ends the run (`packages_rejected`, exit 12), and the message names the package.
 - **Only the public registries** PyPI, npm and crates.io. A package from another registry, from git or a URL, or without a SHA-256, SHA-384 or SHA-512 hash ends the run too. A package from a path in the repository is fine: it is in the box anyway.
 - **No package's code runs before the box.** An install script or a source build runs in it, offline. One that needs the internet fails there, its call is a denial event, and the run ends and names the package.
-- **At most** 1000 MiB, 10,000 packages and 10 minutes of download for one run. The lockfiles have at most 16 MiB together.
+- **At most** 1000 MiB, 10,000 packages and 10 minutes of download for one run. The download is no part of the run's time limit. The installation is: it may take up to 15 minutes of the agent's time, and in the check box up to all of the checks'. The lockfiles have at most 16 MiB together.
 - **Ignore `node_modules/` and `target/` in `.gitignore`.** What git does not ignore becomes part of the patch, which is then too large.
 
 When the agent needs a package that no lockfile names, it cannot install it. It can do without it, or end the run with `amp-need-package <package> [<version>] "<why>"`, which `pip`, `npm` and `cargo` tell it when they fail for a missing package. The run is then `packages_rejected`, and its message has the package, the version if known, and the reason. A task that fails after such an attempt ends the same way. You decide, change the lockfile, and start again.
