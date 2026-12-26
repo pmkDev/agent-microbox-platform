@@ -31,6 +31,6 @@ Rejected: a 7-day baseline for behavioral drift. On a machine that is off for da
 
 - The **exporter** computes each scenario's baseline from the stored runs, which are on a volume: the newest run and the up to 50 before it, per signal (denied hosts, first-seen hosts, run duration, and the PII detection rate over those of the runs whose model calls went through the PII service), as mean, standard deviation, minimum and maximum, plus the number of runs in the baseline.
 - **Prometheus's rules only compare** the newest run with those gauges, with a minimum of 20 baseline runs before any alert. Recording rules only aggregate the exporter's gauges.
-- Consequences: the baselines survive Prometheus and exporter restarts and are counted in runs, as decided; the rules stay small and are tested with `promtool test rules`; the exporter rereads every stored run on each refresh, and the run store grows without bound (docs/limits.md).
+- Consequences: the baselines survive Prometheus and exporter restarts and are counted in runs, as decided; the rules stay small and are tested with `promtool test rules`; the exporter rereads every stored run on each refresh, and the run store grew without bound (since ticket #60 old runs lose their large outputs, but not the event files that the baselines need: docs/limits.md).
 
 Note, 2026-12-23: Prometheus keeps its data on a volume since [ticket #61](https://github.com/pmkDev/agent-microbox-platform/issues/61), for 7 days. The decision stands: the baselines are counted in runs, over more than that.
