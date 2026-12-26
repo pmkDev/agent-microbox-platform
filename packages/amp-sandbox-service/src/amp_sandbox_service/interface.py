@@ -55,6 +55,7 @@ class ErrorCode(Enum):
     UNKNOWN_REPOSITORY = ("unknown_repository", 404)
     UNKNOWN_RUN = ("unknown_run", 404)
     UNKNOWN_OUTPUT = ("unknown_output", 404)
+    OUTPUT_REMOVED = ("output_removed", 404)
     RUN_ENDED = ("run_ended", 409)
 
     def __init__(self, code: str, http_status: int) -> None:
@@ -63,11 +64,13 @@ class ErrorCode(Enum):
 
 
 class RefusedError(Exception):
-    """A request the service refuses; raised by an operation, answered as JSON."""
+    """A request the service refuses; raised by an operation, answered as JSON with the
+    fields ``more``."""
 
-    def __init__(self, reason: ErrorCode, message: str) -> None:
+    def __init__(self, reason: ErrorCode, message: str, **more: object) -> None:
         super().__init__(message)
         self.reason = reason
+        self.more = more
 
 
 def _answer(reason: ErrorCode, message: str, **more: object) -> JSONResponse:
@@ -82,7 +85,8 @@ def refuse(refusal: Refusal) -> JSONResponse:
 
 
 async def _refused(_: Request, error: Exception) -> JSONResponse:
-    return _answer(cast(RefusedError, error).reason, str(error))
+    refused = cast(RefusedError, error)
+    return _answer(refused.reason, str(refused), **refused.more)
 
 
 async def _no_such_path(request: Request, _: Exception) -> JSONResponse:

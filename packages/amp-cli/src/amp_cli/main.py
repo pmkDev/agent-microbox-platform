@@ -56,6 +56,9 @@ machine, on top of the run's start commit (:mod:`amp_cli.patch_branch`), and pri
 branch's name. The current branch, the index and the files stay as they are, and no hook
 runs. A patch whose checks failed needs ``--accept-failed-checks``.
 
+A run's patch and log are deleted after a time (90 days unless the operator set another one).
+``amp runs`` then says so, and ``amp follow`` and ``amp branch`` say when it happened.
+
 ``amp kill`` halts the platform: it pulls the key proxy's kill switch, so the key proxy
 refuses every model call, then has the sandbox service end every run and start none
 until ``amp kill --release``, which releases both. The switch is a ConfigMap the key
@@ -598,6 +601,8 @@ def _runs(http: httpx2.Client, out: TextIO) -> int:
     for run in runs:
         scenario = run.get("scenario") or "-"
         status = run["status"] if passed(run) else f"{run['status']}, checks not passed"
+        if run.get("outputs_removed_at") is not None:
+            status = f"{status}, outputs removed {run['outputs_removed_at']}"
         print(
             f"{run['run_id']}  {status}  {scenario}  {run['agent']}  {run['task']!r}",
             file=out,

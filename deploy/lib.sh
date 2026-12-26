@@ -121,6 +121,34 @@ amp_upstream_field() {
     --output "jsonpath={.data.$1}"
 }
 
+# How long a run's patch, its log and what its checks printed are kept, in days or "forever"
+# (docs/sandbox-service.md, What stays of a run): what is asked for, else the last run's
+# choice, else 90. Remembered, because what a forgotten option deletes does not come back.
+amp_keep_outputs() {
+  local asked=$1 file="$AMP_STATE_DIR/keep-outputs" saved="" choice
+  # Every failure is handled here: called in $(...), this function runs without set -e. A
+  # choice that is there but lost is not the same as none.
+  if [ -e "$file" ] || [ -L "$file" ]; then
+    { saved=$(tr -d '\0' <"$file") && [ -n "$saved" ]; } || [ -n "$asked" ] ||
+      amp_die "how long to keep outputs was chosen before, but $file is empty or cannot be read" \
+        "Name it again: ./setup --keep-outputs <days from 1 to 36500>|forever"
+  fi
+  choice=${asked:-${saved:-90}}
+  amp_is_time_to_keep "$choice" ||
+    amp_die "not a time to keep outputs: '$choice'" \
+      "Name it: ./setup --keep-outputs <days from 1 to 36500>|forever"
+  # Renamed only when it is whole, so that a full disk leaves the last choice.
+  [ "$saved" = "$choice" ] ||
+    { mkdir -p "$AMP_STATE_DIR" && printf '%s\n' "$choice" >"$file.new" && mv -fT "$file.new" "$file"; } ||
+    amp_die "cannot remember how long to keep outputs in $file" \
+      "Free some space or repair the directory, then run ./setup again with the same options."
+  printf '%s\n' "$choice"
+}
+
+amp_is_time_to_keep() {
+  [ "$1" = forever ] || { [[ $1 =~ ^[1-9][0-9]{0,4}$ ]] && [ "$1" -le 36500 ]; }
+}
+
 # The commit of this checkout, which each run records as AMP's configuration (docs/run-interface.md,
 # Factory state): with "+changes" when what AMP is built and installed from differs from it,
 # empty when git does not say, as outside a git checkout.

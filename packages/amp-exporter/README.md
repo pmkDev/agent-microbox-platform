@@ -58,6 +58,8 @@ A run without an event file counts its summary's status, without a duration. Whe
 
 ## Drift baselines
 
+A run whose [large outputs were deleted](../../docs/sandbox-service.md#what-stays-of-a-run) counts as before, here and in every metric: the event file, the summary and the metadata, all that the exporter reads, stay.
+
 Behavioral drift is counted in runs, not days ([ADR-0007](../../docs/adr/0007-drift-split-by-data-location.md)): Prometheus ranges are time-based and the platform is often off, so the exporter computes the baselines from the stored runs (`drift.py`). For each scenario (runs with a `scenario` in their metadata and a `run_finished`, in run-id order), it takes the newest run and the up to `--baseline-runs` (50) runs before it. Signals per run:
 
 | Signal | Value |

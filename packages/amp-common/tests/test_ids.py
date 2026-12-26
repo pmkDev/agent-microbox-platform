@@ -2,7 +2,7 @@
 
 from datetime import UTC, datetime
 
-from amp_common.ids import DUMMY_CREDENTIAL, RUN_ID, SESSION_ID, new_run_id
+from amp_common.ids import DUMMY_CREDENTIAL, RUN_ID, SESSION_ID, new_run_id, started_at
 
 
 def test_a_new_run_id_is_in_agent_microboxs_format() -> None:
@@ -16,6 +16,17 @@ def test_a_new_run_id_is_in_agent_microboxs_format() -> None:
 def test_run_ids_of_another_shape_do_not_match() -> None:
     for text in ("20261220T093005Z-ABCDEF0123456789", "20261220T093005Z-0123", "run-1", ""):
         assert RUN_ID.fullmatch(text) is None
+    # Digits, but not ASCII's.
+    assert RUN_ID.fullmatch("\u0662\u0660\u0662\u06661220T093005Z-0123456789abcdef") is None
+
+
+def test_a_run_id_says_when_its_run_started() -> None:
+    started = datetime(2026, 12, 20, 9, 30, 5, tzinfo=UTC)
+
+    assert started_at("20261220T093005Z-0123456789abcdef") == started
+    # No such month, and no run id.
+    assert started_at("20261320T093005Z-0123456789abcdef") is None
+    assert started_at("20261220T093005Z") is None
 
 
 def test_session_ids_are_1_to_128_safe_characters() -> None:

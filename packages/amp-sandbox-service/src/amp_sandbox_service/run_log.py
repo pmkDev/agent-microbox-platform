@@ -22,10 +22,11 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Protocol, cast
+from typing import Any, BinaryIO, Protocol, cast
 
 from amp_sandbox_service.factory_state import ModelsAnswered
 from amp_sandbox_service.processes import ProcessTree
+from amp_sandbox_service.retention import LOG_FILE, RUNS
 from amp_sandbox_service.storage import ObjectStore
 
 _LOG = logging.getLogger(__name__)
@@ -129,7 +130,7 @@ class RunLog:
     """One run's log. Entries are numbered from 1 in the order in which they arrive."""
 
     def __init__(self, store: ObjectStore, run_id: str) -> None:
-        self.key = f"runs/{run_id}/log.jsonl"
+        self.key = f"{RUNS}/{run_id}/{LOG_FILE}"
         self._store = store
         self._run_id = run_id
         self._lock = threading.Lock()
@@ -199,11 +200,17 @@ class RunLog:
         return self._store.read(self.key, begin, max([ends[start - 1], *fitting[-1:]]))
 
     def chunks(self) -> Iterator[bytes]:
-        """The whole log, as it is now, in pieces."""
+        """The whole log, as it is now, in pieces: also if it is deleted meanwhile. Raises
+        KeyError when it has been."""
         with self._lock:
             size = self._ends[-1] if self._ends else 0
+        return _pieces(self._store.open(self.key), size)
+
+
+def _pieces(file: BinaryIO, size: int) -> Iterator[bytes]:
+    with file:
         for begin in range(0, size, PAGE_BYTES):
-            yield self._store.read(self.key, begin, min(begin + PAGE_BYTES, size))
+            yield file.read(min(PAGE_BYTES, size - begin))
 
 
 #: The entries that are (parts of) a model's answer.

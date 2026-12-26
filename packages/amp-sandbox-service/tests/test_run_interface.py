@@ -38,6 +38,9 @@ from starlette.types import ASGIApp
 DOCUMENT = Path(__file__).resolve().parents[3] / "docs" / "run-interface.md"
 JSON = {"Content-Type": "application/json"}
 UNKNOWN_RUN = "20261219T000000Z-0000000000000000"
+#: A run of an earlier service, whose large outputs were removed.
+OLD_RUN = "20250101T000000Z-0000000000000000"
+REMOVED_AT = "2025-04-01T00:00:00Z"
 UNKNOWN_REPOSITORY = "repo-00000000000000000000000000000000"
 
 Row = dict[str, str]
@@ -91,6 +94,14 @@ def body(workspace: tuple[str, str]) -> dict[str, object]:
         "base_commit": commit_all(repository, "with a check"),
         "task": "true",
     }
+
+
+@pytest.fixture
+def store() -> InMemoryObjectStore:
+    store = InMemoryObjectStore()
+    removal = {"amp_outputs_removed": 1, "removed_at": REMOVED_AT, "outputs": ["log", "patch"]}
+    store.put(f"runs/{OLD_RUN}/removed.json", json.dumps(removal).encode())
+    return store
 
 
 @pytest.fixture
@@ -321,7 +332,8 @@ def test_a_check_has_exactly_the_documented_fields(
     more = {"schema_version", "run_id", "output", "omitted_bytes"}
     assert set(json.loads(entry)) == CHECK_FIELDS | more
     [content] = [row["Content"] for row in table("Outputs") if row["Output"] == "`checks`"]
-    assert more <= set(names(content))
+    # The last one only once the output is removed (test_retention.py).
+    assert more | {"output_removed_at"} <= set(names(content))
     assert {status.value for status in CheckStatus} == RESULTS
 
 
@@ -394,6 +406,7 @@ REFUSALS: dict[tuple[str, str], Provoke] = {
     ),
     ("POST /v1/runs/<run id>/stop", "run_ended"): _stop_ended,
     ("GET /v1/runs/<run id>/log", "unknown_run"): lambda c, _: c.get(f"/v1/runs/{UNKNOWN_RUN}/log"),
+    ("GET /v1/runs/<run id>/log", "output_removed"): lambda c, _: c.get(f"/v1/runs/{OLD_RUN}/log"),
     ("GET /v1/runs/<run id>/log", "invalid_request"): lambda c, _: c.get(
         f"/v1/runs/{UNKNOWN_RUN}/log?from=0"
     ),
@@ -401,6 +414,9 @@ REFUSALS: dict[tuple[str, str], Provoke] = {
         f"/v1/runs/{UNKNOWN_RUN}/outputs/events"
     ),
     ("GET /v1/runs/<run id>/outputs/<output>", "unknown_output"): _output_not_kept,
+    ("GET /v1/runs/<run id>/outputs/<output>", "output_removed"): lambda c, _: c.get(
+        f"/v1/runs/{OLD_RUN}/outputs/patch"
+    ),
 }
 #: And for every error that belongs to no operation.
 ANY_PATH: dict[str, Provoke] = {
@@ -443,9 +459,12 @@ def test_every_documented_error_is_answered_with_its_status_and_code(
     answer = response.json()
     assert answer["code"] == error
     assert answer["error"]
-    assert set(answer) == {"error", "code"} | (
-        {"versions"} if error == "unknown_version" else set()
-    )
+    documented: dict[str, dict[str, object]] = {
+        "unknown_version": {"versions": ["v1"]},
+        "output_removed": {"removed_at": REMOVED_AT},
+    }
+    more = documented.get(error, {})
+    assert {name: answer[name] for name in set(answer) - {"error", "code"}} == more
 
 
 def test_a_method_a_path_does_not_have_is_told_all_it_has(client: TestClient) -> None:

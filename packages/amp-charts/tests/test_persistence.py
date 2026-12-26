@@ -125,3 +125,23 @@ def test_grafana_keeps_its_database_on_a_volume_with_one_writer() -> None:
     assert grafana["deploymentStrategy"] == {"type": "Recreate"}
     # Its ownership fix runs as root, which the namespace's Pod Security level refuses.
     assert grafana["initChownData"] == {"enabled": False}
+
+
+@pytest.mark.parametrize(
+    ("state", "days"), [({}, "90"), ({"runStore": {"keepOutputsDays": 0}}, "0")]
+)
+def test_the_sandbox_service_is_told_how_long_to_keep_large_outputs(
+    state: dict[str, Any], days: str
+) -> None:
+    """The 0 of ``./setup --keep-outputs forever`` must not turn into a default."""
+    images: dict[str, Any] = {"images": {"tag": "src-test"}, "kubeApiServer": {"endpoints": []}}
+    platform = Renderer(helm_binary(), state_values({**images, **state})).platform()
+    [service] = [
+        m
+        for m in platform
+        if (m["kind"], m["metadata"]["name"]) == ("Deployment", "amp-sandbox-service")
+    ]
+
+    [container] = service["spec"]["template"]["spec"]["containers"]
+
+    assert f"--keep-outputs-days={days}" in container["args"]

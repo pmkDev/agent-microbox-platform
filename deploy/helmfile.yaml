@@ -36,6 +36,9 @@ environments:
         # The commit of the checkout ./setup installs from (deploy/lib.sh, amp_source_commit),
         # for each run's factory state.
         ampCommit: ""
+        # How many days a run's large outputs are kept (./setup --keep-outputs); 0: for ever.
+        runStore:
+          keepOutputsDays: 90
         # Full mode's microVM backend (./setup --mode full): the KVM device plugin, the run
         # namespace's forwarder configuration and image egress, and the sandbox service's
         # backend. kvmGroup is the host's kvm GID (0: none).
