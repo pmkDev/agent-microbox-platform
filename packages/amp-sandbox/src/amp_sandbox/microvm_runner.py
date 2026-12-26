@@ -136,6 +136,10 @@ EVENT_SCHEMA_VERSION = 1
 
 _FORWARDER_WAIT_S = 60.0
 _STOP_TIMEOUT_S = 90.0
+#: How long a killed microbox and its box may take to be gone.
+_GONE_TIMEOUT_S = 10.0
+#: How much of its reason a ``microbox stop --all`` that failed gets into the run's error.
+_MAX_STOP_REASON = 500
 #: How long microbox lets a task run by default (its configuration.md, Default limits).
 MICROBOX_WALL_CLOCK_MS = 30 * 60 * 1000
 #: How often the runner looks whether the run is stopped.
@@ -786,6 +790,7 @@ class Runner:
         with contextlib.suppress(ProcessLookupError, PermissionError):
             os.killpg(process.pid, signal.SIGKILL)
         process.wait()
+        _wait_until_gone(process.pid)
         # Destroys every box this state directory knows, running or left over (INV-41).
         stopped = subprocess.run(  # noqa: S603 - microbox with fixed arguments
             [self.microbox, "stop", "--all", "--state-dir", str(self.state_dir), "--json"],
@@ -815,7 +820,8 @@ class Runner:
             self.outcome.finish(
                 "internal_error",
                 _EXIT_INTERNAL_ERROR,
-                f"{error}, but microbox stop --all exited {stopped.returncode}",
+                f"{error}, but microbox stop --all exited {stopped.returncode}:"
+                f" {_stop_reason(stopped)}",
                 self.elapsed_ms(),
             )
         elif limit_ms is None:
@@ -833,6 +839,42 @@ class Runner:
                 return self._resolve(events_file).read_bytes()
         written = sorted(self.events_dir.glob("*.jsonl"))
         return written[0].read_bytes() if written else b""
+
+
+def _wait_until_gone(group: int) -> None:
+    """Wait until the killed process group ``group`` has no process left, for
+    :data:`_GONE_TIMEOUT_S` at most.
+
+    A killed box takes some time to give back its memory, the longer the more it has used. Until
+    then its first thread has ended while another still holds the box's lock, and microsandbox
+    (0.8.4) refuses to destroy such a box: "cannot prove runtime ownership"."""
+    deadline = time.monotonic() + _GONE_TIMEOUT_S
+    while time.monotonic() < deadline:
+        # As the pod's first process, the runner is the box's parent once microbox is gone: an
+        # ended process is there until its parent asks for it.
+        with contextlib.suppress(ChildProcessError):
+            os.waitpid(-group, os.WNOHANG)
+        try:
+            os.killpg(group, 0)
+        except ProcessLookupError:
+            return
+        except PermissionError:
+            pass  # Still there.
+        time.sleep(0.01)
+
+
+def _stop_reason(stopped: "subprocess.CompletedProcess[bytes]") -> str:
+    """Why ``microbox stop --all`` failed, as one short line: what it says of each box, otherwise
+    the start of its stderr. It gets no secret and names boxes and paths only."""
+    failed = (_json_object(stopped.stdout) or {}).get("failed")
+    errors = [
+        str(cast(dict[str, object], box).get("error"))
+        for box in (cast(list[object], failed) if isinstance(failed, list) else [])
+        if isinstance(box, dict)
+    ]
+    text = "; ".join(errors) or stopped.stderr.decode("utf-8", errors="replace")
+    text = " ".join("".join(c if c.isprintable() else " " for c in text).split())
+    return text[:_MAX_STOP_REASON] or "it gave no reason"
 
 
 def _json_object(raw: bytes) -> dict[str, object] | None:
