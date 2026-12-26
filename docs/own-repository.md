@@ -33,7 +33,7 @@ The toolchains are agent-microbox's: a version works only if the pinned release 
 
 ## What has been tried, and what has not
 
-Tried on 2026-12-26 on a machine without KVM: the check box's own script ran all seven checks in a container without a network, limited to 2 CPUs and 4 GiB, with the packages prepared and installed by AMP's own code. All passed: 2078 Python tests, with 362 left out, the Rust workspace and the Worker's 89 tests. They took 834 of the 1620 seconds that a run with the default time limit leaves its checks. The samples taken during the run showed at most 4.8 GiB written and 0.8 GiB of memory in use, page cache not counted.
+Tried on 2026-12-26 on a machine without KVM: the check box's own script ran all seven checks in a container without a network, limited to 2 CPUs and 4 GiB, with the packages prepared and installed by AMP's own code. All passed: 2078 Python tests, with 362 left out, the Rust workspace and the Worker's 89 tests. They took 841 of the 1620 seconds that a run with the default time limit leaves its checks. The samples taken during the run showed at most 5.0 GiB written and 0.7 GiB of memory in use, page cache not counted.
 
 Not proven until the run of [#64](https://github.com/pmkDev/agent-microbox-platform/issues/64):
 
