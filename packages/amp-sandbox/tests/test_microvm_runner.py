@@ -631,6 +631,8 @@ def test_a_run_that_is_stopped_ends_its_box_and_keeps_its_events(
     assert [e["type"] for e in events] == ["run_started", "run_finished"]
     assert (events[1]["status"], events[1]["exit_code"]) == ("internal_error", 1)
     assert "stopped" in events[1]["error"]
+    # For the run's factory state.
+    assert events[0]["start_commit"] == bundle[1]
     assert document["patch"] == ""
 
 

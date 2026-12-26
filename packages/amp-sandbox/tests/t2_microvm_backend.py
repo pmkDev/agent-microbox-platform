@@ -1111,7 +1111,11 @@ class TestTimeLimitAndStop:
             assert httpx2.get(path).json()["status"] == "stopped"
             kept = log("outputs/log")
             events = parse_events(httpx2.get(f"{path}/outputs/events").content)
+            state = httpx2.get(f"{path}/outputs/factory_state").json()["state"]
         assert works(kept)
+        # What the box and the model traffic had reported before the stop.
+        assert [name for name in state if state[name]["value"] is None] == ["skills"], state
+        assert state["models"] == {"value": ["claude-haiku-5-5"]}
         # Its box was destroyed with the process recorder in it, and the log says so.
         assert (kept[-1]["type"], kept[-1]["source"]) == ("gap", "process_starts"), kept[-1]
         types = [event["type"] for event in events]

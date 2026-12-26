@@ -172,7 +172,10 @@ def _model_upstream(first: Upstream, last: Upstream) -> Value:
     if first.name is None or last.name is None:
         return _unknown("the platform did not name the key proxy's upstream")
     if first.leaving is not None or last.leaving is not None or first != last:
-        return _unknown("the key proxy's upstream was switched while the run went on")
+        return _unknown(
+            "a switch of the key proxy's upstream was not complete at the run's start or end, or"
+            " one was seen in between"
+        )
     return _known(first.name)
 
 
@@ -229,6 +232,10 @@ class FactoryState:
             _known(sorted(models.names)) if models.unknown is None else _unknown(models.unknown)
         )
         self._write({**box, "models": answered, "model_upstream": _model_upstream(*upstreams)})
+
+    def complete_without_a_box(self) -> None:
+        """Store the record of a run that was stopped before its turn: nothing of it ran."""
+        self._write({name: _unknown(_NO_BOX_REASON) for name in _OBSERVED})
 
     def _write(self, observed: Mapping[str, Value]) -> None:
         state = {

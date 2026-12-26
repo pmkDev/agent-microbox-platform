@@ -277,8 +277,8 @@ class _Run:
     factory_state: FactoryState | None = None
     #: Its box's events, once the box has reported.
     events: bytes = b""
-    #: The model upstream when a worker took the run.
-    upstream: Upstream = field(default_factory=Upstream)
+    #: The model upstream when a worker took the run; None: none has.
+    upstream: Upstream | None = None
     #: Its log could not be stored whole.
     log_lost: bool = False
     #: Of its agent's model requests, if any passed the PII service.
@@ -611,6 +611,9 @@ class _Runs:
             else run.log.models_answered()
         )
         try:
+            if run.upstream is None:
+                run.factory_state.complete_without_a_box()
+                return
             upstreams = (run.upstream, read_upstream(self._upstream_dir))
             run.factory_state.complete(run.events, status, models, upstreams)
         except Exception as error:

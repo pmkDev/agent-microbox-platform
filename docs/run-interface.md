@@ -220,7 +220,7 @@ Stored when the run has ended; `patch`, `events` and `summary` are there as soon
 
 ## Factory state
 
-The factory state is what determined how a run behaved, so that two runs can be compared. `GET /v1/runs/<run id>/outputs/factory_state` answers it, and `amp state <run id>` prints it, for every run: also one that was refused, failed, ran into its time limit or was killed. It is kept over a restart of the service, which forgets the run itself.
+The factory state is what determined how a run behaved, so that two runs can be compared. `GET /v1/runs/<run id>/outputs/factory_state` answers it, and `amp state <run id>` prints it, for every run: also one that was refused, failed, ran into its time limit, was stopped or was killed. It is kept over a restart of the service, which forgets the run itself.
 
 | Field | Meaning |
 |---|---|
@@ -239,21 +239,23 @@ Each part of `state` is an object with `value`. Where the value was not observed
 | `agent_image` | The image of the box, by digest. | The image agent-microbox verified for the run and boots its box from. |
 | `toolchains` | A list of `name`, `version` and `bundle` (by digest), sorted; empty when the run had none. | The bundles agent-microbox verified and copied into the box. |
 | `models` | The names of the models that answered, sorted; empty when none did. An answer without any content leaves no entry in the log, so its model is missing here. | The [answers](#the-run-log) in the run's model traffic. Unknown when that was not recorded completely. It is the name the answers carried, not proof of who answered: the mock model answers with the name it was asked for, which the agent chooses. `model_upstream` tells the two apart. |
-| `model_upstream` | The name of the key proxy's upstream, as in `GET /v1/upstream`: `mock`, `ollama` or `anthropic`. Also when the run made no model call. | The platform's own configuration, which no agent reaches, read at the run's start and end. Unknown when a switch was not complete at either moment, or [one was seen in between](#a-switch-during-a-run). |
+| `model_upstream` | The name of the key proxy's upstream, as in `GET /v1/upstream`: `mock`, `ollama` or `anthropic`. Also when the run made no model call. | The platform's own configuration, which no agent reaches, read at the run's start and end. Unknown when the files say at either moment that a switch is not complete, or when [one was seen in between](#a-switch-during-a-run). |
 | `agent_definition` | `name`, `image`, `profiles`, `secret_source` and `model`. | The deployed definition the run was given. Its `image` and `model` are what was asked for: what was used is in `agent_image` and `models`. |
 | `skills` | Always unknown for now. | AMP gives an agent no skills of its own, and does not see which ones it loads. A repository's skills are part of the start commit, an image's of the agent image. |
 | `start_commit` | The commit the box's workspace started from. | The commit that was checked out for the box. |
 
-In lite mode there is no microbox and nothing shows which image a container runs, so `microbox_version` and `agent_image` are unknown. A run that ends before its box reports, such as a killed one, has unknown values for what only the box knows. The check box of a run is not part of its factory state: it gets the same image and toolchains from the same release.
+In lite mode there is no microbox and nothing shows which image a container runs, so `microbox_version` and `agent_image` are unknown. A run whose box did not report, such as a killed one, has unknown values for what only the box knows. A run that is stopped keeps what its box had reported by then; one that is stopped before its turn had no box, and says so. What the caller asked of the single run, its task and its time limit, is not part of the state. The check box of a run is not part of its factory state: it gets the same image and toolchains from the same release.
 
 ### A switch during a run
 
-`model_upstream` is known only if the files that name the upstream were not written anew between the run's start and its end, so a switch away and back makes it unknown too. Two switches can stay unnoticed, because the service has only these files, which the cluster renews up to about a minute after a change:
+`model_upstream` is known only if the files that name the upstream were not written anew between the run's start and its end, so a switch away and back makes it unknown too. Some switches can stay unnoticed, because the service has only these files, which the cluster renews up to about a minute after a change:
 
 - one that has not reached the files when the run ends, or that went there and back before they were renewed;
-- one to real Claude that is still going on when the run starts: only a switch back is marked as not complete. Until `deploy/upstream.sh` says that real Claude is on, the mock model may still answer although the files name `anthropic`.
+- one that is still going on when the run starts and has no mark that says so. `deploy/upstream.sh` marks a switch back to the mock model and one with `claude-key`, but not one with `claude`, and `./setup --upstream mock` or `ollama` marks none. Until such a switch has ended, the key proxy's old pod may still answer, although the files name the new upstream.
 
-So switch while no run is going on, and start runs once `deploy/upstream.sh` has ended.
+A mark that a failed switch left behind makes `model_upstream` unknown for every run until a switch is complete.
+
+So switch while no run is going on, and start runs once `deploy/upstream.sh` or `./setup` has ended.
 
 ## The run log
 
