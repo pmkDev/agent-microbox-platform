@@ -63,3 +63,22 @@ The setup of the amendment above needs the admin role in an Anthropic organizati
 - **Only API keys** (`sk-ant-api...`). The login of a subscription (`sk-ant-oat...`) is refused, as the spec decides.
 
 What this changes in the consequences above: with one's own key switched on, the cluster's datastore on the machine's disk holds a real, long-lived credential, unencrypted. Whoever is root on the machine or may read Secrets in the namespace `amp` can take it and use it elsewhere until it is deleted at Anthropic. Switching back deletes the Secret, but does not wipe the disk ([limits](../limits.md#real-claude-limits)). The check for real keys fails while the key is stored, on purpose, and names its Secret.
+
+## Amendment 2026-12-26: the evidence of one run from the maintainer's machine
+
+Status: proposed with ticket [#123](https://github.com/pmkDev/agent-microbox-platform/issues/123); accepted when the maintainer merges it. The spec asks for the evidence ([spec: Acceptance](../spec/repository-runs.md#acceptance)), but does not say where the run takes place.
+
+With real Claude in a microVM, AMP is to solve a small ticket of its own repository, and the run is kept as evidence (ticket [#64](https://github.com/pmkDev/agent-microbox-platform/issues/64)). That run takes place on the maintainer's machine, with real Claude switched on as the amendment of 2026-12-23 describes.
+
+- **One exception, and only this one:** the evidence of #64's run may come from the maintainer's machine: its patch, check results, run log with process starts, summary, events and factory state. For this run, these sentences above do not hold:
+  - *Decision:* "Real-Claude evidence of full mode comes from a CI workflow, never from a recording on the developer machine."
+  - *Consequences:* "Real-Claude claims of full mode are reproduced by CI on a GitHub-hosted KVM runner."
+- **It is committed only under these conditions:**
+  - The run used the way without a stored key, `deploy/upstream.sh claude`.
+  - The maintainer has read every file for credentials and personal data first. The leak check of the CI evidence (`python -m amp_eval.evidence leak-check`) runs before that and does not replace it.
+  - The evidence says where it was made: on the maintainer's machine, not in CI, with the date, AMP's commit and the model. The README says the same wherever it shows the result.
+- **What does not change:** every other real-Claude claim of full mode comes from CI, scenario (d) included. No credential comes nearer to the evidence than before: the box holds a dummy, and the key proxy remains the only component that uses the real one.
+
+The alternative is this run in CI's evidence workflow. It would keep the rule whole and could be repeated by CI. But that workflow is made for scenario (d), with a fixed prompt, a small cost ceiling and a short run; it would need a task, a budget and a time limit of its own. It also would not show what the spec is about, AMP working on a real repository on the developer's machine.
+
+What this changes in the consequences above: for this one result, a reader has to trust the maintainer's record, because CI does not reproduce it.

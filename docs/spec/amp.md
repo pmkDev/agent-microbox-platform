@@ -293,7 +293,7 @@ Every building block ships its evidence as code: VHS tapes, Playwright shots, ev
 - **Terminal recordings:** VHS tapes in the evidence directory.
 - **UI shots and clips:** Playwright scripts with a fixed viewport, `deviceScaleFactor: 2` and seeded data.
 - **Manual items:** one phone screenshot of a Slack alert, and the demo video recorded with OBS from the scripted clips plus a live segment, with an English voice-over script in the repository. The video is uploaded as a README attachment, not committed.
-- **Real-Claude evidence of full mode** comes from a CI workflow on a GitHub-hosted KVM runner. It runs k3s with a slimmed stack (Langfuse Cloud instead of self-hosted) and federated credentials, runs scenario (d) and attaches the recordings.
+- **Real-Claude evidence of full mode** comes from a CI workflow on a GitHub-hosted KVM runner. It runs k3s with a slimmed stack (Langfuse Cloud instead of self-hosted) and federated credentials, runs scenario (d) and attaches the recordings. One run on AMP's own repository is the exception ([ADR-0006](../adr/0006-no-real-credential-on-developer-machine.md#amendment-2026-12-26-the-evidence-of-one-run-from-the-maintainers-machine)).
 
 ### Supply chain
 
