@@ -44,7 +44,7 @@ from pathlib import Path
 from typing import cast
 
 from amp_common.callers import ProgramsOnly
-from amp_common.ids import new_run_id
+from amp_common.ids import RUN_ID, new_run_id
 from amp_sandbox.backend import (
     AgentDefinition,
     BackendError,
@@ -69,6 +69,8 @@ from starlette.responses import JSONResponse, Response, StreamingResponse
 from starlette.routing import Mount, Route, Router
 
 from amp_sandbox_service.agents import load_agent_definitions
+from amp_sandbox_service.factory_state import OUTPUT as FACTORY_STATE
+from amp_sandbox_service.factory_state import FactoryState, ModelsAnswered, factory_state_key
 from amp_sandbox_service.interface import (
     EXCEPTION_HANDLERS,
     HOSTS,
@@ -80,6 +82,7 @@ from amp_sandbox_service.interface import (
 from amp_sandbox_service.repositories import REPOSITORY_TTL_S, Repositories
 from amp_sandbox_service.run_log import ModelTraffic, RunLog, collecting, start_of
 from amp_sandbox_service.storage import ObjectStore
+from amp_sandbox_service.upstream import Upstream, read_upstream
 
 _LOG = logging.getLogger(__name__)
 
@@ -109,6 +112,7 @@ _OUTPUT_TYPES = {
     "summary": "application/json",
     "log": "application/jsonl",
     "checks": "application/jsonl",
+    FACTORY_STATE: "application/json",
 }
 #: The version of the entries in the output ``checks``.
 _CHECKS_SCHEMA_VERSION = 1
@@ -262,12 +266,21 @@ class _Run:
             "log": None,
             "checks": None,
             "metadata": None,
+            FACTORY_STATE: None,
         }
     )
     #: From the moment a worker takes the run.
     log: RunLog | None = None
     #: What the checks came to, once they have run. Their output is only in the store.
     checks: list[dict[str, object]] = field(default_factory=lambda: [])
+    #: From the moment the run is accepted.
+    factory_state: FactoryState | None = None
+    #: Its box's events, once the box has reported.
+    events: bytes = b""
+    #: The model upstream when a worker took the run; None: none has.
+    upstream: Upstream | None = None
+    #: Its log could not be stored whole.
+    log_lost: bool = False
     #: Of its agent's model requests, if any passed the PII service.
     pii: PiiCounts | None = None
     #: The kill switch ended it; otherwise ``request.stopped`` says that a caller did.
@@ -316,11 +329,15 @@ class _Runs:
         repositories: Repositories,
         workers: int,
         model_traffic: ModelTraffic | None,
+        amp_commit: str,
+        upstream_dir: Path | None,
     ) -> None:
         self._backend = backend
         self._store = store
         self._repositories = repositories
         self._model_traffic = model_traffic
+        self._amp_commit = amp_commit
+        self._upstream_dir = upstream_dir
         self._runs: dict[str, _Run] = {}
         self._lock = threading.Lock()
         self._killed = False
@@ -332,6 +349,11 @@ class _Runs:
         with self._lock:
             if self._killed:
                 raise RefusedError(ErrorCode.PLATFORM_KILLED, _KILLED_MESSAGE)
+            request = submission.request
+            run.factory_state = FactoryState(
+                self._store, request.run_id, request.agent, self._amp_commit
+            )
+            run.outputs = {**run.outputs, FACTORY_STATE: run.factory_state.key}
             if run.repository_id is not None:
                 self._repositories.claim(run.repository_id)
             self._runs[run.request.run_id] = run
@@ -349,6 +371,8 @@ class _Runs:
     def output(self, run_id: str, name: str) -> bytes | Iterator[bytes]:
         """A stored output of a run; refused when there is no such run or output."""
         with self._lock:
+            if run_id not in self._runs and name == FACTORY_STATE:
+                return self._stored_factory_state(run_id)
             run = self._get(run_id)
             key = run.outputs.get(name) if name in _OUTPUT_TYPES else None
         if key is None:
@@ -356,6 +380,15 @@ class _Runs:
         if name == "log" and run.log is not None:
             return run.log.chunks()
         return self._store.get(key)
+
+    def _stored_factory_state(self, run_id: str) -> bytes:
+        """Of a run that a service before this one had: its record stays."""
+        if RUN_ID.fullmatch(run_id):
+            try:
+                return self._store.get(factory_state_key(run_id))
+            except KeyError:
+                pass
+        raise RefusedError(ErrorCode.UNKNOWN_RUN, "no such run")
 
     def log(self, run_id: str, start: int) -> bytes:
         """The run's log from the sequence number ``start`` on, as far as it goes by now."""
@@ -453,6 +486,7 @@ class _Runs:
     def _execute(self, run: _Run) -> None:
         # Whatever goes wrong: a run without a final status is waited for, for ever.
         status, error = RunStatus.INTERNAL_ERROR, "unexpected error"
+        run.upstream = read_upstream(self._upstream_dir)
         try:
             status, error = self._run_logged(run)
         finally:
@@ -478,6 +512,7 @@ class _Runs:
             with collecting(self._model_traffic, log, run.request.run_id):
                 ended = self._run(run)
         except Exception as error:
+            run.log_lost = True
             return RunStatus.INTERNAL_ERROR, f"cannot store the run log: {error}"
         with self._lock:
             run.outputs = {**run.outputs, "log": log.key}
@@ -500,6 +535,7 @@ class _Runs:
             return RunStatus.INTERNAL_ERROR, f"unexpected error: {error!r}"
         if outputs is None:
             return RunStatus.INTERNAL_ERROR, None
+        run.events = outputs.events
         try:
             self._store_outputs(run, outputs)
             # An agent that failed has no patch, and one without a change nothing to check.
@@ -565,8 +601,28 @@ class _Runs:
             run.checks = facts
             run.outputs = {**run.outputs, "checks": key}
 
+    def _record(self, run: _Run, status: RunStatus) -> None:
+        """Store what the run ran with, before its final status shows."""
+        if run.factory_state is None:
+            return
+        models = (
+            ModelsAnswered(unknown="the run's model traffic was not collected whole")
+            if run.log is None or run.log_lost
+            else run.log.models_answered()
+        )
+        try:
+            if run.upstream is None:
+                run.factory_state.complete_without_a_box()
+                return
+            upstreams = (run.upstream, read_upstream(self._upstream_dir))
+            run.factory_state.complete(run.events, status, models, upstreams)
+        except Exception as error:
+            # What was stored when the run was accepted stays, with unknown values.
+            _LOG.warning("run %s: cannot store its factory state: %r", run.request.run_id, error)
+
     def _finish(self, run: _Run, status: RunStatus, error: str | None) -> None:
         """Store how ``run`` ended, and only then show it."""
+        self._record(run, status)
         while True:
             ended = _ended(run, status, error)
             if run.outputs["metadata"] is not None or ended[0] in (STOPPED, KILLED):
@@ -604,13 +660,15 @@ def create_app(
     handover: Path | None = None,
     repository_ttl_s: float = REPOSITORY_TTL_S,
     run_log: ModelTraffic | None = None,
+    amp_commit: str = "",
 ) -> Starlette:
     """The sandbox service. Agent definitions come only from ``agents_file``. The key
-    proxy's active upstream is read from ``upstream_dir`` on every request. ``handover`` is
+    proxy's active upstream is read from ``upstream_dir`` on every request for it and at each
+    run's start and end. ``handover`` is
     the hand-over storage, a directory whose whole content is this service's and is removed
     at its start and end; without one, a temporary directory. ``run_log`` is where the run
     logs' entries about the model traffic come from; without one, each log says that they are
-    missing."""
+    missing. ``amp_commit`` is the commit of AMP that ``./setup`` installed this service from."""
     agents = load_agent_definitions(agents_file)
     temporary = tempfile.TemporaryDirectory(prefix="amp-handover-") if handover is None else None
     repositories = Repositories(
@@ -618,7 +676,7 @@ def create_app(
         backend.max_bundle_bytes,
         repository_ttl_s,
     )
-    runs = _Runs(backend, store, repositories, workers, run_log)
+    runs = _Runs(backend, store, repositories, workers, run_log, amp_commit, upstream_dir)
 
     async def announce_repository(request: Request) -> JSONResponse:
         repository_id = repositories.announce(parse_announcement(await _json_body(request)))
@@ -664,10 +722,8 @@ def create_app(
         return Response(entries, media_type=_OUTPUT_TYPES["log"])
 
     async def get_upstream(_: Request) -> JSONResponse:
-        # The name first: the kubelet replaces both files at once, so if a switch goes on in
-        # between, `leaving` is only missing when the switch is complete.
-        name = _upstream_field(upstream_dir, "name")
-        return JSONResponse({"name": name, "leaving": _upstream_field(upstream_dir, "leaving")})
+        upstream = read_upstream(upstream_dir)
+        return JSONResponse({"name": upstream.name, "leaving": upstream.leaving})
 
     async def kill(_: Request) -> JSONResponse:
         return JSONResponse(await run_in_threadpool(runs.kill))
@@ -720,13 +776,3 @@ async def _json_body(request: Request) -> object:
     except (ValueError, RecursionError) as error:
         # ValueError: not JSON, not UTF-8, or a number with too many digits.
         raise RefusedError(ErrorCode.INVALID_JSON, "the body must be JSON") from error
-
-
-def _upstream_field(directory: Path | None, field: str) -> str | None:
-    """``field`` of the mounted ConfigMap; None when it is not there, never a guess."""
-    if directory is None:
-        return None
-    try:
-        return (directory / field).read_text(encoding="utf-8").strip() or None
-    except (OSError, UnicodeDecodeError):
-        return None

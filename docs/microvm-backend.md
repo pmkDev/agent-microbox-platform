@@ -1,6 +1,6 @@
 # microVM backend (full mode)
 
-Status: implemented, with its T2 green on a GitHub-hosted runner with KVM ([`t2-microvm-backend`](https://github.com/pmkDev/agent-microbox-platform/actions/runs/51873482735), 2026-12-26: `./setup --mode full` with scenarios (a), (b) and (d), 55 of 55 T2 tests, the NetworkPolicies, `./teardown`; evidence in [`docs/evidence/microvm-backend/`](evidence/microvm-backend/)). A run took 12 to 15 s there, box setup and the image pull included. A run with a toolchain and a short check took about 30 s, both boxes included. Spec: [Components](spec/amp.md#components), [seam 2](spec/amp.md#seams); [ADR-0003](adr/0003-two-sandbox-backends.md), [ADR-0004](adr/0004-kvm-pod-non-agent-uid.md), [ADR-0011](adr/0011-kvm-device-plugin-runtime-default-profiles.md), [ADR-0012](adr/0012-microvm-run-pods-fetch-their-image.md).
+Status: implemented, with its T2 green on a GitHub-hosted runner with KVM ([`t2-microvm-backend`](https://github.com/pmkDev/agent-microbox-platform/actions/runs/51885337491), 2026-12-26: `./setup --mode full` with scenarios (a), (b) and (d), 56 of 56 T2 tests, the NetworkPolicies, `./teardown`; evidence in [`docs/evidence/microvm-backend/`](evidence/microvm-backend/)). A run took 12 to 15 s there, box setup and the image pull included. A run with a toolchain and a short check took about 30 s, both boxes included. Spec: [Components](spec/amp.md#components), [seam 2](spec/amp.md#seams); [ADR-0003](adr/0003-two-sandbox-backends.md), [ADR-0004](adr/0004-kvm-pod-non-agent-uid.md), [ADR-0011](adr/0011-kvm-device-plugin-runtime-default-profiles.md), [ADR-0012](adr/0012-microvm-run-pods-fetch-their-image.md).
 
 Each run is one Kubernetes Job in namespace `amp-runs` whose pod runs agent-microbox v0.2.0 (pinned and signed) with the forwarder. A run whose repository names [checks](repository-config.md#checks) gets a second Job after it, whose pod has no forwarder ([ADR-0019](adr/0019-checks-in-a-second-sandbox.md)). The box is the boundary; everything here only sets it up and carries its outputs out.
 
@@ -64,7 +64,13 @@ k3s's own storage class, local-path, does not fit: it gives every claim a direct
 
 ### Event file
 
-microbox's own, with one change: every record's `run_id` is AMP's run id (the sandbox service names runs, and the exporter files a run under it), and microbox's id moves to `microbox_run_id`. Both are additive; `schema_version` stays 1. When the runner ends a run itself (its UID guard, a failed checkout, no forwarder, the wall-clock limit), it writes the records microbox would have written, `limit_reached` and `run_finished`, with `"recorded_by": "amp-microvm-runner"`.
+microbox's own, with these changes, for which `schema_version` stays 1:
+
+- Every record's `run_id` is AMP's run id (the sandbox service names runs, and the exporter files a run under it), and microbox's id moves to `microbox_run_id`.
+- `run_started` has `start_commit`, the commit the runner checked out for the box. The run's [factory state](run-interface.md#factory-state) takes it from there.
+- Where the runner made a commit with limits for microbox, `project_policy` names the start commit as `commit` and the made one as `microbox_commit` ([above](#the-repository-config)).
+
+When the runner ends a run itself (its UID guard, a failed checkout, no forwarder, the wall-clock limit), it writes the records microbox would have written, `limit_reached` and `run_finished`, with `"recorded_by": "amp-microvm-runner"`.
 
 ### Wall-clock limit
 

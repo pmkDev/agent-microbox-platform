@@ -24,6 +24,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Protocol, cast
 
+from amp_sandbox_service.factory_state import ModelsAnswered
 from amp_sandbox_service.processes import ProcessTree
 from amp_sandbox_service.storage import ObjectStore
 
@@ -134,6 +135,9 @@ class RunLog:
         self._lock = threading.Lock()
         #: Where each entry ends in the stored log.
         self._ends: list[int] = []
+        #: The models that answered, and why they may not be all.
+        self._models: set[str] = set()
+        self._models_unknown: str | None = None
         store.put(self.key, b"")
 
     def add(self, entries: Sequence[Entry]) -> None:
@@ -153,10 +157,30 @@ class RunLog:
                 for sequence, entry in enumerate(entries, len(self._ends) + 1)
             ]
             self._store.append(self.key, b"".join(lines))
+            for entry in entries:
+                self._note_model(entry)
             end = self._ends[-1] if self._ends else 0
             for line in lines:
                 end += len(line)
                 self._ends.append(end)
+
+    def _note_model(self, entry: Entry) -> None:
+        kind = entry.get("type")
+        if kind in _ANSWERS:
+            model = entry.get("model")
+            if isinstance(model, str):
+                self._models.add(model)
+            else:
+                self._models_unknown = "an answer of the run did not name its model"
+        elif kind == "gap" and entry.get("source") == MODEL_TRAFFIC:
+            self._models_unknown = (
+                "the run's model traffic was not recorded completely: see the gaps in its log"
+            )
+
+    def models_answered(self) -> ModelsAnswered:
+        """The models that the answers in the log came from."""
+        with self._lock:
+            return ModelsAnswered(tuple(self._models), self._models_unknown)
 
     def gap(self, source: str, text: str) -> None:
         """Say that entries of ``source`` are missing here, or can be."""
@@ -182,6 +206,8 @@ class RunLog:
             yield self._store.read(self.key, begin, min(begin + PAGE_BYTES, size))
 
 
+#: The entries that are (parts of) a model's answer.
+_ANSWERS = frozenset({"model_message", "model_thinking", "tool_call"})
 #: What :meth:`RunLog.gap` names.
 MODEL_TRAFFIC = "model_traffic"
 PROCESS_STARTS = "process_starts"

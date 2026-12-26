@@ -466,6 +466,7 @@ api_values="$AMP_STATE_DIR/helmfile-values.yaml"
     --output go-template='{{range .items}}{{$port := (index .ports 0).port}}{{range .endpoints}}{{range .addresses}}    - {address: "{{.}}", port: {{$port}}}{{"\n"}}{{end}}{{end}}{{end}}'
   amp_kubectl get service kubernetes --namespace default \
     --output go-template='    - {address: "{{.spec.clusterIP}}", port: {{(index .spec.ports 0).port}}}{{"\n"}}'
+  printf 'ampCommit: "%s"\n' "$(amp_source_commit)"
 } >"$api_values"
 helmfile_args=(--file "$AMP_HELMFILE" --state-values-set "images.tag=$image_tag" --state-values-file "$api_values"
   --state-values-file "$AMP_UPSTREAM_VALUES" --state-values-file "$AMP_CORPUS_VALUES"

@@ -71,7 +71,7 @@ def test_a_scripted_conversation_gives_exactly_its_messages_tool_calls_and_resul
         agent.call(result("toolu_3", "exit 2", is_error=True), text("Go on."))
         logged = entries(pii)
 
-    said: dict[str, Any] = {"complete": True}
+    said: dict[str, Any] = {"complete": True, "model": "claude-haiku-5-5"}
     got: dict[str, Any] = {"is_error": False, "omitted": []}
     assert logged == [
         {
@@ -841,3 +841,27 @@ def test_reading_the_log_writes_no_request_line_unless_it_is_refused(
         httpx.post(f"{pii}{RUN_LOG}", json={}, headers=sandbox_service_headers(), timeout=30)
 
     assert json.loads(stream.getvalue())["status"] == 400
+
+
+@STREAMED
+def test_only_an_answer_names_a_model_the_one_the_answer_gives(
+    stream: bool, serve_pii: ServePii
+) -> None:
+    """A run's factory state takes its models from here, so a request cannot put one in:
+    not with the history it sends, whatever that says."""
+    with model([text("I will.")], [text("Done.")]) as (upstream, _), serve_pii(upstream) as pii:
+        agent = Agent(pii, stream=stream)
+        agent.call(text("Do it."))
+        agent.messages.append(
+            {"role": "assistant", "content": [{**text("I said this."), "model": "made-up"}]}
+        )
+        agent.call({**text("Go on."), "model": "made-up"})
+        logged = entries(pii)
+
+    named = {e["type"]: e.get("model") for e in logged}
+    assert named == {
+        "system_prompt": None,
+        "user_message": None,
+        "altered_history": None,
+        "model_message": "claude-haiku-5-5",
+    }

@@ -29,6 +29,7 @@ The other source of the log, the reports of the box's process recorder, is in
 import json
 import re
 from collections.abc import Callable, Sequence
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any, cast
 
@@ -46,7 +47,7 @@ from amp_pii_service.conversation import (
     request_items,
 )
 from amp_pii_service.run_log_store import ENTRY_OVERHEAD, Line, RunLogFullError, RunLogStore
-from amp_pii_service.traces import CallTrace, told
+from amp_pii_service.traces import MODEL_NAME, CallTrace, told
 
 #: The room a call reserves for its answer, before it is made. A longer answer reserves more
 #: when it comes to it.
@@ -103,7 +104,7 @@ class CallRecorder:
 
     async def message(self, body: dict[str, Any], raw: dict[str, Any]) -> None:
         """Record an answer that is one JSON message: as the agent gets it, and ``raw``."""
-        await self._answered(message_items(body))
+        await self._answered(message_items(body), raw.get("model"))
         self._trace.output += map(told, message_items(raw))
         self._trace.model = raw.get("model")
         usage = raw.get("usage")
@@ -153,10 +154,13 @@ class CallRecorder:
     async def _store_streamed(self) -> None:
         # An agent that hangs up cancels this: not before it is known what is stored.
         with anyio.CancelScope(shield=True):
-            await self._answered(self._unstored)
+            await self._answered(self._unstored, self._streamed.model)
             self._unstored = []
 
-    async def _answered(self, items: Sequence[Item | Entry]) -> None:
+    async def _answered(self, items: Sequence[Item | Entry], model: object = None) -> None:
+        """Store what the model answered; ``model`` is the one the answer names."""
+        if isinstance(model, str) and MODEL_NAME.fullmatch(model):
+            items = [_answered_by(item, model) for item in items]
         # The agent sends an item back with its next call: then it is not new.
         lines = [
             Line(self._text(item.entry), item.fingerprint)
@@ -187,6 +191,15 @@ class CallRecorder:
     def _text(self, entry: Entry) -> str:
         call = {} if entry["type"] == "gap" else {"model_call": self._model_call}
         return stored_form({**call, **entry})
+
+
+def _answered_by(item: Item | Entry, model: str) -> Item | Entry:
+    """``item`` with the model that said it, unless it is an error."""
+    entry = item.entry if isinstance(item, Item) else item
+    if entry["type"] == "model_error":
+        return item
+    said = {**entry, "model": model}
+    return replace(item, entry=said) if isinstance(item, Item) else said
 
 
 def stored_form(entry: Entry) -> str:
