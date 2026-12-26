@@ -329,6 +329,8 @@ def test_a_running_run_is_never_touched_however_it_ends(
         store.status = lambda: str(client.get(path).json()["status"])
         client.post("/v1/runs", json=body)
         soon(begun.exists)
+        # As while the service writes an output.
+        (folder / ".partial-abcd1234").write_text("half")
         before = tree(folder)
         for _ in range(5):
             store.looked_again()
@@ -352,6 +354,7 @@ def test_a_running_run_is_never_touched_however_it_ends(
     # What it stored last was stored before the first deletion.
     assert set(store.deleted_while) == {status}
     assert not (folder / "log.jsonl").exists()
+    assert not (folder / ".partial-abcd1234").exists()
 
 
 def test_a_run_that_starts_while_the_cleanup_works_is_not_touched(
@@ -405,6 +408,9 @@ def test_a_run_whose_service_crashed_is_kept_its_whole_time_and_then_cleaned_up(
     """Its record says ``running`` for ever, but nothing of it runs: a service works on a run
     store alone, and destroys the sandboxes it finds when it starts."""
     young, old = incomplete(store_dir, aged(89)), incomplete(store_dir, aged(91))
+    for folder in (young, old):
+        # It was killed while it wrote an output.
+        (folder / ".partial-abcd1234").write_text("diff")
     before = tree(young)
     record = (old / "run.json").read_bytes()
     store = Watched(store_dir)
@@ -453,6 +459,8 @@ def test_nothing_but_a_run_s_own_large_outputs_is_deleted(
     (odd / "patch.diff").symlink_to(elsewhere / "patch.diff")
     (odd / "checks.jsonl").symlink_to(elsewhere / "checks.jsonl")
     fill(odd / "log.jsonl")
+    (odd / ".partial-link").symlink_to(elsewhere / "patch.diff")
+    fill(odd / ".partial-folder")
     (odd / "patch.diff.orig").write_text("x")
     before, outside = tree(store_dir), tree(elsewhere)
     old = runs / aged(204)
@@ -520,6 +528,74 @@ def test_a_deletion_that_fails_is_tried_again_and_holds_up_no_other_run(
     with service(store=Failing(store_dir)):
         soon(lambda: not (first / "patch.diff").exists() and not (second / "log.jsonl").exists())
         soon(lambda: not (first / "log.jsonl").exists())
+
+
+@pytest.mark.parametrize("last", range(6))
+def test_a_removal_cut_off_anywhere_is_recorded_and_completed(
+    service: Service, store_dir: Path, body: dict[str, object], last: int
+) -> None:
+    """The service dies after ``last`` changes to the store; the next one does the rest."""
+    run_id = aged(91)
+    recorded(service, body, run_id)
+    folder = store_dir / "runs" / run_id
+    (folder / ".partial-abcd1234").write_text("half")
+    before = tree(folder)
+    died = threading.Event()
+
+    class Dying(FilesystemObjectStore):
+        changes = 0
+
+        def _change(self) -> None:
+            if self.changes == last:
+                died.set()
+                raise OSError("the service is gone")
+            self.changes += 1
+
+        def put(self, key: str, data: bytes) -> None:
+            self._change()
+            super().put(key, data)
+
+        def delete(self, key: str) -> None:
+            self._change()
+            super().delete(key)
+
+    with service(store=Dying(store_dir)):
+        soon(lambda: died.is_set() or "output_removed_at" in (folder / "checks.jsonl").read_text())
+    between = tree(folder)
+    if any(between.get(name) != before[name] for name in ("patch.diff", "log.jsonl")):
+        assert "removed.json" in between
+
+    with service():
+        soon(lambda: "output_removed_at" in (folder / "checks.jsonl").read_text())
+
+    after = tree(folder)
+    assert after.keys() == before.keys() - {"patch.diff", "log.jsonl", ".partial-abcd1234"} | {
+        "removed.json"
+    }
+    assert after["removed.json"] == between.get("removed.json", after["removed.json"])
+    assert json.loads(after["checks.jsonl"].splitlines()[0])["output"] == ""
+
+
+def test_checks_that_cannot_be_written_do_not_hold_up_the_larger_outputs(
+    service: Service, store_dir: Path, body: dict[str, object]
+) -> None:
+    """On a disk so full that only the small record fits."""
+    run_id = aged(91)
+    recorded(service, body, run_id)
+    folder = store_dir / "runs" / run_id
+    checks = (folder / "checks.jsonl").read_bytes()
+
+    class AlmostFull(FilesystemObjectStore):
+        def put(self, key: str, data: bytes) -> None:
+            if key.endswith("checks.jsonl"):
+                raise OSError("No space left on device")
+            super().put(key, data)
+
+    with service(store=AlmostFull(store_dir)):
+        soon(lambda: not (folder / "patch.diff").exists())
+        soon(lambda: not (folder / "log.jsonl").exists())
+
+    assert (folder / "checks.jsonl").read_bytes() == checks
 
 
 def test_nothing_is_deleted_that_could_not_be_recorded(service: Service, store_dir: Path) -> None:
