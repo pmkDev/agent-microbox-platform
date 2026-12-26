@@ -420,6 +420,38 @@ def test_a_run_whose_packages_are_refused_says_that_it_had_no_box(
         assert state[name]["unknown"] == "the run ended before a box was started", name
 
 
+class MicroboxRefuses(Microbox):
+    """agent-microbox itself refuses the packages: after its image check, before the box."""
+
+    def collect(self, sandbox: SandboxId) -> RunOutputs:
+        outputs = super().collect(sandbox)
+        reason = "the packages folder has a link"
+        events = [json.loads(line) for line in outputs.events.splitlines()]
+        kept = [e for e in events if e["type"] in ("run_started", "image_verified")]
+        kept.append({**kept[-1], "type": "packages_rejected", "reason": reason})
+        ended = dataclasses.replace(
+            outputs.summary, status=RunStatus.PACKAGES_REJECTED, error=reason
+        )
+        return dataclasses.replace(
+            outputs,
+            summary=ended,
+            patch=b"",
+            events="".join(json.dumps(e) + "\n" for e in kept).encode(),
+        )
+
+
+def test_a_run_whose_packages_agent_microbox_refuses_had_no_box_either(
+    tmp_path: Path, run_body: dict[str, object]
+) -> None:
+    with service(tmp_path, backend=MicroboxRefuses(Box())) as client:
+        run_id = started(client, run_body)
+        assert ended(client, run_id)["status"] == "packages_rejected"
+        state = record(client, run_id)["state"]
+
+    for name in ("start_commit", "agent_image", "toolchains"):
+        assert state[name]["unknown"] == "the run ended before a box was started", name
+
+
 class Held(Microbox):
     """Starts no box before it is let go."""
 
