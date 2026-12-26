@@ -142,7 +142,7 @@ $keys
 
 Subject:         system:serviceaccount:amp:amp-key-proxy
 Audience:        https://api.anthropic.com
-Token lifetime:  900 seconds
+Token lifetime:  1 hour (Anthropic caps it: 20 minutes at most)
 
 A new cluster has new keys: then replace the keys of the issuer you registered with the
 ones above. The federation rule, the service account and the IDs stay as they are.

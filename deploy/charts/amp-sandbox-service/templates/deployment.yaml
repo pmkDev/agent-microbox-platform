@@ -42,6 +42,7 @@ spec:
             - --agents=/etc/amp-sandbox/agents.toml
             - --store-dir=/var/lib/amp-sandbox/runs
             - --upstream-dir=/etc/amp-upstream
+            - {{ printf "--amp-commit=%s" (default "" .Values.ampCommit) | quote }}
             - --handover-dir=/var/lib/amp-sandbox/handover
             - --pii-service={{ .Values.piiService.url }}
             - --pii-token-file=/var/run/secrets/amp/pii/token

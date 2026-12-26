@@ -82,6 +82,12 @@ def main(argv: list[str] | None = None) -> None:
         help="this service's token for the PII service, read again for every request",
     )
     parser.add_argument(
+        "--amp-commit",
+        default="",
+        help="the commit of AMP this service was installed from, for each run's factory state"
+        " (./setup names it; a suffix +changes says that the checkout had uncommitted changes)",
+    )
+    parser.add_argument(
         "--wall-clock-limit",
         type=float,
         default=1800.0,
@@ -135,6 +141,7 @@ def main(argv: list[str] | None = None) -> None:
             upstream_dir=args.upstream_dir,
             handover=args.handover_dir,
             run_log=run_log,
+            amp_commit=args.amp_commit,
         )
     except ConfigError as error:
         parser.exit(2, f"amp-sandbox-service: {error}\n")

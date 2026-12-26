@@ -13,7 +13,7 @@ deploy/upstream.sh mock       # back to the mock model, from either
 deploy/upstream.sh identity   # this cluster's identity, for the setup at Anthropic
 ```
 
-Status: both switches, their refusals and the way back are tested without an account, in CI up to Anthropic's own refusal of made-up IDs and of a made-up key ([what is proven](#what-is-proven)). **A run with real Claude on a local cluster has not been recorded yet**: without a stored key it needs the setup below (ticket [#72](https://github.com/pmkDev/agent-microbox-platform/issues/72)), with an API key a real one.
+Status: both switches, their refusals and the way back are tested without an account, in CI up to Anthropic's own refusal of made-up IDs and of a made-up key ([what is proven](#what-is-proven)). The way without a stored key has run with real Claude on the reference machine, WSL2, on 2026-12-25 and 26 ([record](https://github.com/pmkDev/agent-microbox-platform/issues/72#issuecomment-8086634783)). A run with a real API key has not been recorded yet.
 
 ## With your own API key
 
@@ -22,7 +22,7 @@ Status: both switches, their refusals and the way back are tested without an acc
 3. Run something, e.g. the coding scenario as in [step 5 below](#the-one-time-setup-at-anthropic).
 4. `deploy/upstream.sh mock` switches back and removes the key from the cluster. **If you do not need the key any more, delete it in the Console**: only that ends it.
 
-**Why it is the less secure way:** the key is valid until you delete it, and while it is switched on it is on this machine's disk, unencrypted, in the cluster's datastore. Whoever is root on the machine or administrator of the cluster can read it and use it anywhere, and switching back does not wipe the disk ([limits](limits.md#real-claude-limits)). The way without a stored key has a token that is worthless after 15 minutes.
+**Why it is the less secure way:** the key is valid until you delete it, and while it is switched on it is on this machine's disk, unencrypted, in the cluster's datastore. Whoever is root on the machine or administrator of the cluster can read it and use it anywhere, and switching back does not wipe the disk ([limits](limits.md#real-claude-limits)). The way without a stored key has a token that is worthless after 20 minutes.
 
 What AMP does about the rest:
 
@@ -38,7 +38,7 @@ The test call is free and says nothing about credit: a key whose workspace canno
 
 For the way without a stored key.
 
-You need the admin role in your Anthropic organization and a running platform (`./setup`). About ten minutes.
+You need the admin role in your Anthropic organization, a running platform (`./setup`) and [uv](https://docs.astral.sh/uv/) for the `amp` command. About ten minutes.
 
 1. **Print the cluster's identity.**
 
@@ -50,21 +50,31 @@ You need the admin role in your Anthropic organization and a running platform (`
 
 2. **A workspace with a limit.** In the [Claude Console](https://platform.claude.com) create a workspace, e.g. `amp-local`, and set its monthly spend limit to **$20**. This limit is what bounds a mistake: AMP itself has no cost ceiling locally.
 
-3. **Issuer, service account and rule.** On [Workload identity](https://platform.claude.com/keys/workload-identity) choose **Connect workload**, then the **Kubernetes** tile, and enter:
+3. **Issuer, service account and rule**, in this order (the Console as of 2026-12-25):
 
-   | Field | Value |
-   |---|---|
-   | Issuer name | `amp-local` |
-   | Issuer URL | as printed, `https://kubernetes.default.svc.cluster.local` |
-   | JWKS source | **inline**, with the printed keys (the `[...]` line) |
-   | Service account | a new one, e.g. `amp-local`, member of the workspace `amp-local` |
-   | Subject | `system:serviceaccount:amp:amp-key-proxy`, exactly, without a `*` |
-   | Audience | `https://api.anthropic.com` |
-   | Workspace | `amp-local` only |
-   | Scope | `workspace:developer` |
-   | Token lifetime | 900 seconds |
+   - **Issuer.** On [Workload identity](https://platform.claude.com/keys/workload-identity) register an issuer:
 
-   Keep the single-use check of identity tokens (`check_jti`) on, as it is by default. Do not reuse the issuer or a rule of the CI workflows ([evals](evals.md#the-maintainers-one-time-setup), [CI evidence](ci-evidence.md#the-maintainers-one-time-setup)): with a rule of its own, local access can be disabled on its own.
+     | Field | Value |
+     |---|---|
+     | Name | `amp-local` |
+     | Issuer | as printed, `https://kubernetes.default.svc.cluster.local` |
+     | JWKS source | change it from OIDC discovery to **inline**, with the printed keys (the `[...]` line) |
+     | Enforce single-use tokens | on, as it is by default |
+     | Maximum token lifetime | 1 hour, as it is by default |
+
+   - **Service account.** On [Service accounts](https://platform.claude.com/keys/service-accounts) create `amp-local`. Then choose **Add to workspace** there: `amp-local`, with the role Workspace Developer. Until then the rule cannot select that workspace. The account also stays in the workspace Default, which cannot be changed and does no harm: the rule decides.
+   - **Rule.** On Workload identity create a federation rule:
+
+     | Field | Value |
+     |---|---|
+     | Rule name, issuer, service account | `amp-local` |
+     | Subject pattern | `system:serviceaccount:amp:amp-key-proxy`, exactly, without a `*` |
+     | Expected audience | `https://api.anthropic.com` |
+     | Workspaces | `amp-local` only: **remove Default**, or the $20 limit does not hold |
+     | OAuth scope | `workspace:developer` |
+     | Token lifetime | 1 hour. Anthropic caps it at twice what is left of the cluster's identity token, so 20 minutes at most. 10 minutes would leave no margin for [renewing it](#lifetimes) |
+
+   Do not reuse the issuer or a rule of the CI workflows ([evals](evals.md#the-maintainers-one-time-setup), [CI evidence](ci-evidence.md#the-maintainers-one-time-setup)): with a rule of its own, local access can be disabled on its own.
 
 4. **The IDs** go into `local/claude.env`: the rule (`fdrl_...`), the organization (a UUID, under Settings, Organization) and the service account (`svac_...`). The workspace (`wrkspc_...`) only if the rule covers more than one.
 
@@ -78,7 +88,9 @@ You need the admin role in your Anthropic organization and a running platform (`
    deploy/upstream.sh mock
    ```
 
-   The same scenario cost less than one cent in [CI](ci-evidence.md#what-the-first-real-runs-showed).
+   Without uv, the CLI image that `./setup` built does the same: `docker images localhost/amp/cli` shows its tag, then `docker run --rm --network host localhost/amp/cli:<tag> --url http://127.0.0.1:8080 run coding-task --agent claude-code`.
+
+   The same scenario cost less than one cent here and in [CI](ci-evidence.md#what-the-first-real-runs-showed).
 
 `deploy/upstream.sh claude` changes nothing before it has checked the file, and names every ID that is missing. If Anthropic refuses the IDs or the identity, gives no token within three minutes or does not accept the token for the API, the mock model stays or comes back, and the command says so. Anthropic answers a refusal without a reason; the [authentication history](https://platform.claude.com/keys/workload-identity?tab=history) names it.
 
@@ -133,11 +145,11 @@ This is about the way without a stored key; where [your own API key](#with-your-
 
 ### Lifetimes
 
-Anthropic accepts each identity token once, and its own token lives for the shorter of the rule's 900 seconds and twice what is left of the identity token. The kubelet replaces the identity token after about eight of its ten minutes. The refresher asks for the next Anthropic token two minutes before the old one expires; if the kubelet has no new identity token yet, it waits for it and does not present the old one again. If the refresher's container restarts, the key proxy goes on with the token it has. After the machine slept, the token may have expired: the refresher notices within seconds and asks for a new one as soon as the kubelet has a new identity token, a minute or two after waking (on WSL2 only once Windows has corrected the clock; otherwise up to 13 minutes).
+Anthropic accepts each identity token once, and its own token lives for the shorter of the rule's hour and twice what is left of the identity token: 20 minutes at most. The kubelet replaces the identity token after about eight of its ten minutes. The refresher asks for the next Anthropic token two minutes before the old one expires; if the kubelet has no new identity token yet, it waits for it and does not present the old one again. If the refresher's container restarts, the key proxy goes on with the token it has. After the machine slept, the token may have expired: the refresher notices within seconds and asks for a new one as soon as the kubelet has a new identity token, a minute or two after waking (on WSL2 only once Windows has corrected the clock; otherwise up to 18 minutes).
 
 ## Plan credits
 
-Whether the monthly API credits of a Max or Team plan cover federated tokens is **not known yet**. Anthropic's pages (read on 2026-12-23) say that all Claude API usage in the Console organization linked to the plan draws from the credits ([API credits](https://platform.claude.com/docs/en/about-claude/api-credits-for-subscribers)), and that `claude -p` is covered with an API key of that organization ([support article](https://support.claude.com/en/articles/17154008-api-credits-for-max-and-team-plans)); neither names federated tokens. To find out: note the balance under Promotional credits on the Console's Billing page, run the coding scenario, and compare. Then replace this paragraph with the result (ticket [#72](https://github.com/pmkDev/agent-microbox-platform/issues/72)).
+Whether the monthly API credits of a Max, Ultra or Team plan cover federated tokens is **not known**. The runs of ticket [#72](https://github.com/pmkDev/agent-microbox-platform/issues/72) could not show it: the maintainer saw no promotional credits in the Console, and its Cost page shows what the runs cost, not what paid for them. Anthropic's pages (read again on 2026-12-26) say that covered usage in the Console organization linked to the plan draws from the credits ([API credits](https://platform.claude.com/docs/en/about-claude/api-credits-for-subscribers)), and that the Agent SDK and `claude -p` are covered with an API key of that organization ([support article](https://support.claude.com/en/articles/17154008-api-credits-for-max-and-team-plans)); neither names federated tokens. To find out with a linked plan: compare the Promotional credits on the Console's [Billing page](https://platform.claude.com/spending/billing) before and after some runs. One run of the coding scenario costs about a third of a cent.
 
 ## What is proven
 
@@ -151,4 +163,4 @@ Whether the monthly API credits of a Max or Team plan cover federated tokens is 
 | Only the key proxy's pod mounts that Secret, and Helm renders no key | T1 on the rendered chart, `packages/amp-charts/tests/test_key_proxy_federation.py` |
 | In a real cluster Anthropic refuses a made-up key (401), and the mock model stays. With a stand-in that accepts one dummy key, the coding scenario and the key hunt pass in microVMs, and the key is in no log, event, run output, API object, process or file; switching back removes it | T2, the mock path of the [CI evidence workflow](ci-evidence.md#the-mock-path) |
 | Anthropic accepts a real API key this way, and a run with it works | **not yet**: needs a real key |
-| Anthropic accepts a local cluster's identity, and the coding scenario runs with real Claude | **not yet**: needs the setup above ([#72](https://github.com/pmkDev/agent-microbox-platform/issues/72)) |
+| Anthropic accepts a local cluster's identity, and the coding scenario runs with real Claude: right after the switch, after renewed tokens, and after the machine slept for almost seven hours (a new token about a minute after waking); then back to the mock model without a real key left | By hand on the reference machine, 2026-12-25 and 26 ([record](https://github.com/pmkDev/agent-microbox-platform/issues/72#issuecomment-8086634783)); no automatic test |

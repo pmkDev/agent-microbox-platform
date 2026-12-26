@@ -44,6 +44,7 @@ amp-sandbox-service --agents agents.toml --store-dir runs/ [--backend fake|conta
                     [--microvm-config FILE]                       # --backend microvm (in the cluster, its own token)
                     [--pii-service URL --pii-token-file FILE]     # where the run log comes from
                     [--handover-dir DIR]                          # the hand-over storage; --backend microvm needs it
+                    [--amp-commit COMMIT]                         # AMP's commit, for each run's factory state
 ```
 
 Agent definitions come only from the `--agents` file (the ConfigMap in the cluster). Every key but `model` is required and no other is allowed; a bad file stops startup.
@@ -60,9 +61,9 @@ model = "claude-haiku-5-5"      # optional
 
 It serves the [run interface](run-interface.md): its operations, statuses and errors are described there. The interface has a version (`/v1`), and it is the boundary to every caller ([ADR-0015](adr/0015-versioned-run-interface.md)).
 
-The model upstream it names comes from the files `name` and `leaving` in `--upstream-dir`, in the cluster the ConfigMap `amp-key-proxy-upstream`.
+The model upstream it names comes from the files `name` and `leaving` in `--upstream-dir`, in the cluster the ConfigMap `amp-key-proxy-upstream`. It also reads them at each run's start and end, for the run's [factory state](run-interface.md#a-switch-during-a-run).
 
-Outputs are stored under `runs/<run id>/` (`patch.diff`, `events.jsonl`, `summary.json`, `log.jsonl`, `checks.jsonl`) through the `ObjectStore` interface: in memory, or on a filesystem, in the cluster a volume (not MinIO, which exists only with monitoring; spec revision of 2026-12-20). Beside them, `run.json` holds AMP's run metadata, `{"amp_run_metadata": 1, "run_id", "scenario", "agent", "status"}`, and `"pii": {"model_requests", "detections"}` for a run whose model requests went through the PII service (the microVM backend's and, locally, the container backend's: counts only, never a value or an entity type; the exporter's PII detection rate): the event file and the summary stay agent-microbox's, so neither the scenario nor AMP's status enters its event schema (the microVM backend's one change, AMP's run id in `run_id` with microbox's in `microbox_run_id`, is described [there](microvm-backend.md#event-file)). In the cluster the store directory is a PersistentVolumeClaim the exporter mounts read-only. Object keys that could leave the store (`..`, absolute, empty segments) are refused. Runs are executed on worker threads (2 by default); stopping the service destroys every sandbox.
+Outputs are stored under `runs/<run id>/` (`patch.diff`, `events.jsonl`, `summary.json`, `log.jsonl`, `checks.jsonl`, `factory-state.json`) through the `ObjectStore` interface: in memory, or on a filesystem, in the cluster a volume (not MinIO, which exists only with monitoring; spec revision of 2026-12-20). Beside them, `run.json` holds AMP's run metadata, `{"amp_run_metadata": 1, "run_id", "scenario", "agent", "status"}`, and `"pii": {"model_requests", "detections"}` for a run whose model requests went through the PII service (the microVM backend's and, locally, the container backend's: counts only, never a value or an entity type; the exporter's PII detection rate): the event file and the summary stay agent-microbox's, so neither the scenario nor AMP's status enters its event schema (the few fields that the microVM backend changes or adds are described [there](microvm-backend.md#event-file)). In the cluster the store directory is a PersistentVolumeClaim the exporter mounts read-only. Object keys that could leave the store (`..`, absolute, empty segments) are refused. Runs are executed on worker threads (2 by default); stopping the service destroys every sandbox.
 
 `--wall-clock-limit` is the time limit of a run whose caller names none, 1800 seconds by default. It and a caller's [`time_limit_seconds`](run-interface.md#starting-a-run) are at most 3600. `POST /v1/runs/<run id>/stop` [stops one run](run-interface.md#stopping-a-run).
 
@@ -82,6 +83,7 @@ amp [--url URL] run --agent NAME --workspace REPO --base COMMIT --task CMD [--sc
 amp [--url URL] run forbidden-host|key-hunt|coding-task [--workspace REPO --base COMMIT] [--result-file F]
 amp [--url URL] runs                 # run id, status (and whether checks did not pass), scenario (- for none), agent, task
 amp [--url URL] follow RUN_ID [--json]
+amp [--url URL] state RUN_ID
 amp [--url URL] stop RUN_ID
 amp [--url URL] branch RUN_ID [--repository PATH] [--branch NAME] [--accept-failed-checks]
 amp [--url URL] kill [--release] [--kubectl CMD]
@@ -92,6 +94,8 @@ amp [--url URL] kill [--release] [--kubectl CMD]
 When the repository names [checks](repository-config.md#checks), `amp run` prints a line on stderr for each when the run has ended, `amp: check tests: failed (3.1 s, exit 1): python3 -m unittest`, and the last 100 lines of what a check printed that did not pass. **It exits with 0 only when the agent succeeded and every check passed**, with 20 when the agent succeeded and a check did not pass, and otherwise with the agent's exit code. The patch is kept either way.
 
 `amp follow RUN_ID` shows what a run does while it does it: its [run log](run-interface.md#the-run-log), everything from the start, whenever you join, and then each new entry within about two seconds, until the run ends. Then it exits as `amp run` does for the run's result. Below each tool call stand the programs it started, as a tree with exit codes and times; more than three of the same program below one parent are one line. Programs of the run itself, and those whose tool call is not certain, stand under headings of their own. A program that is still running after two seconds is shown so, and its end later. At most 20 lines of each text and 60 lines of programs are shown at a time; `--json` prints every entry whole, one JSON object per line. What the agent, the model and the files say cannot act on the terminal: control characters are shown as escapes. Interrupting it (exit 130) does not end the run.
+
+`amp state RUN_ID` prints what the run ran with, its [factory state](run-interface.md#factory-state), as JSON; `diff` of two runs' shows what differed. The record is stored when the run is accepted and again when it ends, and is served also for a run that a service before this one had.
 
 `amp run --time-limit MINUTES` gives the agent more or less time than the 30 minutes a run has by default, up to 60, setup of its box included. The checks get the same time once more. In full mode, a limit of more than 30 minutes can cost a patch that changes `.microbox.toml` ([limits](limits.md#microvm-backend-limits)).
 

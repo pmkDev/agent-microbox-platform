@@ -260,6 +260,12 @@ def _take_in(
         raise
 
 
+def head_commit(git_dir: Path) -> str:
+    """The commit that is checked out in ``git_dir``."""
+    limit = _Limit(MAX_READ_SECONDS, "reading the checked-out commit", None)
+    return _output(git_dir, "rev-parse", "--verify", "HEAD", limit=limit).decode().strip()
+
+
 def read_start_file(
     git_dir: Path,
     commit: str,

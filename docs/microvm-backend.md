@@ -77,7 +77,13 @@ k3s's own storage class, local-path, does not fit: it gives every claim a direct
 
 ### Event file
 
-microbox's own, with one change: every record's `run_id` is AMP's run id (the sandbox service names runs, and the exporter files a run under it), and microbox's id moves to `microbox_run_id`. Both are additive; `schema_version` stays 1. When the runner ends a run itself (its UID guard, a failed checkout, no forwarder, the wall-clock limit), it writes the records microbox would have written, `limit_reached` and `run_finished`, with `"recorded_by": "amp-microvm-runner"`.
+microbox's own, with these changes, for which `schema_version` stays 1:
+
+- Every record's `run_id` is AMP's run id (the sandbox service names runs, and the exporter files a run under it), and microbox's id moves to `microbox_run_id`.
+- `run_started` has `start_commit`, the commit the runner checked out for the box. The run's [factory state](run-interface.md#factory-state) takes it from there.
+- Where the runner made a commit with limits for microbox, `project_policy` names the start commit as `commit` and the made one as `microbox_commit` ([above](#the-repository-config)).
+
+When the runner ends a run itself (its UID guard, a failed checkout, no forwarder, the wall-clock limit), it writes the records microbox would have written, `limit_reached` and `run_finished`, with `"recorded_by": "amp-microvm-runner"`.
 
 ### Wall-clock limit
 

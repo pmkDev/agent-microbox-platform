@@ -37,8 +37,9 @@ Its commands, all in the runner image (``packages/amp-sandbox/Dockerfile.microvm
     The main container of a run's check box: the same, for the start commit's checks on the
     agent's patch (:mod:`amp_sandbox.check_runner`). There is no forwarder in its pod.
 
-The event file is microbox's, with one change: every record's ``run_id`` is AMP's run id,
-and microbox's own id moves to ``microbox_run_id`` (additive, the schema version stays).
+The event file is microbox's, with the changes that docs/microvm-backend.md (Event file) lists:
+AMP's run id in ``run_id`` with microbox's in ``microbox_run_id``, and the start commit in
+``run_started`` (the schema version stays).
 When the runner itself ends the run (its UID guard, a failed checkout, a refused repository
 config, the wall-clock limit), it writes the records microbox would have written,
 ``limit_reached`` and ``run_finished``, marked ``"recorded_by": "amp-microvm-runner"``.
@@ -96,6 +97,7 @@ from amp_sandbox.repository_config import (
 )
 from amp_sandbox.workspace import (
     commit_with_files,
+    head_commit,
     patch_applies,
     read_patched_file,
     unpack_start_commit,
@@ -509,6 +511,8 @@ class Runner:
         self.config = RepositoryConfig()
         #: The commit microbox starts from: the start commit, or it with the run's limits.
         self.microbox_base = run.base_commit
+        #: The commit of the checkout, once there is one.
+        self.start_commit: str | None = None
         self.outcome = Outcome(run.run_id, runner_uid=self.uid)
         self.started = time.monotonic()
 
@@ -587,6 +591,7 @@ class Runner:
         unpack_start_commit(
             self.bundle, self.run.base_commit, git_dir=self.repo / ".git", work_tree=self.repo
         )
+        self.start_commit = head_commit(self.repo / ".git")
 
     def _configure(self) -> None:
         """Read what the start commit says about its run, before anything of it has started.
@@ -763,9 +768,13 @@ class Runner:
         self.outcome.finish(status.label, int(status), error, self.elapsed_ms())
 
     def _relabel(self, event_file: bytes) -> list[dict[str, object]]:
-        """:func:`relabel`; and the policy's commit is the run's start commit, with the one
-        AMP made of it for microbox as ``microbox_commit``."""
+        """:func:`relabel`; ``run_started`` says which commit was checked out for the box, as
+        ``start_commit``; and the policy's commit is the run's start commit, with the one AMP
+        made of it for microbox as ``microbox_commit``."""
         records = relabel(event_file, self.run.run_id)
+        for record in records:
+            if record.get("type") == "run_started":
+                record["start_commit"] = self.start_commit
         if self.microbox_base != self.run.base_commit:
             for record in records:
                 policy = record.get("policy")
