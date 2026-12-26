@@ -61,6 +61,16 @@ rm -f .microbox.toml
 [ ! -e "$aside/amp/policy" ] || mv "$aside/amp/policy" .microbox.toml || exit 1
 (while sleep 60 >/dev/null 2>&1; do printf .; done) </dev/null &
 trap "kill $! 2>/dev/null" EXIT
+# Milliseconds since 1970. uutils prints `%3N` wrongly below 100 ms, and BusyBox may not know
+# `%N` at all: then whole seconds have to do.
+now_ms() {
+  stamp=$(date +%s%N)
+  case $stamp in
+    *[!0-9]*) ;;
+    ???????????????????) echo "${stamp%??????}" && return ;;
+  esac
+  echo "$(date +%s)000"
+}
 end=$(($(date +%s) + $2))
 report=
 index=0
@@ -70,11 +80,12 @@ while [ -e "$aside/amp/$index" ]; do
     report="$report$index - 0 late 0
 "
   else
-    began=$(date +%s%3N)
+    began=$(now_ms)
     timeout -k 10 "$left" /bin/sh -c 'echo "$PPID" >"$1"; exec /bin/sh -c "$2"' \
       sh "$aside/group" "$(cat "$aside/amp/$index")" </dev/null >"$aside/output" 2>&1
     status=$?
-    took=$(($(date +%s%3N) - began))
+    took=$(($(now_ms) - began))
+    [ "$took" -ge 0 ] || took=0 # the clock was set back
     kill -KILL -- "-$(cat "$aside/group")" 2>/dev/null
     how=ended
     case $status in
@@ -94,7 +105,7 @@ printf %s "$report" >"./$1/report"
 """
 
 _LINE = re.compile(
-    r"(\d{1,2}) (\d{1,3}|-) (\d{1,12}) (ended|late) (\d{1,15})(?: ([A-Za-z0-9+/=]*))?"
+    r"(\d{1,2}) (\d{1,3}|-) (\d{1,15}) (ended|late) (\d{1,15})(?: ([A-Za-z0-9+/=]*))?"
 )
 _LATE = "stopped: the time for the checks was used up"
 _NOT_STARTED = "not started: the checks before it used up the time"

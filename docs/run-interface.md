@@ -172,7 +172,7 @@ The start commit's [repository config](repository-config.md#checks) can name che
 | `command` | The command that ran, as the start commit has it. |
 | `result` | One of the [results](#results). |
 | `exit_code` | The command's exit code, `null` when it did not end by itself. |
-| `duration_ms` | How long it ran. |
+| `duration_ms` | How long it ran, by the clock of the check box: whole seconds where its `date` knows no `%N`, and too short, at least 0, if that clock was set back meanwhile. |
 | `error` | Why it has no exit code, a sentence for people; otherwise `null`. |
 
 What a check printed is in the [output](#outputs) `checks`.
