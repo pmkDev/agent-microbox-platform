@@ -76,6 +76,9 @@ def patch_branch(
     if run["status"] == "running":
         raise PatchBranchError(f"run {run_id} has not ended yet")
     if run["outputs"].get("patch") is None:
+        if run.get("outputs_removed_at") is not None:
+            # The service says whether there was one, and when it was removed.
+            accepted(http.get(f"{RUN_INTERFACE}/runs/{run_id}/outputs/patch"))
         raise PatchBranchError(f"run {run_id} has no patch (status: {run['status']})")
     start = str(run["base_commit"])
     if _COMMIT.fullmatch(start) is None:

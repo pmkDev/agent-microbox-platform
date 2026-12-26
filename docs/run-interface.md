@@ -71,15 +71,15 @@ Anything else that a caller could notice needs version 2: a field, a status or a
 | `POST /v1/runs` | [Starts a run](#starting-a-run). | 202 | `run_id`, `status` | `invalid_json`, `body_too_large`, `invalid_request`, `unknown_repository`, `platform_killed` |
 | `GET /v1/runs` | Lists the runs the service knows, oldest first. | 200 | An array of [runs](#a-run) | none |
 | `GET /v1/runs/<run id>` | Reads one run. | 200 | A [run](#a-run) | `unknown_run` |
-| `GET /v1/runs/<run id>/log` | Reads the [run log](#the-run-log), also while the run goes on. | 200 | The [entries](#the-run-log) | `unknown_run`, `invalid_request` |
-| `GET /v1/runs/<run id>/outputs/<output>` | Fetches an output of a run. | 200 | The [output](#outputs) itself | `unknown_run`, `unknown_output` |
+| `GET /v1/runs/<run id>/log` | Reads the [run log](#the-run-log), also while the run goes on. | 200 | The [entries](#the-run-log) | `unknown_run`, `invalid_request`, `output_removed` |
+| `GET /v1/runs/<run id>/outputs/<output>` | Fetches an output of a run. | 200 | The [output](#outputs) itself | `unknown_run`, `unknown_output`, `output_removed` |
 | `POST /v1/runs/<run id>/stop` | [Stops](#stopping-a-run) one running run and leaves every other alone. | 202 | `run_id`, `status` | `unknown_run`, `run_ended` |
 | `GET /v1/upstream` | Names the model upstream, to show before a run starts: with real Claude a run costs money. | 200 | `name`, `leaving` | none |
 | `POST /v1/kill` | Ends every running run, destroys every sandbox and starts no new run until the release. | 200 | `killed_runs`, `destroyed_sandboxes` | none |
 | `POST /v1/kill/release` | Lets runs start again. | 200 | `released` | none |
 
 - **Starting:** the accepted run's `status` is always `running`.
-- **Known runs:** today the service forgets its runs when it restarts, so it knows those since its last start. Only a run's [factory state](#factory-state) is still answered.
+- **Known runs:** today the service forgets its runs when it restarts, so it knows those since its last start. Only a run's [factory state](#factory-state) is still answered, and that its [large outputs were removed](#removed-outputs).
 - **Upstream:** `name` is `mock`, `ollama` or `anthropic`, and `null` when the service cannot tell. `leaving` is `anthropic` while a switch back from real Claude is not complete, so real Claude may still answer and cost money; otherwise `null`.
 - **Kill:** `killed_runs` holds the ids of the ended runs, `destroyed_sandboxes` is a number, `released` is always `true`. The killed state is the service's memory: a restart of its pod releases it (the key proxy's [switch](sandbox-service.md#amp) stays).
 
@@ -144,7 +144,8 @@ The example runs against the [scenario workspace](../GLOSSARY.md), at its pinned
 | `exit_code` | The status as agent-microbox's exit code, `null` while the run is `running`. |
 | `error` | Why the run did not succeed, a sentence for people; `null` when there is nothing to say. |
 | `checks` | What the repository's own [checks](#checks) came to, in the order of the repository config. An empty array until they have ended, which is shortly before the run's `status` changes, and when none ran. |
-| `outputs` | For each of `patch`, `events`, `summary`, `log`, `checks`, `factory_state` and `metadata`, `null` when the run has not kept it (yet), otherwise where AMP stores it. That place is AMP's own: a caller only asks whether it is `null` and fetches the [output](#outputs) by its name. |
+| `outputs` | For each of `patch`, `events`, `summary`, `log`, `checks`, `factory_state` and `metadata`, `null` when the run has not kept it (yet), otherwise where AMP stores it. That place is AMP's own: a caller only asks whether it is `null` and fetches the [output](#outputs) by its name. `patch` and `log` are `null` again once they are [removed](#removed-outputs). |
+| `outputs_removed_at` | When the run's large outputs were [removed](#removed-outputs), in UTC; `null` while it has them all. |
 
 ### Statuses
 
@@ -214,9 +215,19 @@ Stored when the run has ended; `patch`, `events` and `summary` are there as soon
 | `summary` | `application/json` | The run summary, the facts of agent-microbox's `run_finished` event, `schema_version` 1. |
 | `log` | `application/jsonl` | The whole [run log](#the-run-log), `schema_version` 1. Of every run that got as far as its sandbox, also of one that failed, was stopped or was killed. |
 | `factory_state` | `application/json` | What the run ran with: its [factory state](#factory-state), `schema_version` 1. Of every run, from the moment it is accepted, and also after a restart of the service. |
-| `checks` | `application/jsonl` | One entry for each of the run's [checks](#checks), with the fields it has there and `schema_version` (1), `run_id`, `output` (what the command printed on stdout and stderr, as text: its end, when it is long) and `omitted_bytes` (how much is missing before that). Only when checks ran. |
+| `checks` | `application/jsonl` | One entry for each of the run's [checks](#checks), with the fields it has there and `schema_version` (1), `run_id`, `output` (what the command printed on stdout and stderr, as text: its end, when it is long) and `omitted_bytes` (how much is missing before that). Only when checks ran. What they printed can be [removed](#removed-outputs) later: then `output` is empty, `omitted_bytes` counts all of it, and `output_removed_at` says when. |
 
 `metadata` is AMP's own record for the exporter and is not served; what a caller needs of it is in the run.
+
+### Removed outputs
+
+The platform deletes the large outputs of a run 90 days after it was accepted, or after the time its [operator set](setup.md#how-long-outputs-are-kept): the `patch`, the `log` and what the [checks](#checks) printed. That is final. It never happens to a run that has not ended, and everything else stays: the run's `status` and `checks`, and the outputs `events`, `summary`, `factory_state` and `checks`, the last without what was printed.
+
+- **The run says so:** `outputs_removed_at` is the time, and `patch` and `log` are `null` in `outputs`. A run that had nothing to remove has no such time.
+- **Asking for one of them** is refused with `output_removed`, whose third field `removed_at` is the time, as is reading the log with `GET /v1/runs/<run id>/log`. An output that the run never had is `unknown_output`, as before.
+- **After a restart of the service,** which forgets its runs, both still answer `output_removed`. Of such a run, `GET /v1/runs/<run id>` answers `unknown_run`, whose `error` names the time.
+
+A caller that needs a patch or a log for longer fetches it before.
 
 ## Factory state
 
@@ -328,7 +339,7 @@ The recording is complete when the log has no `gap` with the source `process_sta
 
 ## Errors
 
-Every refusal is a JSON object with `error`, a sentence for people, and `code`, which does not change within a version. Only `unknown_version` has a third field, `versions`.
+Every refusal is a JSON object with `error`, a sentence for people, and `code`, which does not change within a version. Two have a third field: `unknown_version` has `versions`, and `output_removed` has `removed_at`.
 
 | Code | HTTP status | When |
 |---|---|---|
@@ -347,5 +358,6 @@ Every refusal is a JSON object with `error`, a sentence for people, and `code`, 
 | `unknown_repository` | 404 | No handed-over repository with this id is waiting: it was never announced or uploaded, has its run already, or has expired. |
 | `platform_killed` | 503 | The platform is killed; runs start again after `POST /v1/kill/release`. |
 | `unknown_run` | 404 | The service knows no run with this id. For the output `factory_state`: no run with this id ever had one. |
-| `unknown_output` | 404 | There is no output of this name, or this run does not have it (any more). |
+| `unknown_output` | 404 | There is no output of this name, or this run does not have it. |
+| `output_removed` | 404 | The run had this output, and it was [removed](#removed-outputs) because the run is old; `removed_at` says when. |
 | `run_ended` | 409 | The run to stop has already ended; `error` names its status. |
