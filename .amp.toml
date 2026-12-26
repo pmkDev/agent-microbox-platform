@@ -7,6 +7,9 @@ lockfiles = [
     "docs/evidence/playwright/package-lock.json",
 ]
 
+# No Renovate line: these are the versions that agent-microbox's release has as toolchains, not
+# the newest ones. Rust and Python have to be those the repository builds with (rust-toolchain.toml,
+# .python-version).
 [toolchains]
 python = "3.13.18"
 rust = "1.97.0"
@@ -26,7 +29,7 @@ rust-lint = "cargo clippy --locked --all-targets -- -D warnings"
 rust-tests = "cargo test --locked"
 # A box has the files of a commit and no .git; some tests ask git which files there are.
 # --leave-out: language models (detector), helm, and Postgres and Redis in Docker.
-# --ignore and --deselect: a browser, promtool, Docker.
+# --ignore and --deselect: a browser, promtool, Docker, the models, pgrep.
 python-tests = '''
 { [ -e .git ] || { git init --quiet && git add --all; }; } &&
 PYTHONPATH=$(printf '%s\n' "$PWD"/packages/*/src | paste -sd:) pytest \
@@ -39,7 +42,8 @@ PYTHONPATH=$(printf '%s\n' "$PWD"/packages/*/src | paste -sd:) pytest \
   --deselect=packages/amp-pii-service/tests/test_run_log_store.py::test_a_full_redis_does_all_that_frees_memory_and_stores_nothing_by_halves \
   --deselect=packages/amp-pii-service/tests/test_run_log_store.py::test_what_is_counted_is_at_least_what_redis_uses \
   --deselect=packages/amp-pii-service/tests/test_server.py::test_allowing_unscanned_media_is_logged_as_a_warning_at_startup \
-  --deselect=packages/amp-pii-service/tests/test_server.py::test_no_warning_is_logged_when_unscanned_media_is_refused
+  --deselect=packages/amp-pii-service/tests/test_server.py::test_no_warning_is_logged_when_unscanned_media_is_refused \
+  --deselect=packages/amp-sandbox/tests/test_lite_setup.py::test_setup_replaces_a_worker_whose_sidecar_guard_is_gone
 '''
 
 [limits]

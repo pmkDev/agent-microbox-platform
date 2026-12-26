@@ -32,7 +32,7 @@ select = ["E", "W", "F", "I", "B", "UP", "S", "N", "SIM", "PT", "RUF"]
 
 [tool.pyright]
 # crates/ holds the Python tests that drive the Rust hops through the conformance suite.
-include = ["packages", "crates"]
+include = ["packages", "crates", "conftest.py"]
 pythonVersion = "3.13"
 typeCheckingMode = "strict"
 venvPath = "."

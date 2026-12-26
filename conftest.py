@@ -1,5 +1,7 @@
 """What every test run of this repository has."""
 
+from typing import cast
+
 import pytest
 
 
@@ -15,7 +17,7 @@ def pytest_addoption(parser: pytest.Parser) -> None:
 
 
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
-    names = set(config.getoption("leave_out"))
+    names = set(cast(list[str], config.getoption("leave_out")))
     kept: list[pytest.Item] = []
     left: list[pytest.Item] = []
     for item in items:
