@@ -88,7 +88,7 @@ cd agent-microbox-platform
 ./setup
 ```
 
-`./setup` is a guided wizard: it checks the machine and every prerequisite before it installs anything and names what is missing, asks for the mode (full when KVM works), installs k3s, builds and imports the images, applies the platform with one `helmfile apply`, and verifies it with the PII round trip, an alert test and a run of every scenario. After each step it says what now runs and how to look at it, and it ends with how to reach the platform. `./teardown` removes everything again.
+`./setup` is a guided wizard: it checks the machine and every prerequisite before it installs anything and names what is missing, asks for the mode (full when KVM and AppArmor work), installs k3s, builds and imports the images, applies the platform with one `helmfile apply`, and verifies it with the PII round trip, an alert test and a run of every scenario. After each step it says what now runs and how to look at it, and it ends with how to reach the platform. `./teardown` removes everything again.
 
 ```sh
 ./setup --mode lite              # containers instead of microVMs (no KVM needed)
@@ -101,7 +101,7 @@ Machine sizes, timings, the prerequisites on Linux and every step: [docs/setup.m
 
 ### Windows 11 with WSL2
 
-Install Ubuntu 24.04 in WSL2, enable systemd and nested virtualization (for `/dev/kvm`), then continue as on Linux. The three settings, step by step: [docs/setup.md](docs/setup.md#windows-11-with-wsl2).
+Install Ubuntu 24.04 in WSL2, enable systemd and nested virtualization (for `/dev/kvm`), turn on AppArmor for full mode, then continue as on Linux. Step by step: [docs/setup.md](docs/setup.md#windows-11-with-wsl2).
 
 ### Which model answers
 
@@ -113,7 +113,7 @@ The mock model, until you switch. There are three ways, and `deploy/upstream.sh`
 | **You need** | nothing | the admin role in an Anthropic organization, about ten minutes once | an [API key](https://platform.claude.com/settings/keys) |
 | **Cost** | none | every run costs money | every run costs money |
 | **Switch on** | `deploy/upstream.sh mock` | `deploy/upstream.sh claude` | `deploy/upstream.sh claude-key`, which asks for the key |
-| **Real credential on your machine** | none | a token valid for 15 minutes, in memory only | **the key itself, on disk in the cluster, valid until you delete it: the less secure way** |
+| **Real credential on your machine** | none | a token valid for 20 minutes at most, in memory only | **the key itself, on disk in the cluster, valid until you delete it: the less secure way** |
 | **Switching back** (`deploy/upstream.sh mock`) | | removes the token | removes the key from the cluster; delete it at Anthropic too if you do not need it any more |
 
 In all three only the key proxy uses the credential; agents see a dummy. The steps, what to do when a switch fails, and what has been tried with a real account so far: [docs/real-claude.md](docs/real-claude.md).

@@ -43,7 +43,7 @@ In Ubuntu, `/etc/wsl.conf` (k3s needs systemd):
 systemd=true
 ```
 
-Then `wsl --shutdown` in PowerShell, start Ubuntu again, and continue as on Linux. Without nested virtualization, or on a CPU without it, `./setup` offers lite mode only and says why.
+Then `wsl --shutdown` in PowerShell, start Ubuntu again, turn on [AppArmor](#apparmor-in-wsl2) for full mode, and continue as on Linux. Without nested virtualization, or on a CPU without it, `./setup` offers lite mode only and says why.
 
 #### AppArmor in WSL2
 

@@ -187,7 +187,7 @@ Every building block ships its evidence as code: VHS tapes, Playwright shots, ev
 ### Setup and teardown
 
 - `./setup` and `./teardown` are bash scripts, because they must run before anything else is installed. They are checked with `shellcheck` in CI.
-- `./setup` checks, in order: KVM (device present, user in `kvm`, opens read-write), machine size, tools, then the mode choice. It installs k3s, applies the cluster with one `helmfile apply`, creates placeholder secrets, runs the scenario catalog as a smoke test, and writes the results under the evidence directory.
+- `./setup` checks, in order: KVM (device present, user in `kvm`, opens read-write) and AppArmor, machine size, tools, then the mode choice. It installs k3s, applies the cluster with one `helmfile apply`, creates placeholder secrets, runs the scenario catalog as a smoke test, and writes the results under the evidence directory.
 - `./setup` is idempotent: every step checks its target state first.
 - The Ollama step is offered when a GPU is found. Ollama runs on the host (WSL2 or Linux), outside k3s. Ollama listens only on the k3s pod-network gateway (`cni0`), which pods reach and the LAN does not; the key proxy reaches it there, and its NetworkPolicy allows exactly that endpoint.
 - In full mode, the Job pod runs microbox as a UID that differs from the guest agent UID (e.g. 10001). A test fails the deployment otherwise.

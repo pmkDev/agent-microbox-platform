@@ -88,7 +88,7 @@ def test_full_mode_stops_before_it_changes_anything_without_apparmor(
     assert "[failed] full mode is not possible" in done.stdout, done.stdout
     assert problem in done.stdout
     assert "docs/setup.md#apparmor-in-wsl2" in done.stdout
-    assert not (tmp_path / "state" / "mode").exists()
+    assert not (tmp_path / "state").exists()
 
 
 def test_without_apparmor_and_without_a_wish_lite_mode_is_the_default(tmp_path: Path) -> None:
