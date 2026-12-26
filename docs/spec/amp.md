@@ -41,7 +41,7 @@ Around that path:
 
 A public live demo on Cloudflare runs a fixed scenario catalog started by buttons. It has per-visitor limits, a daily spend cap and a kill switch.
 
-Every building block ships its evidence as code: VHS tapes, Playwright shots, event files and eval reports, re-rendered on change. Real-Claude evidence of full mode is produced by a CI workflow.
+Every building block ships its evidence as code: VHS tapes, Playwright shots, event files and eval reports, re-rendered on change. Real-Claude evidence of full mode is produced by a CI workflow, with the one exception that [ADR-0006](../adr/0006-no-real-credential-on-developer-machine.md#amendment-2026-12-26-the-evidence-of-one-run-from-the-maintainers-machine) names.
 
 ## User Stories
 

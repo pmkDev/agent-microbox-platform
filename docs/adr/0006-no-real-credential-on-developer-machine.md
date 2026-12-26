@@ -66,7 +66,7 @@ What this changes in the consequences above: with one's own key switched on, the
 
 ## Amendment 2026-12-26: the evidence of one run from the maintainer's machine
 
-Status: proposed with ticket [#123](https://github.com/pmkDev/agent-microbox-platform/issues/123); accepted when the maintainer merges it. The spec asks for the evidence ([spec: Acceptance](../spec/repository-runs.md#acceptance)), but does not say where the run takes place.
+Status: proposed with ticket [#123](https://github.com/pmkDev/agent-microbox-platform/issues/123); accepted when the maintainer merges it. The spec asks for the evidence ([spec: Acceptance](../spec/repository-runs.md#acceptance)) without saying where the run takes place; its [test layers](../spec/repository-runs.md#layers-and-prior-art) put real Claude in the evidence workflow, and this one run is an exception to that too.
 
 With real Claude in a microVM, AMP is to solve a small ticket of its own repository, and the run is kept as evidence (ticket [#64](https://github.com/pmkDev/agent-microbox-platform/issues/64)). That run takes place on the maintainer's machine, with real Claude switched on as the amendment of 2026-12-23 describes.
 
