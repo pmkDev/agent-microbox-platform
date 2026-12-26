@@ -10,14 +10,25 @@ from collections.abc import Generator
 from contextlib import contextmanager
 from typing import Any, cast
 
+import httpx
 import pytest
 from amp_conformance import serve_asgi
 from amp_mock_model import create_app as create_mock_app
+from amp_pii_service.app import PROCESS_RECORDS
 from amp_pii_service.detection import Finding
 from amp_pii_service.langfuse_traces import LangfuseRunTracer
 from amp_pii_service.pseudonyms import PATTERN
-from amp_pii_service.testing import Recorder, ServePii, recording
-from amp_pii_service.testing.run_log import RUN, Agent, entries, result, text, wait_until
+from amp_pii_service.testing import Recorder, ServePii, forwarder_headers, recording
+from amp_pii_service.testing.run_log import (
+    RUN,
+    Agent,
+    bash,
+    entries,
+    model,
+    result,
+    text,
+    wait_until,
+)
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
 PLANTED = ("Erika Mustermann", "erika.mustermann@example.com", "+49 30 12345678")
@@ -260,3 +271,42 @@ def test_a_run_goes_on_and_is_logged_while_langfuse_is_unreachable(serve_pii: Se
         tracer.shutdown()
 
     assert [e["text"] for e in logged] == ["One.", "Two."]
+
+
+def test_command_lines_are_in_the_log_and_never_sent_to_langfuse(serve_pii: ServePii) -> None:
+    """The tool call's command goes there as the model gave it, pseudonymized; what the
+    process recorder saw does not, whether reported before, between or after model calls."""
+    script = ([bash("toolu_1", "make test")], [text("Done.")])
+
+    def report(pii: str, seq: int, command: str) -> None:
+        record = {
+            **{"type": "start", "seq": seq, "time_ms": 1798061076183, "parent": 0},
+            **{"replaced": False, "exe": f"/usr/bin/{command}", "argv": [command, PLANTED[1]]},
+            "argv_truncated": False,
+        }
+        answer = httpx.post(
+            f"{pii}{PROCESS_RECORDS}", json={"records": [record]}, headers=forwarder_headers(RUN)
+        )
+        assert answer.status_code == 204
+
+    with (
+        model(*script) as (upstream, received),
+        tracing() as (tracer, traced),
+        serve_pii(upstream, run_tracer=tracer) as pii,
+    ):
+        agent = Agent(pii)
+        report(pii, 1, "before-0000")
+        agent.call(text("Test it."))
+        report(pii, 2, "between-0000")
+        agent.call(result("toolu_1", "ok"))
+        report(pii, 3, "after-0000")
+        calls = traced.calls(2)
+        logged = json.dumps(entries(pii))
+
+    sent = json.dumps(calls)
+    assert "make test" in sent
+    for seen_by_the_recorder in ("before-0000", "between-0000", "after-0000", "process_start"):
+        assert seen_by_the_recorder in logged
+        assert seen_by_the_recorder not in sent
+        assert seen_by_the_recorder not in received.text()
+    assert PLANTED[1] not in sent

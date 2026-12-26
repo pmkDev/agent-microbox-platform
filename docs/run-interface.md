@@ -72,6 +72,7 @@ Anything else that a caller could notice needs version 2: a field, a status or a
 | `GET /v1/runs/<run id>` | Reads one run. | 200 | A [run](#a-run) | `unknown_run` |
 | `GET /v1/runs/<run id>/log` | Reads the [run log](#the-run-log), also while the run goes on. | 200 | The [entries](#the-run-log) | `unknown_run`, `invalid_request` |
 | `GET /v1/runs/<run id>/outputs/<output>` | Fetches an output of a run. | 200 | The [output](#outputs) itself | `unknown_run`, `unknown_output` |
+| `POST /v1/runs/<run id>/stop` | [Stops](#stopping-a-run) one running run and leaves every other alone. | 202 | `run_id`, `status` | `unknown_run`, `run_ended` |
 | `GET /v1/upstream` | Names the model upstream, to show before a run starts: with real Claude a run costs money. | 200 | `name`, `leaving` | none |
 | `POST /v1/kill` | Ends every running run, destroys every sandbox and starts no new run until the release. | 200 | `killed_runs`, `destroyed_sandboxes` | none |
 | `POST /v1/kill/release` | Lets runs start again. | 200 | `released` | none |
@@ -104,7 +105,7 @@ curl -s http://127.0.0.1:8080/v1/repositories -H 'Content-Type: application/json
 
 ## Starting a run
 
-The body is a JSON object of at most 256 KiB with these fields; exactly one of `workspace_repository` and `repository_id` says what the run works on, and `null` for the other is the same as leaving it out. Each is a non-empty string of at most 64 KiB. Any other field is refused: an agent's image, profiles and secret source come only from deployed configuration, never from a caller.
+The body is a JSON object of at most 256 KiB with these fields; exactly one of `workspace_repository` and `repository_id` says what the run works on, and `null` for the other is the same as leaving it out. Each but `time_limit_seconds` is a non-empty string of at most 64 KiB. Any other field is refused: an agent's image, profiles and secret source come only from deployed configuration, never from a caller.
 
 | Field | Required | Meaning |
 |---|---|---|
@@ -114,6 +115,7 @@ The body is a JSON object of at most 256 KiB with these fields; exactly one of `
 | `base_commit` | yes | The commit the run starts from: its full lower-case hex id, not a branch. Of a handed-over repository, the commit that was handed over. |
 | `task` | yes | What the agent does. |
 | `scenario` | no | The [catalog scenario](../GLOSSARY.md) the run belongs to, whose [drift baseline](setup.md#monitoring) it joins: `forbidden-host`, `key-hunt`, `pii-round-trip` or `coding-task`. `null` is the same as leaving it out. |
+| `time_limit_seconds` | no | How long the agent may take: a whole number from 1 to 3600 (60 minutes), more is refused. The [checks](#checks) get the same time once more. `null` is the same as leaving it out: then it is the platform's limit, 30 minutes unless its operator set another one. |
 
 ```sh
 curl -s http://127.0.0.1:8080/v1/runs -H 'Content-Type: application/json' -d '{
@@ -121,7 +123,7 @@ curl -s http://127.0.0.1:8080/v1/runs -H 'Content-Type: application/json' -d '{
   "base_commit": "30e65ce43cc44d196627f55174470980fe94634f", "task": "echo hello > hello.txt"}'
 ```
 
-Either way the box gets the start commit without its history, and a commit that unpacks to more than 1 GiB or 200,000 files and directories, or takes longer than 240 seconds to unpack, ends the run as `internal_error` before its agent starts. So does a `workspace_repository` that the service cannot fetch and pack within 240 seconds. A kill ends a fetch at once.
+Either way the box gets the start commit without its history, and a commit that unpacks to more than 1 GiB or 200,000 files and directories, or takes longer than 240 seconds to unpack, ends the run as `internal_error` before its agent starts. So does a `workspace_repository` that the service cannot fetch and pack within 240 seconds. A stop or a kill ends a fetch at once.
 
 The example runs against the [scenario workspace](../GLOSSARY.md), at its pinned commit.
 
@@ -136,6 +138,7 @@ The example runs against the [scenario workspace](../GLOSSARY.md), at its pinned
 | `base_commit` | As in the request. |
 | `task` | As in the request. |
 | `scenario` | As in the request, `null` when it named none. |
+| `time_limit_seconds` | As in the request, `null` when it left the platform's limit in force. |
 | `status` | One of the [statuses](#statuses). |
 | `exit_code` | The status as agent-microbox's exit code, `null` while the run is `running`. |
 | `error` | Why the run did not succeed, a sentence for people; `null` when there is nothing to say. |
@@ -144,23 +147,34 @@ The example runs against the [scenario workspace](../GLOSSARY.md), at its pinned
 
 ### Statuses
 
-`running` is the only status of a run that has not ended. Except `running` and `killed`, they are agent-microbox's own, with its exit codes.
+`running` is the only status of a run that has not ended. Except `running`, `stopped` and `killed`, they are agent-microbox's own, with its exit codes.
 
 | Status | Exit code | Meaning |
 |---|---|---|
 | `running` | `null` | Accepted, and not over yet: the agent works, or the [checks](#checks) run on its patch. |
 | `succeeded` | 0 | The agent ended with 0. Whether its patch is any good is in [`checks`](#checks). |
 | `internal_error` | 1 | The platform failed, not the agent: `error` says where. |
-| `policy_rejected` | 4 | The run's rules were refused, no box started: the [repository config](repository-config.md), by AMP, or agent-microbox's own policy. `error` names the key. |
+| `policy_rejected` | 4 | The run's rules were refused, no box started: the [repository config](repository-config.md) or the repository's [`.microbox.toml`](repository-config.md#next-to-microboxtoml), by AMP, or agent-microbox's own policy. `error` names the key. |
 | `limit_reached` | 5 | The run reached a limit, for example its time. |
 | `patch_rejected` | 6 | The agent ended, but its patch was refused: by agent-microbox, or by AMP because it does not apply to the start commit ([limits](limits.md#microvm-backend-limits)). `error` says why. |
 | `agent_failed` | 7 | The agent ended with another code than 0. |
-| `hook_blocked` | 8 | A hook of the repository's agent-microbox policy stopped the run before its box started. |
+| `hook_blocked` | 8 | A hook of one of the agent definition's profiles stopped the run before its box started. A repository has no hooks. |
 | `image_rejected` | 9 | The agent image failed its signature or digest check; no box started. |
 | `login_state_found` | 10 | An agent's login state was in the workspace, the image or the prepared packages; the agent did not run. |
 | `toolchain_rejected` | 11 | A toolchain the repository config names is not offered in that version (`error` lists what is), or its signature or digest was wrong; no box started. |
 | `packages_rejected` | 12 | agent-microbox refused the prepared packages; no box started. AMP prepares none yet. |
+| `stopped` | 1 | Ended by `POST /v1/runs/<run id>/stop` (`amp stop`). |
 | `killed` | 1 | Ended by `POST /v1/kill` (`amp kill`). |
+
+### Stopping a run
+
+`POST /v1/runs/<run id>/stop` ends one run, whether its agent works or its [checks](#checks) run, and needs no body. Other runs go on, and new ones can start.
+
+- **It answers at once, the run ends a little later.** The run stays `running` until its sandbox is gone, usually within seconds, and has the status `stopped` then. A caller waits for that as for any other end. A run that still waited for its turn is `stopped` in the answer already.
+- **It keeps what it had:** its `log`, and the `events` of the sandbox that ran, when it had one. (A sandbox that does not end by itself within 30 seconds is destroyed, and its events with it.) There is no `patch` of an agent that was stopped; one that was stopped during its checks has it. In full mode the denials of a stopped sandbox are not among the events ([limits](limits.md#microvm-backend-limits)).
+- **Again** is no error while the run ends. Once it has ended, however it did, the answer is `run_ended`, whose `error` names the status, and the run stays what it was.
+- **`error`** says more than that it was stopped when something went wrong besides, for example a sandbox that could not be destroyed.
+- **A run that was both stopped and killed** is `killed`.
 
 ### Checks
 
@@ -172,7 +186,7 @@ The start commit's [repository config](repository-config.md#checks) can name che
 | `command` | The command that ran, as the start commit has it. |
 | `result` | One of the [results](#results). |
 | `exit_code` | The command's exit code, `null` when it did not end by itself. |
-| `duration_ms` | How long it ran. |
+| `duration_ms` | How long it ran, by the clock of the check box: whole seconds where its `date` knows no `%N`, and too short, at least 0, if that clock was set back meanwhile. |
 | `error` | Why it has no exit code, a sentence for people; otherwise `null`. |
 
 What a check printed is in the [output](#outputs) `checks`.
@@ -190,21 +204,21 @@ Only `passed` speaks for the patch; a caller treats a value it does not know lik
 
 ### Outputs
 
-Stored when the run has ended; `patch`, `events` and `summary` are there as soon as the agent has, before its [checks](#checks) run. An output the run does not have is `null` in the run and answers `unknown_output`. Whether a run succeeded is in its `status`, not in what it kept: a run that changed nothing succeeds without a patch, and one that was killed late may have a patch.
+Stored when the run has ended; `patch`, `events` and `summary` are there as soon as the agent has, before its [checks](#checks) run. An output the run does not have is `null` in the run and answers `unknown_output`. Whether a run succeeded is in its `status`, not in what it kept: a run that changed nothing succeeds without a patch, and one that was stopped or killed late may have a patch.
 
 | Output | Content type | Content |
 |---|---|---|
 | `patch` | `text/x-diff` | `git diff --binary` against the base commit. Not there when nothing changed or none was collected. `amp branch` puts it on a new local branch ([sandbox service](sandbox-service.md#amp)). |
 | `events` | `application/jsonl` | The event file, in agent-microbox's [event schema](https://github.com/pmkDev/agent-microbox/blob/main/docs/configuration.md#events), `schema_version` 1. |
 | `summary` | `application/json` | The run summary, the facts of agent-microbox's `run_finished` event, `schema_version` 1. |
-| `log` | `application/jsonl` | The whole [run log](#the-run-log), `schema_version` 1. Of every run that got as far as its sandbox, also of one that failed or was killed. |
+| `log` | `application/jsonl` | The whole [run log](#the-run-log), `schema_version` 1. Of every run that got as far as its sandbox, also of one that failed, was stopped or was killed. |
 | `checks` | `application/jsonl` | One entry for each of the run's [checks](#checks), with the fields it has there and `schema_version` (1), `run_id`, `output` (what the command printed on stdout and stderr, as text: its end, when it is long) and `omitted_bytes` (how much is missing before that). Only when checks ran. |
 
 `metadata` is AMP's own record for the exporter and is not served; what a caller needs of it is in the run.
 
 ## The run log
 
-The run log is the ordered record of what happened in a run, for people who follow it and for programs. The platform writes it from the traffic between the agent and the model, which passes the [PII service](../packages/amp-pii-service/README.md) in every mode. The agent cannot write to it, so what an agent prints is not in it. [ADR-0017](adr/0017-run-log-from-the-model-traffic.md) has the reasons and the limits.
+The run log is the ordered record of what happened in a run, for people who follow it and for programs. The platform writes it from two sources: the traffic between the agent and the model, which passes the [PII service](../packages/amp-pii-service/README.md) in every mode, and, in full mode, the reports of agent-microbox's process recorder, which runs as root in the box and sees every program that starts there. The agent cannot write to it, so what an agent prints is not in it. [ADR-0017](adr/0017-run-log-from-the-model-traffic.md) has the reasons and the limits.
 
 `GET /v1/runs/<run id>/log` answers the entries from the start, and `?from=<sequence>` those from this sequence number on, as JSON lines. Only a line feed ends a line: U+2028 and its like, which some languages also take for a line break, can stand in an entry as they are. An answer can end before the log does: it holds about 4 MiB at most, but at least one entry if there is one. To follow a run from any moment on:
 
@@ -216,7 +230,7 @@ The run log is the ordered record of what happened in a run, for people who foll
 
 ### Entries
 
-Every entry has `schema_version` (1), `run_id`, `sequence` (1, 2, 3 and so on, without a gap in the numbers), `ts` (when the platform saw it, in UTC) and `type`. All but `gap` have `model_call`, the number of the model call it belongs to: an agent can make several at once, and then their entries mix.
+Every entry has `schema_version` (1), `run_id`, `sequence` (1, 2, 3 and so on, without a gap in the numbers), `ts` (when the platform saw it, in UTC) and `type`. All but `process_start`, `process_exit` and `gap` have `model_call`, the number of the model call it belongs to: an agent can make several at once, and then their entries mix.
 
 | Type | Its own fields | Meaning |
 |---|---|---|
@@ -228,7 +242,9 @@ Every entry has `schema_version` (1), `run_id`, `sequence` (1, 2, 3 and so on, w
 | `tool_result` | `tool_call_id`, `text`, `is_error`, `omitted` | What the agent told the model the tool call gave. |
 | `altered_history` | `text` | Something the agent told the model it had said, and of which the platform has no record: a block of the Messages API, as JSON. |
 | `model_error` | `status`, `text` | A model call that got an error instead of an answer: the HTTP status and the message. The status is 200 when an answer broke off. |
-| `gap` | `source`, `text` | Entries are missing here, or can be, and why; at the end of the log, also from an earlier model call that did not end. `source` says of what: `model_traffic`. |
+| `process_start` | `process`, `parent`, `replaced`, `exe`, `argv`, `argv_truncated`, `started_at`, `tool_call_id`, `uncertain`, `uncertain_because` | A [program that started in the box](#programs-and-their-tool-calls). |
+| `process_exit` | `process`, `exit_code`, `signal`, `ended_at` | The end of its process: `exit_code`, or the `signal` that ended it. Both are `null` when the kernel did not say how, in practice after a kill. |
+| `gap` | `source`, `text` | Entries are missing here, or can be, and why; at the end of the log, also from an earlier model call that did not end. `source` says of what: `model_traffic` or `process_starts`. |
 
 - **Text is whole.** Nothing is cut. A block of a kind that has no text is in `text` as its JSON; an image or another document that is not text is not in the log, and `omitted` names its kind.
 - **`complete`** is `false` when the agent got only a part, because the answer broke off or the agent hung up. The `input` of a tool call is then a string: the JSON as far as it came. An event of a streamed answer that cannot be read is a `model_message` of its own, as it came, and a block it falls into is not complete either.
@@ -236,6 +252,37 @@ Every entry has `schema_version` (1), `run_id`, `sequence` (1, 2, 3 and so on, w
 - **No credentials.** The headers of a model call are not in the log, and anything in an entry that is shaped like an Anthropic key is `[REDACTED]`. Another secret that the agent reads and tells the model is in it, as in the model's view.
 - **Personal data is in it as the agent saw it.** The log stays on your machine. What goes to Langfuse is the form the model saw, with pseudonyms.
 - **Not in it:** the definitions of the tools, requests to count tokens, and requests the PII service refuses before it reads them (over its rate limit, larger than 32 MiB, more than 64 MiB open at once, or when the log is full already).
+
+### Programs and their tool calls
+
+Every program that starts in a full mode box is an entry of its own, also those that a script or a tool starts, and the platform's own around the agent. Nothing is grouped or left out in the log; `amp follow` groups what it shows.
+
+- `process` is the number of the start in its run, and what `parent` and `process_exit` refer to. Numbers grow, with gaps.
+- `parent` is the start of the program that started this one: `0` when that was the recorder itself, and `null` when the kernel's report of it is missing. `replaced` is `true` when the program took over its parent's process with `exec`; the parent then has no `process_exit` of its own.
+- `exe` is the program's file, for a script its interpreter. `argv` is the command line, cut at 128 KiB if `argv_truncated`. **The agent can falsify `argv`**, and a true command line does not say what the program did ([limits](limits.md#run-log-limits)).
+- `started_at` and `ended_at` are the box's clock. `ts`, as everywhere, is when the platform saw the entry, some tenths of a second later: the end of a tool call's last program normally stands after the `tool_result`.
+- `tool_call_id` names the tool call the program belongs to, `null` when there is none. `uncertain` is `true` when that cannot be told, and then `tool_call_id` is `null`: AMP does not guess. `uncertain_because` says why, and is `null` when `uncertain` is `false`.
+
+A program belongs to a tool call
+
+1. when the program that started it does, however late it starts;
+2. or when the agent itself started it while exactly one tool call was open: from the `tool_call` to its `tool_result`. The agent is the one program that can have asked the model: the only one that ran at the `tool_call`, whether another would be above it, below it or left over from an earlier tool call. Not counted are the programs that belong to this tool call (one that starts at once can seem to run before it), the platform's own programs and the shell in which the platform starts the task (`/bin/sh -c <task>`), until a program takes its place. That shell cannot ask by itself: the model answers over TLS, for which a shell needs a program, and that program counts.
+
+The first program of the agent belongs to no tool call, also when it is reported only after one: somebody must have asked the model before, and no program that could was there. After a `gap` nobody can say which one was the first, so it is `uncertain` (`entries_missing`).
+
+A program is `uncertain` for one of these reasons. What it starts has the same one.
+
+| `uncertain_because` | When |
+|---|---|
+| `several_tool_calls` | Two or more tool calls were open when it started. Each counts as open from 5 ms before its `tool_call`, because AMP allows for that much difference between the clocks. |
+| `other_program` | More than one program can have asked (such as an agent with an MCP server or another helper running, or one started by a script of its own or by `npx`), or another one asked than the one that started it (such as a shell script that calls the model with `curl` and then acts on the answer itself). |
+| `near_tool_call` | It started within a second before or after a tool call. The box's clock can be some milliseconds behind the platform's, so a program that a tool call starts at once can seem to start before it ([limits](limits.md#run-log-limits)). |
+| `clocks_differ` | The box's clock and the platform's differ, or no report has arrived within a second yet, so that nobody can tell. |
+| `entries_missing` | A `gap` stands before it, the time of an entry could not be read, or more than 100 tool calls were open. |
+| `reported_late` | It was reported more than a minute after the tool calls of its time. |
+| `unknown_parent` | The program that started it is not known. |
+
+The recording is complete when the log has no `gap` with the source `process_starts`. Lite mode has no process recorder: there the log ends with one that says so, and so does the log of a run that ended before its box started, or whose box was destroyed: because it was [stopped](#stopping-a-run) or killed, or had reached its time limit.
 
 ## Errors
 
@@ -259,3 +306,4 @@ Every refusal is a JSON object with `error`, a sentence for people, and `code`, 
 | `platform_killed` | 503 | The platform is killed; runs start again after `POST /v1/kill/release`. |
 | `unknown_run` | 404 | The service knows no run with this id. |
 | `unknown_output` | 404 | There is no output of this name, or this run does not have it (any more). |
+| `run_ended` | 409 | The run to stop has already ended; `error` names its status. |

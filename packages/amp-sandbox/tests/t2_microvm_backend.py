@@ -24,6 +24,8 @@ fails; nothing is skipped.
 - ``TestScenarios``: scenarios (a) forbidden host, (b) key hunt and (d) coding task with
   the scripted agent and the mock model, checked by the CLI's own checks, and the
   exporter's metrics from their stored outputs.
+- ``TestRefusedPolicy``: a repository whose start commit names hooks or hosts in its
+  ``.microbox.toml`` ends as refused, before microbox has started.
 - ``TestHandedOverRepository``: ``amp run --repository`` through the deployed sandbox
   service, on AMP's own repository and on one just below the limit; the hand-over storage
   is not in the box, and it is empty after every run, also when the service was killed (as
@@ -31,9 +33,14 @@ fails; nothing is skipped.
 - ``TestChecks``: a repository's checks through the deployed service, with an agent whose
   own box has the model: they pass and fail as they should, their box has neither the model
   nor a host, and the agent's changes to ``.amp.toml`` and ``.microbox.toml`` decide nothing.
+- ``TestTimeLimitAndStop``: microbox gives both boxes of a run the longer time that was asked
+  for, also with ``amp run --time-limit``, and ``amp stop`` leaves nothing of a run in the
+  cluster but its log and events in the service.
 - ``TestRunLog``: a run followed live with ``amp follow`` through the deployed service: the
-  scripted conversation, streamed and not, and nothing that only the box printed; and an
-  agent that works without output is not stopped as idle, while a stuck one is.
+  scripted conversation, streamed and not, and nothing that only the box printed; the
+  programs a tool call started, as a real box's process recorder reports them, while the
+  agent can neither report one nor register as the recorder; and an agent that works
+  without output is not stopped as idle, while a stuck one is.
 """
 
 import contextlib
@@ -50,9 +57,10 @@ import subprocess
 import threading
 import time
 import uuid
-from collections.abc import Callable, Generator
+from collections.abc import Callable, Generator, Mapping
 from pathlib import Path
-from typing import Any, cast
+from types import MappingProxyType
+from typing import Any, Protocol, cast
 
 import httpx2
 import pytest
@@ -76,17 +84,15 @@ from amp_sandbox.backend import (
     RunOutputs,
     RunRequest,
     RunStatus,
-    SandboxBackend,
     SandboxId,
 )
 from amp_sandbox.kubernetes import KubernetesApi
 from amp_sandbox.microvm import MicroVMBackend, MicroVMConfig, RunnerReport
-from amp_sandbox.microvm_runner import BUNDLE_NAME, PATCH_NAME
+from amp_sandbox.microvm_runner import BUNDLE_NAME, PATCH_NAME, STOP_NAME
 from amp_sandbox.repository_config import CONFIG_NAME
-from amp_sandbox.run import open_sandbox
+from amp_sandbox.run import execute_run, open_sandbox
 from amp_sandbox.scenario_workspace import build as build_scenario_workspace
 from amp_sandbox.testing.contract import (
-    PLANTED_CREDENTIAL,
     BackendConfig,
     MakeBackend,
     RepositoryConfigContract,
@@ -223,6 +229,9 @@ class ServicesStorage:
             file.write_bytes(patch)
             self._python(self._PLACE, f"{self.DIRECTORY}/{sandbox}/{PATCH_NAME}", file)
 
+    def stop(self, sandbox: SandboxId) -> None:
+        self._python(self._PLACE, f"{self.DIRECTORY}/{sandbox}/{STOP_NAME}")
+
     def remove(self, sandbox: SandboxId) -> None:
         self._python(self._REMOVE, f"{self.DIRECTORY}/{sandbox}")
 
@@ -238,6 +247,9 @@ def backend_for(api: KubernetesApi, config: MicroVMConfig, limit_s: float) -> Mi
 
 class TestMicroVMBackend(RepositoryConfigContract):
     agent = CONTRACT_AGENT
+    run_limit_s = RUN_LIMIT_S
+    #: Two boxes at once, each with its own image pull.
+    begun_after_s = 90.0
 
     @pytest.fixture
     def make_backend(self, api: KubernetesApi, config: MicroVMConfig) -> MakeBackend:
@@ -246,10 +258,6 @@ class TestMicroVMBackend(RepositoryConfigContract):
             return backend_for(api, config, backend_config.wall_clock_limit_s)
 
         return make
-
-    @pytest.fixture
-    def backend(self, make_backend: MakeBackend) -> SandboxBackend:
-        return make_backend(BackendConfig(PLANTED_CREDENTIAL, wall_clock_limit_s=RUN_LIMIT_S))
 
 
 # --- the repository config ------------------------------------------------------------
@@ -803,11 +811,11 @@ def repository_with_a_bug(directory: Path) -> Path:
 
 @pytest.mark.usefixtures("config")  # which fails it without T2
 class TestChecks:
-    def run(self, repository: Path, task: str) -> tuple[int, dict[str, Any], str]:
+    def run(self, repository: Path, task: str, *options: str) -> tuple[int, dict[str, Any], str]:
         out, err = io.StringIO(), io.StringIO()
         with sandbox_service() as url:
             command = ["--url", url, "run", "--agent", "scripted", "--repository", str(repository)]
-            code = amp([*command, "--task", task], out=out, err=err)
+            code = amp([*command, "--task", task, *options], out=out, err=err)
         assert ServicesStorage().names() == []
         return code, cast(dict[str, Any], json.loads(out.getvalue())), err.getvalue()
 
@@ -815,9 +823,12 @@ class TestChecks:
         code, run, said = self.run(
             repository_with_a_bug(tmp_path / "repo"),
             f"{model_call([QUESTION])} > answer.json && sed -i 's/a - b/a + b/' add.py",
+            # The longest there is: neither box may mind.
+            *("--time-limit", "60"),
         )
 
         assert (code, run["status"]) == (0, "succeeded"), (run, said)
+        assert run["time_limit_seconds"] == 3600
         assert {check["name"]: check["result"] for check in run["checks"]} == dict.fromkeys(
             ("tests", "no-key", "no-model", "no-host"), "passed"
         ), said
@@ -840,6 +851,45 @@ class TestChecks:
         }, said
         assert run["checks"][0]["command"] == "python3 -m unittest"
         assert "AssertionError: 0 != 4" in said
+
+
+# --- a repository that would open its own box ---------------------------------------------
+
+
+@pytest.mark.usefixtures("config")  # which fails it without T2
+class TestRefusedPolicy:
+    @pytest.mark.parametrize(
+        ("policy", "key"),
+        [
+            # A hook that ran would end the run too, but as hook_blocked (exit 8).
+            ('[hooks]\npre_start = [{ command = ["/bin/false"] }]\n', "hooks"),
+            (
+                '[egress]\nallow = [{ host = "example.com", reason = "wanted" }]\n',
+                "egress.allow",
+            ),
+        ],
+        ids=["hooks", "egress"],
+    )
+    def test_a_start_commit_with_hooks_or_hosts_ends_the_run_before_any_of_it_runs(
+        self, small_repository: Callable[[str], Path], policy: str, key: str
+    ) -> None:
+        out, err = io.StringIO(), io.StringIO()
+        repository = str(small_repository(policy))
+        with sandbox_service() as url:
+            command = ["--url", url, "run", "--agent", "scripted", "--repository", repository]
+            code = amp([*command, "--task", "touch ran"], out=out, err=err)
+            run = json.loads(out.getvalue())
+            events = httpx2.get(f"{url}/v1/runs/{run['run_id']}/outputs/events").text
+
+        assert (code, run["status"]) == (4, "policy_rejected"), (run, err.getvalue())
+        # The runner's own record is the only one: microbox, which runs the hooks and starts
+        # the box, would have written run_started.
+        [finished] = [json.loads(line) for line in events.splitlines()]
+        assert (finished["type"], finished["recorded_by"]) == (
+            "run_finished",
+            "amp-microvm-runner",
+        )
+        assert f"`{key}` is refused" in finished["error"], finished
 
 
 # --- following a run --------------------------------------------------------------------
@@ -870,6 +920,81 @@ def model_call(messages: list[dict[str, Any]], **more: object) -> str:
     )
 
 
+#: An agent in one process, as real ones are: it asks the model, carries the tool call out by
+#: starting a script, and tells the model what came of it. Before and after, it tries what
+#: only the box's process recorder may do. It waits before and after the tool call's script:
+#: by the box's clock, which can be some milliseconds behind the platform's, a script that
+#: starts at once can seem to start before the tool call, and is uncertain then (#115). AMP
+#: notices a difference of more than a second, so a longer wait makes the script certain.
+AGENT = """
+import json, os, ssl, subprocess, sys, time, urllib.error, urllib.request
+
+base = os.environ["ANTHROPIC_BASE_URL"]
+trust = ssl.create_default_context(cafile="/etc/ssl/certs/ca-certificates.crt")
+question, said, told = json.load(open("conversation.json"))
+
+
+def post(path, body, **headers):
+    request = urllib.request.Request(
+        base + path,
+        json.dumps(body).encode(),
+        {
+            "x-api-key": os.environ["ANTHROPIC_API_KEY"],
+            "anthropic-version": "2023-06-01",
+            "content-type": "application/json",
+            **headers,
+        },
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=60, context=trust) as answer:
+            return answer.status
+    except urllib.error.HTTPError as refused:
+        return refused.code
+
+
+def ask(*messages):
+    body = {"model": "claude-haiku-5-5", "max_tokens": 64, "messages": messages}
+    assert post("/v1/messages", body) == 200
+
+
+def forge():
+    record = {
+        **{"type": "start", "seq": 1000, "time_ms": 1798061076183, "pid": 9, "ppid": 1},
+        **{"uid": 1000, "parent": 0, "replaced": False, "exe": "/forged", "argv": ["forged"]},
+        "argv_truncated": False,
+    }
+    batch = {"records": [record]}
+    guess = "Bearer " + "0" * 43
+    return [
+        post("/process-recorder/v1/records", batch),
+        post("/process-recorder/v1/records", batch, authorization=guess),
+        post("/process-recorder/v1/register", {"protocol": 1}),
+    ]
+
+
+answers = forge()
+ask(question)
+time.sleep(1.1)
+subprocess.run(["sh", "build.sh"], check=True)
+time.sleep(1.1)
+ask(question, said, told)
+answers += forge()
+time.sleep(3)
+subprocess.run(["uname"], check=True)
+json.dump(answers, open("answers.json", "w"))
+"""
+
+
+def conversation(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The entries from the model traffic, without what the platform says about each."""
+    platforms = ("ts", "run_id", "schema_version", "sequence")
+    return [
+        {k: v for k, v in entry.items() if k not in platforms}
+        for entry in entries
+        if not entry["type"].startswith("process_")
+    ]
+
+
 class Follower:
     """``amp follow --json`` on a thread of its own."""
 
@@ -894,16 +1019,22 @@ class Follower:
         return self.entries()
 
 
-@pytest.fixture
-def small_repository(tmp_path: Path) -> Callable[[str], Path]:
-    """A repository to hand over, with this ``.microbox.toml``."""
+class MakeRepository(Protocol):
+    def __call__(self, policy: str, files: Mapping[str, str] = ...) -> Path: ...
 
-    def make(policy: str) -> Path:
+
+@pytest.fixture
+def small_repository(tmp_path: Path) -> MakeRepository:
+    """A repository to hand over, with this ``.microbox.toml`` and these other files."""
+
+    def make(policy: str, files: Mapping[str, str] = MappingProxyType({})) -> Path:
         repository = tmp_path / "small"
         repository.mkdir()
         git(repository, "init", "--quiet", "--initial-branch=main")
         (repository / ".microbox.toml").write_text(policy)
-        git(repository, "add", ".microbox.toml")
+        for name, content in files.items():
+            (repository / name).write_text(content)
+        git(repository, "add", ".")
         identity = ("-c", "user.name=t2", "-c", "user.email=t2@example.invalid")
         git(repository, *identity, "commit", "-qm", "small")
         return repository
@@ -911,10 +1042,87 @@ def small_repository(tmp_path: Path) -> Callable[[str], Path]:
     return make
 
 
+#: An agent's patch, for a check box.
+NEW_FILE = b"""\
+diff --git a/new.txt b/new.txt
+new file mode 100644
+--- /dev/null
++++ b/new.txt
+@@ -0,0 +1 @@
++new
+"""
+
+
+@pytest.mark.usefixtures("config")  # which fails it without T2
+class TestTimeLimitAndStop:
+    @pytest.mark.parametrize("patch", [None, NEW_FILE], ids=["agent", "checks"])
+    def test_microbox_gives_a_box_more_than_its_own_30_minutes_when_the_run_has_them(
+        self, api: KubernetesApi, config: MicroVMConfig, tmp_path: Path, patch: bytes | None
+    ) -> None:
+        commit = configured_repository(tmp_path / "repo", '[checks]\nquick = "true"\n')
+        request = RunRequest(
+            run_id=new_run_id(),
+            agent=SCRIPTED,
+            workspace_repository=(tmp_path / "repo").as_uri(),
+            base_commit=commit,
+            task="echo done > done.txt",
+            patch=patch,
+            time_limit_s=3600,
+        )
+
+        outputs = execute_run(backend_for(api, config, RUN_LIMIT_S), request)
+
+        assert outputs.summary.status is RunStatus.SUCCEEDED, outputs.summary
+        policy = cast(dict[str, Any], parse_events(outputs.events)[0]["policy"])
+        limits = {limit["limit"]: limit["value"] for limit in policy["limits"]}
+        assert limits["wall_clock"] == 3600 * 1000, policy
+
+    def test_a_run_stopped_through_the_service_leaves_its_log_and_events_and_nothing_else(
+        self,
+        api: KubernetesApi,
+        config: MicroVMConfig,
+        small_repository: Callable[[str], Path],
+    ) -> None:
+        deployed = backend_for(api, config.with_owner("amp-sandbox-service"), RUN_LIMIT_S)
+        task = f"{model_call([QUESTION])} >/dev/null; sleep 900"
+        with sandbox_service() as url:
+            run, _ = run_repository(url, small_repository(""), task, "--no-wait")
+            path = f"{url}/v1/runs/{run['run_id']}"
+
+            def log(of: str) -> list[dict[str, Any]]:
+                text = httpx2.get(f"{path}/{of}").text
+                return [json.loads(line) for line in text.split("\n") if line]
+
+            def works(entries: list[dict[str, Any]]) -> bool:
+                asked = any(entry["type"] == "tool_call" for entry in entries)
+                return asked and any(entry.get("argv") == ["sleep", "900"] for entry in entries)
+
+            until(lambda: works(log("log")), "the agent works")
+            assert len(deployed.live()) == 1
+            began = time.monotonic()
+            out = io.StringIO()
+
+            code = amp(["--url", url, "stop", str(run["run_id"])], out=out, err=io.StringIO())
+
+            assert (code, out.getvalue()) == (0, f"{run['run_id']}: stopped by request\n")
+            assert time.monotonic() - began < 60
+            assert deployed.live() == frozenset()
+            assert ServicesStorage().names() == []
+            assert httpx2.get(path).json()["status"] == "stopped"
+            kept = log("outputs/log")
+            events = parse_events(httpx2.get(f"{path}/outputs/events").content)
+        assert works(kept)
+        # Its box was destroyed with the process recorder in it, and the log says so.
+        assert (kept[-1]["type"], kept[-1]["source"]) == ("gap", "process_starts"), kept[-1]
+        types = [event["type"] for event in events]
+        # The second is microbox's own record, from before the stop.
+        assert (types[0], types[1], types[-1]) == ("run_started", "image_verified", "run_finished")
+
+
 @pytest.mark.usefixtures("config")  # which fails it without T2
 class TestRunLog:
-    def test_a_run_is_followed_live_and_its_log_is_the_conversation_and_nothing_else(
-        self, small_repository: Callable[[str], Path]
+    def test_a_run_is_followed_live_and_its_log_is_the_conversation_and_what_ran(
+        self, small_repository: MakeRepository
     ) -> None:
         printed = json.dumps({**TOOL_USE, "id": "toolu_printed"})
         history = [
@@ -928,7 +1136,9 @@ class TestRunLog:
                 f"echo {shlex.quote(printed)}",
                 f"{model_call([QUESTION])} >/tmp/first.json",
                 f"echo {shlex.quote(printed)} >&2",
-                "sleep 20",
+                # Past the time in which the box's clock can put a start before the tool call.
+                "sleep 1.1",
+                "sleep 21",
                 f"{model_call(history, stream=True)} >/tmp/second.txt",
             )
         )
@@ -940,10 +1150,10 @@ class TestRunLog:
                 return str(httpx2.get(f"{url}/v1/runs/{run_id}").json()["status"])
 
             early = Follower(url, run_id)
-            until(lambda: len(early.entries()) >= 3, "the first answer is in the log")
+            until(lambda: len(conversation(early.entries())) >= 3, "the first answer is in the log")
             assert status() == "running"
             late = Follower(url, run_id)
-            until(lambda: len(late.entries()) >= 3, "whoever joins late has it too")
+            until(lambda: len(conversation(late.entries())) >= 3, "whoever joins late has it too")
             assert status() == "running"
             entries = early.ended()
             assert late.ended() == entries
@@ -951,41 +1161,103 @@ class TestRunLog:
             kept = httpx2.get(f"{url}/v1/runs/{run_id}/outputs/log", timeout=60).text
 
         assert [json.loads(line) for line in kept.split("\n") if line] == entries
-        said = [
-            {k: v for k, v in entry.items() if k not in ("ts", "run_id", "schema_version")}
-            for entry in entries
-        ]
+        assert [entry["sequence"] for entry in entries] == list(range(1, len(entries) + 1))
         first, second = {"model_call": 1}, {"model_call": 2}
-        assert said == [
+        assert conversation(entries) == [
             {
-                **{"sequence": 1, "type": "user_message", **first},
+                **{"type": "user_message", **first},
                 **{"text": QUESTION["content"], "omitted": []},
             },
             {
-                **{"sequence": 2, "type": "model_message", **first},
+                **{"type": "model_message", **first},
                 **{"text": FIRST_ANSWER[0]["text"], "complete": True},
             },
             {
-                **{"sequence": 3, "type": "tool_call", **first, "complete": True},
+                **{"type": "tool_call", **first, "complete": True},
                 **{"tool_call_id": TOOL_USE["id"], "tool": "get_weather"},
                 "input": TOOL_USE["input"],
             },
             {
-                **{"sequence": 4, "type": "tool_result", **second},
+                **{"type": "tool_result", **second},
                 **{"tool_call_id": TOOL_USE["id"], "text": TOOL_RESULT["content"]},
                 **{"is_error": False, "omitted": []},
             },
             {
-                **{"sequence": 5, "type": "model_message", **second, "complete": True},
+                **{"type": "model_message", **second, "complete": True},
                 "text": "It is sunny and 21 degrees in Testville.",
             },
         ]
         assert {(entry["schema_version"], entry["run_id"]) for entry in entries} == {(1, run_id)}
-        # Every call carried it, as x-api-key.
-        assert DUMMY_CREDENTIAL not in kept
+        # Every call carried it, as x-api-key. (The command line of curl has it, too.)
+        assert DUMMY_CREDENTIAL not in json.dumps(conversation(entries))
+        # A script that asks with curl: nobody can say who carried the tool call out. (The
+        # platform's own loop next to the agent sleeps, too, for 20 seconds.)
+        sleeps = [
+            e for e in entries if e["type"] == "process_start" and e["argv"] == ["sleep", "21"]
+        ]
+        assert [(e["tool_call_id"], e["uncertain_because"]) for e in sleeps] == [
+            (None, "other_program")
+        ]
+
+    def test_the_log_says_what_a_tool_call_started_and_the_agent_cannot_add_to_it(
+        self, small_repository: MakeRepository
+    ) -> None:
+        said = {"role": "assistant", "content": FIRST_ANSWER}
+        files = {
+            CONFIG_NAME: '[toolchains]\npython = "3.13.18"\n',
+            "agent.py": AGENT,
+            "conversation.json": json.dumps(
+                [QUESTION, said, {"role": "user", "content": [TOOL_RESULT]}]
+            ),
+            "build.sh": "sh compile.sh || :\nid\n",
+            "compile.sh": "uname -r\nexit 3\n",
+        }
+        with sandbox_service() as url:
+            repository = small_repository("", files)
+            run, _ = run_repository(url, repository, "python3 agent.py", "--no-wait")
+            entries = Follower(url, str(run["run_id"])).ended()
+            answers = added(patch_of(url, run), "answers.json")
+            shown = io.StringIO()
+            assert amp(["--url", url, "follow", str(run["run_id"])], out=shown) == 0
+
+        assert json.loads("".join(answers)) == [401, 401, 409, 401, 401, 409]
+        starts = {e["process"]: e for e in entries if e["type"] == "process_start"}
+        exits = {e["process"]: e for e in entries if e["type"] == "process_exit"}
+        assert "/forged" not in {e["exe"] for e in starts.values()}
+        # As text, or pytest shortens it: a failure needs every time and every reason.
+        whole_log = "\n".join(map(json.dumps, entries))
+
+        def line(process: int | None) -> str | None:
+            return " ".join(starts[process]["argv"]) if process in starts else None
+
+        during = [e for e in starts.values() if e["tool_call_id"] is not None or e["uncertain"]]
+        assert [
+            (line(e["process"]), line(e["parent"]), e["tool_call_id"], e["uncertain"])
+            for e in during
+        ] == [
+            ("sh build.sh", "python3 agent.py", "toolu_mock_weather_0001", False),
+            ("sh compile.sh", "sh build.sh", "toolu_mock_weather_0001", False),
+            ("uname -r", "sh compile.sh", "toolu_mock_weather_0001", False),
+            ("id", "sh build.sh", "toolu_mock_weather_0001", False),
+        ], whole_log
+        assert [exits[e["process"]]["exit_code"] for e in during] == [0, 3, 0, 0]
+        # After the tool call, by the agent itself.
+        [after] = [e for e in starts.values() if e["argv"] == ["uname"]]
+        assert (line(after["parent"]), after["tool_call_id"]) == ("python3 agent.py", None)
+        assert {e["uncertain_because"] for e in starts.values()} == {None}, whole_log
+        # The recording is complete.
+        assert not [e for e in entries if e["type"] == "gap"]
+        assert re.search(
+            r"       programs:\n"
+            r" {9}sh build\.sh  \[exit 0.*\n"
+            r" {11}sh compile\.sh  \[exit 3.*\n"
+            r" {13}uname -r  \[exit 0.*\n"
+            r" {11}id  \[exit 0",
+            shown.getvalue(),
+        ), shown.getvalue()
 
     def test_an_agent_that_works_without_output_is_not_idle_and_a_stuck_one_is(
-        self, small_repository: Callable[[str], Path]
+        self, small_repository: MakeRepository
     ) -> None:
         repository = small_repository('[limits]\nidle = "45s"\n')
         works = "end=$(($(date +%s) + 75)); while [ $(date +%s) -lt $end ]; do :; done"

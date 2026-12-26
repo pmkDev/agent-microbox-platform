@@ -25,9 +25,15 @@ Rejected:
 - **Another run status for a patch that does not pass.** The agent did succeed, and callers map the status to agent-microbox's exit codes.
 - **The output in the run itself.** A list of runs would carry up to 512 KiB for each.
 
+## Amendment 2026-12-25: the time limit is the run's
+
+- Status: accepted (maintainer decision, 2026-12-25, for the merge of [#113](https://github.com/pmkDev/agent-microbox-platform/pull/113); that a run can have up to 60 minutes is the spec's; that the limit holds for each of its boxes was decided with ticket [#58](https://github.com/pmkDev/agent-microbox-platform/issues/58))
+
+Since [#58](https://github.com/pmkDev/agent-microbox-platform/issues/58) a caller can give a run a time limit of its own, up to 60 minutes. The check box has the same limit once more, where the decision above says the platform's. microbox's own wall clock of 30 minutes would end such a box before its script reports, so the `.microbox.toml` that AMP writes for it names the longer time too.
+
 ## Consequences
 
-- A run with checks takes up to twice the platform's wall-clock limit, and a second download of the image and the toolchains until [#63](https://github.com/pmkDev/agent-microbox-platform/issues/63).
+- A run with checks takes up to twice its time limit, and a second download of the image and the toolchains until [#63](https://github.com/pmkDev/agent-microbox-platform/issues/63).
 - Code under test can fake its own result. The second box only removes what the agent left behind; the spec accepts that, and the patch is still to be read.
-- A repository whose tests need the network, a service or a hook fails its checks, also when its `.microbox.toml` allows them for the agent.
+- A repository whose tests need the network, a service or a hook fails its checks. (Until 2026-12-25 its `.microbox.toml` could allow them for the agent; now such a repository does not run at all: [ADR-0018](0018-repository-config.md#amendment-2026-12-25-a-repository-has-no-hooks-and-opens-no-hosts).)
 - Lite mode refuses a repository with an `.amp.toml` until [#66](https://github.com/pmkDev/agent-microbox-platform/issues/66), so it runs no checks.

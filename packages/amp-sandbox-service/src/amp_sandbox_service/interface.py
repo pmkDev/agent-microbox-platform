@@ -55,6 +55,7 @@ class ErrorCode(Enum):
     UNKNOWN_REPOSITORY = ("unknown_repository", 404)
     UNKNOWN_RUN = ("unknown_run", 404)
     UNKNOWN_OUTPUT = ("unknown_output", 404)
+    RUN_ENDED = ("run_ended", 409)
 
     def __init__(self, code: str, http_status: int) -> None:
         self.code = code

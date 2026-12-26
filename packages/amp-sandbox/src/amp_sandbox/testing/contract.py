@@ -10,9 +10,11 @@ A backend's test module subclasses :class:`BackendContract` and provides the
 
 ``make_backend`` gets a :class:`BackendConfig`: ``model_credential`` is what the
 backend's credential holder (key proxy, Worker secret) holds; the agent must never
-see it. ``wall_clock_limit_s`` bounds each run. The ``workspace`` fixture builds a
-local git repository; a backend that cannot reach local paths overrides it. ``agent`` is the
-agent definition the cases run, and ``box_root`` the top of what an agent finds in its box.
+see it. ``wall_clock_limit_s`` bounds each run that names no limit of its own. The
+``workspace`` fixture builds a local git repository; a backend that cannot reach local paths
+overrides it. ``agent`` is the agent definition the cases run, ``box_root`` the top of what
+an agent finds in its box, ``run_limit_s`` a time limit that is enough for a short task, and
+``begun_after_s`` how long after its start a task runs for certain.
 
 ``RepositoryConfigContract`` adds the cases for a backend that gives a box what the repository
 config names; it needs ``python@3.13.18`` on offer, the version the message's example names.
@@ -31,6 +33,7 @@ import subprocess
 import threading
 import time
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, ClassVar, cast
@@ -166,6 +169,8 @@ class BackendContract:
 
     agent: ClassVar[AgentDefinition] = AGENT
     box_root: ClassVar[str] = "/"
+    run_limit_s: ClassVar[float] = 20.0
+    begun_after_s: ClassVar[float] = 2.0
 
     @pytest.fixture
     def make_backend(self) -> MakeBackend:
@@ -173,7 +178,7 @@ class BackendContract:
 
     @pytest.fixture
     def backend(self, make_backend: MakeBackend) -> SandboxBackend:
-        return make_backend(BackendConfig(PLANTED_CREDENTIAL, wall_clock_limit_s=20.0))
+        return make_backend(BackendConfig(PLANTED_CREDENTIAL, self.run_limit_s))
 
     @pytest.fixture
     def workspace(self, tmp_path: Path) -> Workspace:
@@ -437,6 +442,73 @@ class BackendContract:
         with pytest.raises(SandboxGoneError):
             backend.collect(sandbox)
 
+    @pytest.mark.parametrize(
+        ("backends", "requests", "status"),
+        [
+            pytest.param("run_limit_s", 1.0, RunStatus.LIMIT_REACHED, id="less-time"),
+            pytest.param(1.0, "run_limit_s", RunStatus.SUCCEEDED, id="more-time"),
+        ],
+    )
+    def test_a_request_has_its_own_time_limit(
+        self,
+        make_backend: MakeBackend,
+        workspace: Workspace,
+        backends: float | str,
+        requests: float | str,
+        status: RunStatus,
+    ) -> None:
+        def seconds(limit: float | str) -> float:
+            return self.run_limit_s if isinstance(limit, str) else limit
+
+        backend = make_backend(BackendConfig(PLANTED_CREDENTIAL, seconds(backends)))
+        request = self.request(workspace, "sleep 3; echo done > done.txt")
+
+        outputs = execute_run(backend, dataclasses.replace(request, time_limit_s=seconds(requests)))
+
+        assert outputs.summary.status is status, outputs.summary
+        assert (b"+done" in outputs.patch) == (status is RunStatus.SUCCEEDED)
+        reached = [e for e in parse_events(outputs.events) if e["type"] == "limit_reached"]
+        assert [e["limit_ms"] for e in reached] == ([1000] if status.value else [])
+
+    def test_a_stopped_run_ends_with_its_events_and_the_others_go_on(
+        self, backend: SandboxBackend, workspace: Workspace
+    ) -> None:
+        stopped = self.request(workspace, "echo partial > partial.txt; sleep 600", "stopped-run")
+        lasts = int(self.begun_after_s) + 5
+        other = self.request(workspace, f"sleep {lasts}; echo done > done.txt", "other-run")
+        with ThreadPoolExecutor() as threads:
+            runs = [threads.submit(execute_run, backend, request) for request in (stopped, other)]
+            time.sleep(self.begun_after_s)
+            assert len(backend.live()) == 2
+            stopped.stopped.set()
+            began = time.monotonic()
+            outputs = runs[0].result(timeout=60)
+            assert time.monotonic() - began < 30
+            assert len(backend.live()) == 1, "stopping one run ended the other"
+            others = runs[1].result(timeout=self.run_limit_s)
+
+        assert outputs.summary.status is RunStatus.INTERNAL_ERROR
+        assert "stopped" in (outputs.summary.error or "")
+        assert outputs.patch == b""
+        events = parse_events(outputs.events)
+        assert events[0]["type"] == "run_started"
+        assert (events[-1]["type"], events[-1]["status"]) == ("run_finished", "internal_error")
+        assert {event["run_id"] for event in events} == {"stopped-run"}
+        assert others.summary.status is RunStatus.SUCCEEDED, others.summary
+        assert b"+done" in others.patch
+        assert backend.live() == frozenset()
+
+    def test_a_run_that_is_stopped_before_its_task_never_runs_it(
+        self, backend: SandboxBackend, workspace: Workspace
+    ) -> None:
+        request = self.request(workspace, "true")
+        request.stopped.set()
+
+        with pytest.raises(SandboxGoneError):
+            execute_run(backend, request)
+
+        assert backend.live() == frozenset()
+
 
 class RepositoryConfigContract(BackendContract):
     """The cases of a backend that reads the repository config (``.amp.toml``)."""
@@ -668,3 +740,22 @@ class RepositoryConfigContract(BackendContract):
         never = results["never"]
         assert (never.status, never.output) == (CheckStatus.TIMED_OUT, "")
         assert "not started" in (never.error or "")
+
+    def test_stopping_a_run_ends_its_check_box(
+        self, backend: SandboxBackend, tmp_path: Path
+    ) -> None:
+        checks = '[checks]\nquick = "true"\nslow = "sleep 600"\n'
+        commit = configured_repository(tmp_path / "repo", checks)
+        request = self.request(Workspace((tmp_path / "repo").as_uri(), commit), "echo > new.txt")
+        outputs = execute_run(backend, request)
+        assert outputs.patch, outputs.summary
+
+        with ThreadPoolExecutor() as threads:
+            box = threads.submit(run_checks, backend, request, outputs.patch, outputs.checks)
+            time.sleep(self.begun_after_s)
+            assert len(backend.live()) == 1
+            request.stopped.set()
+            results = box.result(timeout=60)
+
+        assert {result.status for result in results} == {CheckStatus.ERROR}, results
+        assert backend.live() == frozenset()

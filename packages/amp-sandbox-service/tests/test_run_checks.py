@@ -107,6 +107,26 @@ def test_the_run_goes_on_until_its_checks_have_ended(
     assert client.get(f"/v1/runs/{run_id}/outputs/patch").status_code == 200
 
 
+def test_a_run_can_be_stopped_while_its_checks_run(
+    client: TestClient, start_run: StartRun, backend: FakeBackend, handover: Path
+) -> None:
+    run_id = start_run('quick = "true"\nslow = "sleep 60"', "echo changed > README.md")
+    deadline = time.monotonic() + 20
+    while client.get(f"/v1/runs/{run_id}").json()["outputs"]["patch"] is None or not backend.live():
+        assert time.monotonic() < deadline
+        time.sleep(0.02)
+
+    assert client.post(f"/v1/runs/{run_id}/stop").status_code == 202
+    run = ended(client, run_id)
+
+    assert (run["status"], run["error"]) == ("stopped", "stopped by request")
+    assert backend.live() == frozenset()
+    assert not list(handover.iterdir())
+    # The agent had done its work.
+    assert "+changed" in client.get(f"/v1/runs/{run_id}/outputs/patch").text
+    assert "passed" not in results(run).values()
+
+
 @pytest.mark.parametrize(
     ("task", "status"),
     [("true", "succeeded"), ("echo changed > README.md; exit 3", "agent_failed")],

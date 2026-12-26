@@ -62,8 +62,10 @@ class CheckRunner(Runner):
             checks=config.checks,
         )
         self.checks = BoxedChecks(config.checks)
-        policy = limits_policy(self.config.limits).encode() if self.config.limits else b""
-        self.microbox_base = self.checks.commit(git_dir, self.repo, start, self.patch, policy)
+        policy = limits_policy(self.config.limits, self.run.wall_clock_limit_ms)
+        self.microbox_base = self.checks.commit(
+            git_dir, self.repo, start, self.patch, policy.encode()
+        )
 
     def _microbox_policy(self) -> RepositoryConfig:
         """The size and the toolchains that the start commit's ``.microbox.toml`` gives a box."""

@@ -31,7 +31,6 @@ import { forwardToPiiService, takePiiDetections } from "./model.ts";
 import {
   DUMMY_MODEL_KEY,
   MAX_BODY_BYTES,
-  MAX_WALL_CLOCK_LIMIT_MS,
   ProtocolError,
   SANDBOX_ID,
   type StartRequest,
@@ -72,7 +71,9 @@ const WORKSPACE = "/workspace";
 /** How amp-sandbox-prepare says that the repository has a repository config (.amp.toml). */
 const REPOSITORY_CONFIG_EXIT = 6;
 const MAX_PATCH_BYTES = 16 * 1024 * 1024;
-// A container without a request for longer than the longest run plus this is stopped.
+// A container without a request for this long is stopped, or for longer than its run's limit
+// plus the margin when that is more.
+const INACTIVITY_MS = 40 * 60 * 1000;
 const INACTIVITY_MARGIN_MS = 10 * 60 * 1000;
 
 // The environment of every agent command. exec() inherits nothing from start(). The image
@@ -170,6 +171,8 @@ interface SandboxState extends DurableObjectState {
 export class RunSandbox extends DurableObject<Env> {
   readonly #container: Container;
   readonly #exports: SandboxState["exports"];
+  /** While the task runs: ends it because the run is stopped. */
+  #stopTask: (() => void) | undefined;
 
   constructor(ctx: SandboxState, env: Env) {
     super(ctx, env);
@@ -207,7 +210,7 @@ export class RunSandbox extends DurableObject<Env> {
       await this.#container.interceptOutboundHttps(this.env.MODEL_HOST, this.#exports.ModelOutbound(props));
       await this.#container.interceptOutboundHttps("*", this.#exports.DeniedOutbound(props));
       await this.#container.interceptAllOutboundHttp(this.#exports.DeniedOutbound(props));
-      await this.#container.setInactivityTimeout(MAX_WALL_CLOCK_LIMIT_MS + INACTIVITY_MARGIN_MS);
+      await this.#container.setInactivityTimeout(INACTIVITY_MS);
       const prepared = await this.#run(["/usr/local/bin/amp-sandbox-prepare", request.baseCommit], "root", "/", {}, request.bundle);
       if (prepared.exitCode === REPOSITORY_CONFIG_EXIT) {
         await this.destroy();
@@ -246,12 +249,20 @@ export class RunSandbox extends DurableObject<Env> {
     this.ctx.storage.kv.put("exec", "running");
     const abort = new AbortController();
     let limitHit = false;
+    let stopped = false;
+    this.#stopTask = () => {
+      stopped = !limitHit;
+      abort.abort();
+    };
     const timer = setTimeout(() => {
-      limitHit = true;
+      limitHit = !stopped;
       abort.abort();
     }, wallClockLimitMs);
     let exitCode: number | null = null;
     try {
+      if (wallClockLimitMs + INACTIVITY_MARGIN_MS > INACTIVITY_MS) {
+        await this.#container.setInactivityTimeout(wallClockLimitMs + INACTIVITY_MARGIN_MS);
+      }
       const process = await this.#container.exec(["/bin/sh", "-c", meta.task], {
         cwd: WORKSPACE,
         user: AGENT_USER,
@@ -261,21 +272,33 @@ export class RunSandbox extends DurableObject<Env> {
         signal: abort.signal,
       });
       const code = await process.exitCode.catch(() => null);
-      exitCode = limitHit ? null : code;
+      exitCode = limitHit || stopped ? null : code;
     } catch (cause) {
       if (!limitHit && this.#meta() === undefined) return gone(meta.sandbox);
-      if (!limitHit) throw cause;
+      if (!limitHit && !stopped) throw cause;
     } finally {
+      this.#stopTask = undefined;
       clearTimeout(timer);
     }
     if (this.#meta() === undefined || !this.#container.running) return gone(meta.sandbox);
     // Whatever the agent left running stops now, so nothing changes the workspace or
     // reaches a handler after the run.
     await this.#run(["/bin/sh", "-c", "kill -KILL -1 2>/dev/null; exit 0"], AGENT_USER, "/", {}).catch(() => undefined);
-    const outcome: ExecRecord = { exitCode, limitReached: limitHit, wallClockLimitMs };
+    const outcome: ExecRecord = { exitCode, limitReached: limitHit, stopped, wallClockLimitMs };
     if (limitHit) this.record(limitReached(meta.runId, wallClockLimitMs, new Date()));
     this.ctx.storage.kv.put("exec", outcome);
     return { ok: true, value: { exitCode, limitReached: limitHit } };
+  }
+
+  /** End the task, whose exec then returns, and leave the sandbox with its events. */
+  stop(): Result<null> {
+    if (this.#meta() === undefined || !this.#container.running) return gone(this.ctx.id.name);
+    const exec = this.ctx.storage.kv.get<ExecRecord | "running">("exec");
+    if (exec === undefined || (exec === "running" && this.#stopTask === undefined)) {
+      return { ok: false, error: "conflict", message: "the task is not running" };
+    }
+    this.#stopTask?.();
+    return { ok: true, value: null };
   }
 
   async collect(): Promise<Result<Outputs>> {
@@ -397,7 +420,7 @@ export class Registry extends DurableObject<Env> {
 
 // --- HTTP API -------------------------------------------------------------------------------
 
-const ROUTE = /^\/v1\/sandboxes(?:\/([^/]+)(?:\/(exec|outputs))?)?$/;
+const ROUTE = /^\/v1\/sandboxes(?:\/([^/]+)(?:\/(exec|stop|outputs))?)?$/;
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
@@ -424,6 +447,10 @@ export default {
           exit_code: outcome.exitCode,
           limit_reached: outcome.limitReached,
         }));
+      }
+      if (resource === "stop" && request.method === "POST") {
+        const stopped = await stub.stop();
+        return stopped.ok ? new Response(null, { status: 204 }) : answer(stopped, (value) => value);
       }
       if (resource === "outputs" && request.method === "GET") return answer(await stub.collect(), (outputs) => outputs);
       if (resource === undefined && request.method === "DELETE") {

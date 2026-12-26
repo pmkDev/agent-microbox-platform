@@ -329,7 +329,108 @@ def test_a_refused_config_ends_the_run_before_microbox(
     assert finished["recorded_by"] == RECORDED_BY
 
 
-@pytest.mark.parametrize("existing", [None, 'profiles = ["offline"]\n[egress]\nallow = []\n'])
+HOOK = '{ command = ["/bin/true"] }'
+HOST = '{ host = "example.com", reason = "wanted" }'
+
+
+@pytest.mark.parametrize(
+    ("policy", "key"),
+    [
+        (f"[hooks]\npre_start = [{HOOK}]\n", "hooks"),
+        (f"[hooks]\non_violation = [{HOOK}]\n", "hooks"),
+        (f"[egress]\nallow = [{HOST}]\n", "egress.allow"),
+        # The other ways to a host: a profile that opens some, and a secret bound to one.
+        ('profiles = ["llm-anthropic"]\n', "profiles"),
+        ('[secrets.TOKEN]\nsource = "env"\nhosts = ["example.com"]\n', "secrets"),
+        # What it holds does not matter, nor what stands next to it.
+        ("[hooks]\n", "hooks"),
+        ("[egress]\nallow = []\n", "egress.allow"),
+        ('[egress]\nexclude = ["example.com"]\n', "egress.exclude"),
+        (f"[limits]\nvcpus = 1\n[hooks]\npre_start = [{HOOK}]\n", "hooks"),
+        # A key that a later microbox may know.
+        ("mounts = []\n", "mounts"),
+        # The same keys, spelled in the other ways that TOML has.
+        (f"hooks.pre_start = [{HOOK}]\n", "hooks"),
+        ('[[hooks.pre_start]]\ncommand = ["/bin/true"]\n', "hooks"),
+        (f'"hoo\\u006bs" = {{ pre_start = [{HOOK}] }}\n', "hooks"),
+        (f"[ 'egress' ]\r\n\"allow\" = [{HOST}]\r\n", "egress.allow"),
+        ('[[egress.allow]]\nhost = "example.com"\nreason = "wanted"\n', "egress.allow"),
+        ("egress = 1\n", "egress"),
+    ],
+)
+@pytest.mark.parametrize("amp", [None, "[limits]\nvcpus = 1\n"], ids=["alone", "with-limits"])
+def test_a_repository_that_has_a_say_in_its_isolation_does_not_run(
+    tmp_path: Path,
+    configured: Configured,
+    microbox: Path,
+    forwarder: tuple[str, int],
+    policy: str,
+    key: str,
+    amp: str | None,
+) -> None:
+    bundle = configured(microbox=policy, **({"amp": amp} if amp else {}))
+
+    document = make_runner(tmp_path, bundle, microbox, forwarder).execute().document()
+
+    assert calls(tmp_path) == []
+    summary = summary_of(document)
+    assert (summary["status"], summary["exit_code"]) == ("policy_rejected", 4)
+    said = str(summary["error"])
+    assert said.startswith(f".microbox.toml: `{key}` is refused: ")
+    assert "no say in its own isolation" in said
+    [finished] = [json.loads(line) for line in str(document["events"]).splitlines()]
+    assert finished["recorded_by"] == RECORDED_BY
+
+
+@pytest.mark.parametrize(
+    "policy",
+    [
+        # microbox (its crate toml 1.2.3, TOML 1.1) reads `hooks` in the first four. Python's
+        # parser reads none of them, and so AMP must not take them for a file without hooks.
+        "\ufeff[hooks]\n",
+        "limits = {\n  vcpus = 1\n}\n[hooks]\n",
+        'toolchains = { a = { version = "1", reason = "\\e" } }\n[hooks]\n',
+        'toolchains = { a = { version = "1", reason = "\\x41" }, }\n[hooks]\n',
+        "# a comment\r[hooks]\n",
+        "[limits]\n[limits]\n",
+        "[hooks",
+        f"x = {'9' * 5000}\n",
+        f"x = {'[' * 5000}\n",
+    ],
+    ids=["bom", "lines", "escape", "hex", "return", "twice", "torn", "number", "depth"],
+)
+def test_a_microbox_policy_that_amp_cannot_read_is_not_taken_for_a_harmless_one(
+    tmp_path: Path,
+    configured: Configured,
+    microbox: Path,
+    forwarder: tuple[str, int],
+    policy: str,
+) -> None:
+    runner = make_runner(tmp_path, configured(microbox=policy), microbox, forwarder)
+
+    summary = summary_of(runner.execute().document())
+
+    assert calls(tmp_path) == []
+    assert (summary["status"], summary["exit_code"]) == ("policy_rejected", 4)
+    assert str(summary["error"]).startswith(".microbox.toml: not TOML")
+
+
+def test_a_microbox_policy_of_limits_and_toolchains_is_left_to_microbox(
+    tmp_path: Path, configured: Configured, microbox: Path, forwarder: tuple[str, int]
+) -> None:
+    policy = '[limits]\nidle = "2m"\n[toolchains.node]\nversion = "22.24.0"\nreason = "r"\n'
+    bundle = configured(microbox=policy)
+
+    document = make_runner(tmp_path, bundle, microbox, forwarder).execute().document()
+
+    assert summary_of(document)["status"] == "succeeded"
+    [call] = calls(tmp_path)
+    assert call[call.index("--base") + 1] == bundle[1]
+
+
+@pytest.mark.parametrize(
+    "existing", [None, '[toolchains.node]\nversion = "22.24.0"\nreason = "tests"\n']
+)
 def test_limits_reach_microbox_as_its_project_policy_and_the_patch_fits_the_start_commit(
     tmp_path: Path,
     configured: Configured,
@@ -357,6 +458,106 @@ def test_limits_reach_microbox_as_its_project_policy_and_the_patch_fits_the_star
     assert started["policy"]["project_policy"] == {"commit": commit, "microbox_commit": base}
     assert summary_of(document)["status"] == "succeeded"
     assert document["patch"] != ""
+
+
+HOUR = {"value": "3600s", "reason": "the run's time limit, set when it was started"}
+TOOLCHAIN = '[toolchains.node]\nversion = "22.24.0"\nreason = "tests"\n'
+
+
+@pytest.mark.parametrize(
+    ("files", "limits"),
+    [
+        pytest.param({}, {"wall_clock": HOUR}, id="no-policy"),
+        pytest.param({"microbox": TOOLCHAIN}, {"wall_clock": HOUR}, id="no-limits"),
+        pytest.param(
+            {"microbox": f'[limits]\nidle = "2m"\n{TOOLCHAIN}'},
+            {"idle": "2m", "wall_clock": HOUR},
+            id="limits-of-the-policy",
+        ),
+        pytest.param(
+            {"amp": "[limits]\nvcpus = 1\n"}, {"vcpus": 1, "wall_clock": HOUR}, id="with-limits"
+        ),
+    ],
+)
+def test_microbox_lets_the_agent_work_for_as_long_as_a_longer_time_limit_says(
+    tmp_path: Path,
+    configured: Configured,
+    microbox: Path,
+    forwarder: tuple[str, int],
+    files: dict[str, str],
+    limits: dict[str, object],
+) -> None:
+    """By itself it ends an agent after 30 minutes."""
+    bundle = configured(**files)
+    runner = make_runner(tmp_path, bundle, microbox, forwarder, wall_clock_limit_ms=3_600_000)
+
+    document = runner.execute().document()
+
+    assert summary_of(document)["status"] == "succeeded", summary_of(document)
+    [call] = calls(tmp_path)
+    base = call[call.index("--base") + 1]
+    policy = tomllib.loads(git(tmp_path / "work" / "repo", "show", f"{base}:.microbox.toml"))
+    assert policy.pop("limits") == limits
+    assert policy == (tomllib.loads(TOOLCHAIN) if "microbox" in files else {})
+
+
+@pytest.mark.parametrize(
+    ("limit_ms", "files"),
+    [
+        pytest.param(1_800_000, {}, id="microboxs-own-is-enough"),
+        # Both limits hold, and the shorter one ends the run.
+        pytest.param(3_600_000, {"microbox": '[limits]\nwall_clock = "10m"\n'}, id="the-policys"),
+    ],
+)
+def test_microbox_starts_from_the_start_commit_when_its_time_needs_no_change(
+    tmp_path: Path,
+    configured: Configured,
+    microbox: Path,
+    forwarder: tuple[str, int],
+    limit_ms: int,
+    files: dict[str, str],
+) -> None:
+    bundle = configured(**files)
+
+    make_runner(tmp_path, bundle, microbox, forwarder, wall_clock_limit_ms=limit_ms).execute()
+
+    [call] = calls(tmp_path)
+    assert call[call.index("--base") + 1] == bundle[1]
+
+
+@pytest.mark.parametrize(
+    ("policy", "said"),
+    [
+        pytest.param(
+            'limits = { idle = "2m" }\n', "write its limits as a [limits] table", id="inline"
+        ),
+        pytest.param('[limits]\nidle = "2m"\n[hooks]\n', "`hooks` is refused", id="hooks"),
+        # Its own wall clock needs no line of AMP's; the file is refused all the same.
+        pytest.param(
+            '[limits]\nwall_clock = "10m"\n[egress]\nallow = []\n',
+            "`egress.allow` is refused",
+            id="hosts",
+        ),
+        pytest.param("[limits\n", "not TOML", id="malformed"),
+    ],
+)
+def test_a_longer_time_with_a_policy_that_is_refused_ends_the_run_before_microbox(
+    tmp_path: Path,
+    configured: Configured,
+    microbox: Path,
+    forwarder: tuple[str, int],
+    policy: str,
+    said: str,
+) -> None:
+    bundle = configured(microbox=policy)
+    runner = make_runner(tmp_path, bundle, microbox, forwarder, wall_clock_limit_ms=3_600_000)
+
+    summary = summary_of(runner.execute().document())
+
+    assert calls(tmp_path) == []
+    assert (summary["status"], summary["exit_code"]) == ("policy_rejected", 4)
+    assert str(summary["error"]).startswith(".microbox.toml: ")
+    assert said in str(summary["error"])
 
 
 def test_a_patch_of_the_policy_amp_added_is_rejected(
@@ -410,6 +611,38 @@ def test_the_wall_clock_limit_stops_the_box_and_is_recorded(
     assert (finished["status"], finished["exit_code"]) == ("limit_reached", 5)
     assert {e["run_id"] for e in events} == {"contract-run"}
     assert document["patch"] == ""
+
+
+def test_a_run_that_is_stopped_ends_its_box_and_keeps_its_events(
+    tmp_path: Path, bundle: tuple[Path, str], microbox: Path, forwarder: tuple[str, int]
+) -> None:
+    runner = make_runner(tmp_path, bundle, microbox, forwarder, task="sleep")
+    # The backend puts it next to the workspace.
+    threading.Timer(2, (bundle[0].parent / "stop").touch).start()
+    started = time.monotonic()
+
+    document = runner.execute().document()
+
+    assert time.monotonic() - started < 15
+    assert [call[:2] for call in calls(tmp_path)] == [["run", "--task"], ["stop", "--all"]]
+    events = [json.loads(line) for line in str(document["events"]).splitlines()]
+    assert [e["type"] for e in events] == ["run_started", "run_finished"]
+    assert (events[1]["status"], events[1]["exit_code"]) == ("internal_error", 1)
+    assert "stopped" in events[1]["error"]
+    assert document["patch"] == ""
+
+
+def test_a_run_that_is_stopped_before_its_box_starts_none(
+    tmp_path: Path, bundle: tuple[Path, str], microbox: Path, forwarder: tuple[str, int]
+) -> None:
+    runner = make_runner(tmp_path, bundle, microbox, forwarder)
+    (bundle[0].parent / "stop").touch()
+
+    summary = summary_of(runner.execute().document())
+
+    assert calls(tmp_path) == []
+    assert summary["status"] == "internal_error"
+    assert "stopped" in str(summary["error"])
 
 
 def test_without_the_forwarder_the_run_does_not_start(
@@ -472,6 +705,11 @@ def test_the_agent_gets_the_dummy_key_and_the_forwarder_and_the_task_unchanged(
     )
 
     assert done.stdout == f"{MODEL_KEY} {MODEL_BASE_URL} its\n"
+
+
+def test_only_the_task_is_started_with_the_task_s_shell() -> None:
+    """The run log takes what is started like this for the task."""
+    assert agent_command("ls").count("/bin/sh") == 1
 
 
 def test_the_agent_gets_the_one_model_of_its_definition(tmp_path: Path) -> None:
