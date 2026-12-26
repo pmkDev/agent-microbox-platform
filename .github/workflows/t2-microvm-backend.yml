@@ -51,6 +51,8 @@ jobs:
 
   # `!cancelled()`: when the look at the changes fails, this runs.
   microvm-backend-run:
+    # Without it, the check's name holds the part's whole test expression.
+    name: microvm-backend-run (${{ matrix.part }})
     needs: microvm-changes
     if: "!cancelled() && needs.microvm-changes.outputs.platform != 'false'"
     runs-on: ubuntu-24.04
