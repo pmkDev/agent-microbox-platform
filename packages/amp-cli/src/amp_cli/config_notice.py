@@ -8,8 +8,10 @@ from amp_sandbox.repository_config import (
     read_microbox_policy,
     read_repository_config,
 )
+from amp_sandbox.workspace import GitError
 
 from amp_cli.handover import StartCommit
+from amp_cli.local_git import LocalRepositoryError
 
 
 def check_repository_config(start: StartCommit, err: TextIO) -> None:
@@ -19,8 +21,12 @@ def check_repository_config(start: StartCommit, err: TextIO) -> None:
     only it knows. The same goes for a `.microbox.toml` that the platform refuses
     (:func:`read_microbox_policy`, the one rule): the command cannot tell the platform's mode, so
     it refuses in lite mode too, where the file would be ignored."""
-    read_microbox_policy(start.objects.parent, start.commit)
-    if read_repository_config(start.objects.parent, start.commit) is not None:
+    try:
+        read_microbox_policy(start.objects.parent, start.commit)
+        config = read_repository_config(start.objects.parent, start.commit)
+    except GitError as error:
+        raise LocalRepositoryError(f"cannot read commit {start.commit}: {error}") from error
+    if config is not None:
         return
     print(
         f"amp: the start commit has no {CONFIG_NAME}, so the agent gets no toolchain beyond its"

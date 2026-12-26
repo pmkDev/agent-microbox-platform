@@ -99,8 +99,6 @@ A repository can also have [agent-microbox's own project policy](https://github.
 
 A repository has no say in its own isolation, so a run whose start commit has one of these in `.microbox.toml` ends before anything of it runs (`policy_rejected`, exit 4). The message names the key. It does not matter what the key holds, nor whether you handed the repository over or named it with `--workspace` ([ADR-0018](adr/0018-repository-config.md#amendment-2026-12-25-a-repository-has-no-hooks-and-opens-no-hosts)).
 
-`amp run --repository` applies the same rule on your machine, before it packs or sends anything: it refuses the start commit with the platform's own message (`amp: .microbox.toml: `hooks` is refused: ...`, exit 2), also when the file cannot be read (not UTF-8, not TOML, a link, too large). Only the start commit counts, not an uncommitted working copy. The command and the platform call the same function (`read_microbox_policy`), so they cannot drift apart; the platform keeps its check and does not rely on the command. The command cannot tell which mode the platform runs in, so it refuses in lite mode too, although lite mode would ignore the file: the same commit is refused in full mode, and a repository that fails there should be fixed before it runs anywhere. A repository with only `[limits]` and `[toolchains]`, or without the file, runs as before.
-
 | Key | Why it is refused | Instead |
 |---|---|---|
 | `hooks` | Its commands would run in the run pod, outside the box. | [`[checks]`](#checks) for commands on the agent's patch |
@@ -109,8 +107,10 @@ A repository has no say in its own isolation, so a run whose start commit has on
 | `secrets` | It binds a value from outside the box to hosts. | none |
 | any other | AMP does not know what it would do. | none |
 
-So is a file that AMP cannot read: a link or a directory, more than 1 MiB, not UTF-8 or not TOML 1.0. agent-microbox also reads TOML 1.1, for example a line break in an inline table, and AMP does not. The platform checks all this, not `amp run --repository`: the command hands the repository over first.
+So is a file that AMP cannot read: a link or a directory, more than 1 MiB, not UTF-8 or not TOML 1.0. agent-microbox also reads TOML 1.1, for example a line break in an inline table, and AMP does not.
+
+`amp run --repository` applies the same rule on your machine, before it packs or sends anything. It refuses the start commit with the platform's own message (``amp: .microbox.toml: `hooks` is refused: ...``, exit 2); an uncommitted `.microbox.toml` does not count. The platform keeps its own check and does not rely on the command, which other callers do not use. The command cannot tell the platform's mode, so it refuses such a commit in [lite mode](#lite-mode) too.
 
 ## Lite mode
 
-Lite mode offers no toolchains, no packages, no checks and no limits yet ([#66](https://github.com/pmkDev/agent-microbox-platform/issues/66)). It refuses a start commit with an `.amp.toml` (`policy_rejected`) rather than run without what the file asks for. The platform does not read `.microbox.toml` there: nothing of it holds, so nothing is refused. `amp run --repository` still [refuses a forbidden one](#next-to-microboxtoml) before the hand-over, because it does not know the platform's mode.
+Lite mode offers no toolchains, no packages, no checks and no limits yet ([#66](https://github.com/pmkDev/agent-microbox-platform/issues/66)). It refuses a start commit with an `.amp.toml` (`policy_rejected`) rather than run without what the file asks for. The platform does not read `.microbox.toml` there: nothing of it holds, so nothing is refused. `amp run --repository` still [refuses a forbidden one](#next-to-microboxtoml) before the hand-over.
