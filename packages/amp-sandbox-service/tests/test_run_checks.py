@@ -256,6 +256,57 @@ def test_a_refused_package_ends_the_run_before_any_box(
 
 
 @pytest.mark.parametrize("backend", [Fetching(wait=True)])
+def test_a_stop_ends_a_run_that_is_fetching(
+    client: TestClient, backend: Fetching, store: InMemoryObjectStore, start_run: StartRun
+) -> None:
+    run_id = start_run('test = "true"', "true")
+    assert backend.fetching.wait(20)
+
+    assert client.post(f"/v1/runs/{run_id}/stop").status_code == 202
+
+    run = ended(client, run_id)
+    assert (run["status"], run["error"]) == ("stopped", "stopped by request")
+    assert backend.seen == []
+    # What the exporter counts it by.
+    assert json.loads(store.get(f"runs/{run_id}/run.json"))["status"] == "stopped"
+
+
+class StoppedAfterItsFetch(Fetching):
+    def fetch_packages(self, request: RunRequest) -> PackagesId | None:
+        fetched = super().fetch_packages(request)
+        request.stopped.set()
+        return fetched
+
+
+@pytest.mark.parametrize("backend", [StoppedAfterItsFetch()])
+def test_a_run_that_is_stopped_after_its_fetch_leaves_no_packages(
+    client: TestClient, backend: Fetching, start_run: StartRun
+) -> None:
+    run = ended(client, start_run('test = "true"', "true"))
+
+    assert (run["status"], run["error"]) == ("stopped", "stopped by request")
+    assert backend.seen == [("fetched", None), ("removed", "pkg-1")]
+
+
+class Unexpected(FakeBackend):
+    def fetch_packages(self, request: RunRequest) -> PackagesId | None:
+        raise RuntimeError("nobody expected this")
+
+
+@pytest.mark.parametrize(
+    "backend",
+    [Unexpected(model_credential="dummy-planted-credential-0000", wall_clock_limit_s=30)],
+)
+def test_a_fetch_that_fails_in_a_way_nobody_expected_says_so(
+    client: TestClient, start_run: StartRun
+) -> None:
+    run = ended(client, start_run('test = "true"', "true"))
+
+    assert run["status"] == "internal_error"
+    assert run["error"] == "unexpected error: RuntimeError('nobody expected this')"
+
+
+@pytest.mark.parametrize("backend", [Fetching(wait=True)])
 def test_a_kill_ends_a_run_that_is_fetching(
     client: TestClient, backend: Fetching, start_run: StartRun
 ) -> None:

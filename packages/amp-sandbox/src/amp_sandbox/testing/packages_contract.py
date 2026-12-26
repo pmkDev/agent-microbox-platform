@@ -8,7 +8,9 @@ stand-ins (:mod:`amp_sandbox.testing.registry`), which behave the same.
 
 import dataclasses
 import json
+import time
 from collections.abc import Mapping
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import ClassVar
 
@@ -293,6 +295,63 @@ class PackagesContract(BackendCases):
         outputs = self.rejected(backend, self.commit(tmp_path / "repo", files), install)
 
         assert "needs the package left-pad 1.3.0" in (outputs.summary.error or "")
+
+    def slowly_installed(self, repo: Path, *, at_once: bool) -> Workspace:
+        """A project whose installation takes ten minutes: from the start, or once the agent has
+        made ``web/slow``."""
+        files = node_project("ms", "2.1.3", self.packages.ms)
+        # npm runs the project's own scripts too, after it has installed the packages.
+        manifest = json.loads(files["web/package.json"])
+        manifest["scripts"] = {"postinstall": "test ! -e slow || sleep 600"}
+        files["web/package.json"] = json.dumps(manifest)
+        files[CONFIG_NAME] = config("node", checks={"test": "true"})
+        if at_once:
+            files["web/slow"] = "yes\n"
+        return self.commit(repo, files)
+
+    @pytest.mark.parametrize("stop", [True, False], ids=["stopped", "at-its-time-limit"])
+    def test_a_run_can_end_while_its_packages_are_installed(
+        self, backend: SandboxBackend, tmp_path: Path, stop: bool
+    ) -> None:
+        workspace = self.slowly_installed(tmp_path / "repo", at_once=True)
+        request = self.request(workspace, "echo > ran.txt")
+        if not stop:
+            request = dataclasses.replace(request, time_limit_s=self.begun_after_s)
+
+        with with_packages(backend, request) as with_them, ThreadPoolExecutor() as threads:
+            run = threads.submit(execute_run, backend, with_them)
+            time.sleep(self.begun_after_s)
+            if stop:
+                assert not run.done(), run.result()
+                request.stopped.set()
+            outputs = run.result(timeout=60)
+
+        # How the run ended, and not that a package could not be installed.
+        ended = RunStatus.INTERNAL_ERROR if stop else RunStatus.LIMIT_REACHED
+        assert outputs.summary.status is ended, outputs.summary
+        assert ("stopped" if stop else "limit") in (outputs.summary.error or "")
+        assert outputs.patch == b""
+        assert parse_events(outputs.events)[0]["type"] == "run_started"
+        assert backend.live() == frozenset()
+
+    def test_a_run_can_be_stopped_while_the_packages_of_its_checks_are_installed(
+        self, backend: SandboxBackend, tmp_path: Path
+    ) -> None:
+        workspace = self.slowly_installed(tmp_path / "repo", at_once=False)
+        request = self.request(workspace, "echo > web/slow")
+
+        with with_packages(backend, request) as with_them, ThreadPoolExecutor() as threads:
+            outputs = execute_run(backend, with_them)
+            assert outputs.patch, outputs.summary
+            box = threads.submit(run_checks, backend, with_them, outputs.patch, outputs.checks)
+            time.sleep(self.begun_after_s)
+            assert not box.done(), box.result()
+            request.stopped.set()
+            [result] = box.result(timeout=60)
+
+        assert result.status is CheckStatus.ERROR
+        assert "stopped" in (result.error or "")
+        assert backend.live() == frozenset()
 
     def test_a_run_without_its_packages_never_starts_its_agent(
         self, backend: SandboxBackend, tmp_path: Path

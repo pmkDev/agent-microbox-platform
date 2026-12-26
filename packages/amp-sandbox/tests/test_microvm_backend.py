@@ -761,11 +761,13 @@ def test_a_fetch_that_was_taken_over_cannot_fill_the_services_memory_with_its_lo
     assert api.largest_log <= 128 * 1024
 
 
+@pytest.mark.parametrize("state", ["running", "waiting"])
 def test_a_stopped_run_ends_its_fetch_and_leaves_nothing(
-    backend: MakeBackend, storage: Path, request_: RunRequest
+    backend: MakeBackend, storage: Path, request_: RunRequest, state: str
 ) -> None:
+    # A fetch waits while its image is loaded and its policy gate works.
     def fetching(name: str) -> dict[str, Any]:
-        return {"status": {"containerStatuses": [{"name": "fetch", "state": {"running": {}}}]}}
+        return {"status": {"containerStatuses": [{"name": "fetch", "state": {state: {}}}]}}
 
     api = FakeApi(fetching, "")
     microvm = backend(api)

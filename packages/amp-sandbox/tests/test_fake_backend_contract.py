@@ -6,13 +6,17 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
 from amp_sandbox.backend import (
+    AgentDefinition,
     BackendError,
     CheckStatus,
+    RunRequest,
     RunStatus,
     SandboxBackend,
     SandboxGoneError,
@@ -56,6 +60,51 @@ class TestFakeBackend(RepositoryConfigContract):
             )
 
         return make
+
+
+@pytest.mark.parametrize("end", ["stop", "destroy", "limit"])
+def test_a_box_that_ends_takes_the_process_groups_of_its_task_with_it(
+    tmp_path: Path, end: str
+) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "--quiet", str(repo)], check=True)  # noqa: S603, S607
+    (repo / "README.md").write_text("hello\n")
+    limit_s = 2.0 if end == "limit" else 30.0
+    backend = FakeBackend(
+        model_credential="dummy-planted-credential-0000", wall_clock_limit_s=limit_s
+    )
+    # `timeout` makes a group of its own, as it does around the installation of the packages.
+    pid = tmp_path / "pid"
+    task = f"timeout 60 sh -c 'echo $$ > {pid}; sleep 60; true'"
+    request = RunRequest(
+        run_id="run-1",
+        agent=AgentDefinition("contract-agent", "none", ("offline",), "none"),
+        workspace_repository=repo.as_uri(),
+        base_commit=commit_all(repo, "start"),
+        task=task,
+    )
+    sandbox = backend.start(request)
+    if end != "limit":
+        threading.Timer(1.0, getattr(backend, end), args=(sandbox,)).start()
+
+    with contextlib.suppress(SandboxGoneError):
+        backend.exec(sandbox)
+
+    process = Path("/proc", pid.read_text().strip(), "stat")
+    until = time.monotonic() + 5
+    while (runs := _runs(process)) and time.monotonic() < until:
+        time.sleep(0.05)
+    backend.destroy(sandbox)
+    assert not runs
+
+
+def _runs(stat: Path) -> bool:
+    """Whether the process is there, and no zombie."""
+    try:
+        return stat.read_text().rpartition(")")[2].split()[0] != "Z"
+    except (FileNotFoundError, ProcessLookupError):
+        return False
 
 
 def stand_in(directories: pytest.TempPathFactory, version: str) -> Path:

@@ -62,6 +62,7 @@ import threading
 import time
 import uuid
 from collections.abc import Callable, Generator, Mapping
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Protocol, cast
@@ -89,13 +90,14 @@ from amp_sandbox.backend import (
     RunOutputs,
     RunRequest,
     RunStatus,
+    SandboxGoneError,
     SandboxId,
 )
 from amp_sandbox.kubernetes import KubernetesApi
 from amp_sandbox.microvm import MicroVMBackend, MicroVMConfig, RunnerReport
 from amp_sandbox.microvm_runner import BUNDLE_NAME, PATCH_NAME, STOP_NAME
 from amp_sandbox.repository_config import CONFIG_NAME
-from amp_sandbox.run import execute_run, open_sandbox
+from amp_sandbox.run import execute_run, open_sandbox, with_packages
 from amp_sandbox.scenario_workspace import build as build_scenario_workspace
 from amp_sandbox.testing.contract import (
     BackendConfig,
@@ -108,6 +110,7 @@ from amp_sandbox.testing.contract import (
     parse_events,
 )
 from amp_sandbox.testing.packages_contract import PackagesContract
+from amp_sandbox.testing.packages_contract import config as packages_config
 from prometheus_client import CollectorRegistry, generate_latest
 from prometheus_client.parser import text_string_to_metric_families
 
@@ -290,10 +293,37 @@ class TestPackages(PackagesContract):
     """Real packages from the real registries, in a pod behind its real NetworkPolicy."""
 
     agent = CONTRACT_AGENT
+    #: One box, with its image pull and a toolchain.
+    begun_after_s = 60.0
 
     @pytest.fixture
     def backend(self, api: KubernetesApi, config: MicroVMConfig) -> MicroVMBackend:
         return backend_for(api, config, RUN_LIMIT_S)
+
+    def test_stopping_a_run_ends_its_fetch_and_leaves_nothing(
+        self, backend: MicroVMBackend, tmp_path: Path
+    ) -> None:
+        files = {**self.projects()["python"], CONFIG_NAME: packages_config("python")}
+        request = self.request(self.commit(tmp_path / "repo", files), "true")
+        with ThreadPoolExecutor() as threads:
+            run = threads.submit(self.fetch_only, backend, request)
+            # The pod's policy gate alone takes a few seconds.
+            until = time.monotonic() + 60
+            while not backend.live() and not run.done() and time.monotonic() < until:
+                time.sleep(0.2)
+            [fetch] = backend.live()
+            assert fetch.startswith("pkg-")
+            request.stopped.set()
+            with pytest.raises(SandboxGoneError):
+                run.result(timeout=30)
+
+        assert backend.live() == frozenset()
+        assert fetch not in ServicesStorage().names()
+
+    @staticmethod
+    def fetch_only(backend: MicroVMBackend, request: RunRequest) -> None:
+        with with_packages(backend, request):
+            pass
 
 
 # --- the repository config ------------------------------------------------------------
