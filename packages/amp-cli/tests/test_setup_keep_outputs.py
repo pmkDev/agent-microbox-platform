@@ -105,3 +105,18 @@ def test_setup_refuses_it_before_it_does_anything(tmp_path: Path) -> None:
     assert done.returncode == 2
     assert "--keep-outputs" in done.stderr
     assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("option", ["--keep-outputs", "--mode", "--upstream", "--corpus"])
+def test_an_option_without_its_value_says_how_setup_is_used(tmp_path: Path, option: str) -> None:
+    done = subprocess.run(  # noqa: S603
+        [str(ROOT / "setup"), option],
+        env={"PATH": "/usr/bin:/bin", "HOME": str(tmp_path)},
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+
+    assert done.returncode == 2
+    assert "Usage: ./setup" in done.stderr
+    assert list(tmp_path.iterdir()) == []
