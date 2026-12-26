@@ -67,6 +67,8 @@ UNREAD = {
     ".github/FUNDING.yml",
     ".github/PULL_REQUEST_TEMPLATE.md",
     ".github/pull_request_template.md",
+    # Renovate alone reads its config. The pins it updates are in other files.
+    "renovate.json",
 }
 
 #: Directories GitHub alone reads, with the suffixes of its templates there (and of

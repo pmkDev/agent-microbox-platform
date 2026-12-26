@@ -139,6 +139,7 @@ def test_a_pull_request_on_text_and_images_only_needs_no_platform(
         ".github/ISSUE_TEMPLATE/bug.md",
         ".github/ISSUE_TEMPLATE/bug.yml",
         ".github/ISSUE_TEMPLATE/config.yml",
+        "renovate.json",
     ],
 )
 def test_a_pull_request_on_a_file_nothing_reads_needs_no_platform(repo: Path, path: str) -> None:
@@ -155,7 +156,6 @@ def test_a_pull_request_on_a_file_nothing_reads_needs_no_platform(repo: Path, pa
         ".github/image-scan-ignore.json",
         ".github/ci-evidence/evidence.sh",
         ".github/t2/scan-images.sh",
-        "renovate.json",
         # Builds and `git ls-files` read it.
         ".gitignore",
         # Named almost like a file on the list.
@@ -166,6 +166,7 @@ def test_a_pull_request_on_a_file_nothing_reads_needs_no_platform(repo: Path, pa
         "ISSUE_TEMPLATE/bug.yml",
         "crates/key-proxy/LICENSE",
         "LICENSE.sh",
+        "docs/renovate.json",
     ],
 )
 def test_a_file_next_to_the_unread_ones_needs_the_platform(repo: Path, path: str) -> None:
