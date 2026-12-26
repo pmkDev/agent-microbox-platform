@@ -1,6 +1,8 @@
 # The Rust toolchain for every cargo command in this repository, locally and in CI: the
 # version the Dockerfiles build with (docker.io/library/rust:<version>-slim-trixie). A bump
-# changes this file and every Rust Dockerfile together; CI checks that they agree.
+# changes this file and every Rust Dockerfile together; CI checks that they agree. It changes
+# .amp.toml too, which Renovate does not: that needs an agent-microbox release with the version
+# (docs/own-repository.md).
 [toolchain]
 # renovate: datasource=github-tags depName=rust-lang/rust
 channel = "1.97.0"

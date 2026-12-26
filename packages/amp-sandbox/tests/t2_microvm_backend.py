@@ -766,7 +766,10 @@ class TestHandedOverRepository:
             run, said = run_repository(
                 url,
                 REPOSITORY,
-                "count=$(find . -path ./.git -prune -o -type f -print | wc -l); "
+                # The platform adds two things for .amp.toml: the npm packages of the lockfiles,
+                # and the raised limit, as .microbox.toml.
+                "count=$(find . \\( -path ./.git -o -name node_modules \\) -prune"
+                " -o -path ./.microbox.toml -o -type f -print | wc -l); "
                 f"sums=$(sha256sum {' '.join(sample)}); "
                 "storage=$(find / -xdev -name workspace.bundle 2>/dev/null; "
                 "grep -e handover -e /var/run/amp/workspace /proc/mounts); "

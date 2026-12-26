@@ -188,7 +188,7 @@ Lite mode on Cloudflare, with four fixed scenarios behind buttons: (a) forbidden
 
 ## Evidence
 
-Each building block ships its evidence as code (VHS tapes, Playwright scripts, event files and eval reports), re-rendered by scripts rather than re-filmed. Real-Claude evidence of full mode comes from CI, never from a developer machine ([docs/evidence/README.md](docs/evidence/README.md)).
+Each building block ships its evidence as code (VHS tapes, Playwright scripts, event files and eval reports), re-rendered by scripts rather than re-filmed. Real-Claude evidence of full mode comes from CI, not from a developer machine ([docs/evidence/README.md](docs/evidence/README.md)), except for one run on AMP's own repository ([ADR-0006](docs/adr/0006-no-real-credential-on-developer-machine.md#amendment-2026-12-26-the-evidence-of-one-run-from-the-maintainers-machine)).
 
 ```sh
 uv run --locked amp evidence list                    # every block's evidence and what it needs

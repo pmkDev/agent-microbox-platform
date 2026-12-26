@@ -75,7 +75,7 @@ CI (`.github/workflows/ci.yml`) runs all of these except the platform lines on e
 
 ## Pins
 
-Everything is pinned: `Cargo.lock`, `uv.lock`, the Rust toolchain (`rust-toolchain.toml`, which the Dockerfiles' Rust image must match), exact dev-tool versions, image digests, chart versions, and GitHub Actions by full commit SHA with the version as a comment. Renovate (`renovate.json`) proposes updates after a minimum release age of 3 days; its vulnerability alerts wait for none. A plain-text pin (k3s, microbox, `msb`, spaCy models, Ollama model tag, CI tool versions) sits on the line below a comment that tells Renovate where to look:
+Everything is pinned: `Cargo.lock`, `uv.lock`, the Rust toolchain (`rust-toolchain.toml`, which the Dockerfiles' Rust image and `.amp.toml` must match; for `.amp.toml` agent-microbox must have released that version, see [docs/own-repository.md](docs/own-repository.md#what-the-checks-leave-out)), exact dev-tool versions, image digests, chart versions, and GitHub Actions by full commit SHA with the version as a comment. Renovate (`renovate.json`) proposes updates after a minimum release age of 3 days; its vulnerability alerts wait for none. A plain-text pin (k3s, microbox, `msb`, spaCy models, Ollama model tag, CI tool versions) sits on the line below a comment that tells Renovate where to look:
 
 ```sh
 # renovate: datasource=github-releases depName=k3s-io/k3s

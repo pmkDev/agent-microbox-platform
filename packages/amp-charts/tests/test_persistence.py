@@ -20,6 +20,13 @@ Manifest = dict[str, Any]
 
 
 @pytest.fixture(scope="module")
+def helm() -> Path:
+    """The pinned helm. A test asks for it by this name, so that a box can leave the test out
+    (``--leave-out=helm`` in .amp.toml)."""
+    return helm_binary()
+
+
+@pytest.fixture(scope="module")
 def clickhouse() -> list[Manifest]:
     platform = Renderer(
         helm_binary(),
@@ -131,11 +138,11 @@ def test_grafana_keeps_its_database_on_a_volume_with_one_writer() -> None:
     ("state", "days"), [({}, "90"), ({"runStore": {"keepOutputsDays": 0}}, "0")]
 )
 def test_the_sandbox_service_is_told_how_long_to_keep_large_outputs(
-    state: dict[str, Any], days: str
+    helm: Path, state: dict[str, Any], days: str
 ) -> None:
     """The 0 of ``./setup --keep-outputs forever`` must not turn into a default."""
     images: dict[str, Any] = {"images": {"tag": "src-test"}, "kubeApiServer": {"endpoints": []}}
-    platform = Renderer(helm_binary(), state_values({**images, **state})).platform()
+    platform = Renderer(helm, state_values({**images, **state})).platform()
     [service] = [
         m
         for m in platform

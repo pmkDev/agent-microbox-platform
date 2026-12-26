@@ -50,7 +50,7 @@ class _CloudflareThenWorker(BaseHTTPRequestHandler):
 
 
 @pytest.fixture
-def deployed() -> Generator[str]:
+def stub_url() -> Generator[str]:
     server = ThreadingHTTPServer(("127.0.0.1", 0), _CloudflareThenWorker)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     yield f"http://127.0.0.1:{server.server_address[1]}"
@@ -85,13 +85,13 @@ def run_deployed_test(url: str, name: str) -> str:
     return result.stdout
 
 
-def test_the_page_checks_reach_the_worker(deployed: str) -> None:
-    output = run_deployed_test(deployed, "without_its_token or without_turnstile")
+def test_the_page_checks_reach_the_worker(stub_url: str) -> None:
+    output = run_deployed_test(stub_url, "without_its_token or without_turnstile")
     assert "2 passed" in output, output
 
 
-def test_the_container_backend_reaches_the_worker(deployed: str) -> None:
-    output = run_deployed_test(deployed, "forbidden_host_is_blocked")
+def test_the_container_backend_reaches_the_worker(stub_url: str) -> None:
+    output = run_deployed_test(stub_url, "forbidden_host_is_blocked")
     assert "the stub starts no sandbox" in output, output
 
 
@@ -100,9 +100,9 @@ def test_the_container_backend_reaches_the_worker(deployed: str) -> None:
     [((403, "turnstile"), True), ((503, "stopped"), True), ((503, "busy"), False)],
 )
 def test_only_a_refusal_before_the_run_counts(
-    deployed: str, monkeypatch: pytest.MonkeyPatch, answer: tuple[int, str], accepted: bool
+    stub_url: str, monkeypatch: pytest.MonkeyPatch, answer: tuple[int, str], accepted: bool
 ) -> None:
     """The Worker says "busy" only after Turnstile passed: then the check did not hold."""
     monkeypatch.setattr(_CloudflareThenWorker, "run_answer", answer)
-    output = run_deployed_test(deployed, "without_turnstile")
+    output = run_deployed_test(stub_url, "without_turnstile")
     assert ("1 passed" if accepted else "1 failed") in output, output
