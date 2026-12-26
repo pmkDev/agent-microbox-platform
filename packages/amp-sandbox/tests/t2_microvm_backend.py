@@ -69,6 +69,7 @@ from typing import Any, Protocol, cast
 
 import httpx2
 import pytest
+from amp_cli.handover import find_start_commit, hand_over
 from amp_cli.main import main as amp
 from amp_cli.sandbox_scenarios import (
     CODING_TASK,
@@ -942,15 +943,20 @@ class TestRefusedPolicy:
     def test_a_start_commit_with_hooks_or_hosts_ends_the_run_before_any_of_it_runs(
         self, small_repository: Callable[[str], Path], policy: str, key: str
     ) -> None:
-        out, err = io.StringIO(), io.StringIO()
-        repository = str(small_repository(policy))
-        with sandbox_service() as url:
-            command = ["--url", url, "run", "--agent", "scripted", "--repository", repository]
-            code = amp([*command, "--task", "touch ran"], out=out, err=err)
-            run = json.loads(out.getvalue())
-            events = httpx2.get(f"{url}/v1/runs/{run['run_id']}/outputs/events").text
+        # Over the run interface: `amp run --repository` would refuse it before the hand-over.
+        start = find_start_commit(small_repository(policy), "HEAD")
+        with sandbox_service() as url, httpx2.Client(base_url=url, timeout=60) as http:
+            repository_id = hand_over(http, start, lambda answer: answer.raise_for_status().json())
+            body = {"agent": "scripted", "task": "touch ran", "repository_id": repository_id}
+            accepted = http.post("/v1/runs", json={**body, "base_commit": start.commit})
+            path = f"/v1/runs/{accepted.raise_for_status().json()['run_id']}"
+            deadline = time.monotonic() + 600
+            while (run := http.get(path).json())["status"] == "running":
+                assert time.monotonic() < deadline, run
+                time.sleep(1)
+            events = http.get(f"{path}/outputs/events").text
 
-        assert (code, run["status"]) == (4, "policy_rejected"), (run, err.getvalue())
+        assert (run["exit_code"], run["status"]) == (4, "policy_rejected"), run
         # The runner's own record is the only one: microbox, which runs the hooks and starts
         # the box, would have written run_started.
         [finished] = [json.loads(line) for line in events.splitlines()]
