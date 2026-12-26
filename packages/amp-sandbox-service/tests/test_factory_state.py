@@ -6,6 +6,7 @@ version, the image it verified and the toolchain bundles it verified and copied.
 
 import dataclasses
 import json
+import os
 import shutil
 import threading
 import time
@@ -21,6 +22,7 @@ from amp_sandbox.repository_config import Toolchain
 from amp_sandbox_service.app import create_app
 from amp_sandbox_service.run_log import Entry, ModelTraffic, Page, SourceError
 from amp_sandbox_service.storage import InMemoryObjectStore
+from amp_sandbox_service.upstream import read_upstream
 from starlette.testclient import TestClient
 
 from .conftest import AGENTS_TOML, git
@@ -444,6 +446,92 @@ def test_the_model_upstream_is_known_only_if_it_was_one_for_the_whole_run(
 
     assert upstream["value"] == expected
     assert (expected is None) == bool(upstream.get("unknown"))
+
+
+def test_a_switch_that_goes_on_while_the_files_are_read_is_noticed(tmp_path: Path) -> None:
+    """``name`` is a pipe, so that the switch gets this far exactly while it is read."""
+    os.mkfifo(tmp_path / "name")
+
+    def switch() -> None:
+        with (tmp_path / "name").open("w") as name:  # waits for the reader
+            (tmp_path / "leaving").write_text("anthropic")
+            name.write("mock")
+
+    switching = threading.Thread(target=switch, daemon=True)
+    switching.start()
+    found = read_upstream(tmp_path)
+    switching.join(10)
+
+    assert (found.name, found.leaving) == ("mock", "anthropic")
+
+
+def with_a_check(body: dict[str, object], command: str) -> dict[str, object]:
+    """``body`` on a start commit whose repository config names this check."""
+    repo = Path(str(body["workspace_repository"]).removeprefix("file://"))
+    with (repo / ".amp.toml").open("a") as config:
+        config.write(f"[checks]\nslow = {json.dumps(command)}\n")
+    author = ("-c", "user.name=t", "-c", "user.email=t@example.invalid")
+    git(repo, *author, "commit", "--all", "--quiet", "--message=check")
+    return {**body, "base_commit": git(repo, "rev-parse", "HEAD")}
+
+
+@pytest.mark.parametrize("during", ["agent", "checks"])
+def test_a_run_that_is_stopped_has_the_state_of_one_that_is_not(
+    tmp_path: Path, run_body: dict[str, object], during: str
+) -> None:
+    works = tmp_path / "works"
+    # Slow only where the run is to be stopped, and until then the same run.
+    slow = f"test -e {tmp_path}/quick || {{ touch {works}; sleep 60; }}"
+    body = with_a_check(run_body, slow if during == "checks" else "true")
+    body["task"] = f"touch made; {slow if during == 'agent' else 'true'}"
+    with service(tmp_path) as client:
+        run_id = started(client, body)
+        deadline = time.monotonic() + 30
+        while not works.exists():
+            assert time.monotonic() < deadline
+            time.sleep(0.02)
+        assert client.post(f"/v1/runs/{run_id}/stop").status_code == 202
+        assert ended(client, run_id)["status"] == "stopped"
+        stopped = record(client, run_id)["state"]
+        (tmp_path / "quick").touch()
+        whole = started(client, body)
+        assert ended(client, whole)["status"] == "succeeded"
+
+        assert stopped == record(client, whole)["state"]
+    assert [name for name in stopped if stopped[name]["value"] is None] == ["skills"]
+
+
+def test_a_run_that_is_stopped_before_its_turn_says_that_it_had_no_box(
+    tmp_path: Path, run_body: dict[str, object]
+) -> None:
+    backend = Held()
+    with service(tmp_path, backend=backend) as client:
+        for _ in range(2):  # as many as the service runs at once
+            started(client, run_body)
+        waiting = started(client, run_body)
+        assert client.post(f"/v1/runs/{waiting}/stop").json()["status"] == "stopped"
+        state = record(client, waiting)["state"]
+        backend.go.set()
+
+    box = ("start_commit", "microbox_version", "agent_image", "toolchains")
+    for name in (*box, "models", "model_upstream"):
+        assert state[name] == {
+            "value": None,
+            "unknown": "the run ended before a box was started",
+        }, name
+    assert state["amp_commit"] == {"value": COMMIT}
+
+
+def test_a_run_that_reaches_the_time_limit_its_caller_set_has_the_state_of_one_that_does_not(
+    tmp_path: Path, run_body: dict[str, object]
+) -> None:
+    with service(tmp_path) as client:
+        limited = started(client, {**run_body, "task": "sleep 30", "time_limit_seconds": 1})
+        whole = started(client, run_body)
+        assert ended(client, limited)["status"] == "limit_reached"
+        ended(client, whole)
+
+        assert record(client, limited)["state"] == record(client, whole)["state"]
 
 
 def test_a_killed_run_has_the_record(tmp_path: Path, run_body: dict[str, object]) -> None:
