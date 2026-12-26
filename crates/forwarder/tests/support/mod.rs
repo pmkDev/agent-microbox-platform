@@ -306,7 +306,9 @@ impl Forwarder {
     /// Sends SIGTERM and waits for the process to exit.
     pub fn terminate(&mut self) -> ExitStatus {
         let pid = self.child.id().to_string();
-        let sent = Command::new("kill").args(["-TERM", &pid]).status().unwrap();
+        // The shell's own `kill`: a box has no program of that name (docs/own-repository.md).
+        let kill = ["-c", "kill -TERM \"$0\"", &pid];
+        let sent = Command::new("sh").args(kill).status().unwrap();
         assert!(sent.success());
         for _ in 0..500 {
             if let Some(status) = self.child.try_wait().unwrap() {

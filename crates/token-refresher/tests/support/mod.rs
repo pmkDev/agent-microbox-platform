@@ -217,13 +217,9 @@ impl Refresher {
 
     pub fn terminate(&mut self) -> ExitStatus {
         let pid = self.child.id().to_string();
-        assert!(
-            Command::new("kill")
-                .args(["-TERM", &pid])
-                .status()
-                .unwrap()
-                .success()
-        );
+        // The shell's own `kill`: a box has no program of that name (docs/own-repository.md).
+        let kill = ["-c", "kill -TERM \"$0\"", &pid];
+        assert!(Command::new("sh").args(kill).status().unwrap().success());
         let deadline = Instant::now() + Duration::from_secs(5);
         while Instant::now() < deadline {
             if let Some(status) = self.child.try_wait().unwrap() {
