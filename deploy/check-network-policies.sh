@@ -42,7 +42,8 @@
 #
 # A probe pod never becomes Ready, so it never joins the Service of the labels it wears. It
 # waits before it probes: k3s's policy controller filters a new pod's traffic only once
-# it has programmed the pod's rules, a few seconds after the pod starts.
+# it has programmed the pod's rules, a few seconds after the pod starts. All probe pods are
+# started first and read afterwards, so this wait passes once and not once per pod.
 # Usage: deploy/check-network-policies.sh   (KUBECTL defaults to "kubectl")
 set -euo pipefail
 
@@ -110,15 +111,31 @@ if [ "$("${kubectl[@]}" get deployment amp-sandbox-service --namespace amp \
   api_from_sandbox=open
 fi
 
+# The probe pods started so far, and what each has to see: one entry per pod in each list.
+names=()
+namespaces=()
+expectations=()
+remove_probes() {
+  local i
+  for i in "${!names[@]}"; do
+    "${kubectl[@]}" delete pod --namespace "${namespaces[i]}" "${names[i]}" \
+      --ignore-not-found --wait=false >/dev/null || true
+  done
+}
+trap remove_probes EXIT
+
 # probe <name> <namespace> <labels as k=v,k=v> <host:port=open|closed>...
+# Starts the probe pod; read_probes reads what it saw.
 probe() {
   local name=$1 namespace=$2 labels=$3
   shift 3
-  local targets=() expected=() label key value
+  local targets=() label key value
   for pair in "$@"; do
     targets+=("${pair%=*}")
-    expected+=("$pair")
   done
+  names+=("$name")
+  namespaces+=("$namespace")
+  expectations+=("$*")
   {
     cat <<EOF
 apiVersion: v1
@@ -173,22 +190,29 @@ $(printf '        - "%s"\n' "${targets[@]}")
         capabilities: {drop: ["ALL"]}
 EOF
   } | "${kubectl[@]}" apply --filename - >/dev/null
-  local got phase=""
-  for _ in $(seq 90); do
-    phase=$("${kubectl[@]}" get pod --namespace "$namespace" "$name" --output jsonpath='{.status.phase}')
-    case $phase in Succeeded | Failed) break ;; esac
-    sleep 2
+}
+
+# Every started pod gets until 180 seconds after the last one was started.
+read_probes() {
+  local deadline=$((SECONDS + 180)) i name namespace expected got phase
+  for i in "${!names[@]}"; do
+    name=${names[i]} namespace=${namespaces[i]} expected=${expectations[i]}
+    while true; do
+      phase=$("${kubectl[@]}" get pod --namespace "$namespace" "$name" --output jsonpath='{.status.phase}')
+      case $phase in Succeeded | Failed) break ;; esac
+      [ "$SECONDS" -lt "$deadline" ] || break
+      sleep 2
+    done
+    got=$("${kubectl[@]}" get pod --namespace "$namespace" "$name" \
+      --output jsonpath='{.status.containerStatuses[0].state.terminated.message}')
+    if [ "$phase" = Succeeded ] && [ "$got" = "$expected" ]; then
+      echo "ok    $name: $got"
+    else
+      echo "FAIL  $name: expected $expected" >&2
+      echo "      got      $got (pod $phase)" >&2
+      failures=$((failures + 1))
+    fi
   done
-  got=$("${kubectl[@]}" get pod --namespace "$namespace" "$name" \
-    --output jsonpath='{.status.containerStatuses[0].state.terminated.message}')
-  "${kubectl[@]}" delete pod --namespace "$namespace" "$name" --wait=false >/dev/null
-  if [ "$phase" = Succeeded ] && [ "$got" = "${expected[*]}" ]; then
-    echo "ok    $name: $got"
-  else
-    echo "FAIL  $name: expected ${expected[*]}" >&2
-    echo "      got      $got (pod $phase)" >&2
-    failures=$((failures + 1))
-  fi
 }
 
 probe probe-run-pod amp-runs app.kubernetes.io/component=run \
@@ -248,6 +272,7 @@ else
     "$prometheus=closed" "$alertmanager=closed" "$pii_metrics=closed" "$outside=closed"
 fi
 
+read_probes
 if [ "$failures" -gt 0 ]; then
   echo "FAILED: $failures probe(s) saw another network than the spec's" >&2
   exit 1
