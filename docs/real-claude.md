@@ -13,7 +13,7 @@ deploy/upstream.sh mock       # back to the mock model, from either
 deploy/upstream.sh identity   # this cluster's identity, for the setup at Anthropic
 ```
 
-Status: both switches, their refusals and the way back are tested without an account, in CI up to Anthropic's own refusal of made-up IDs and of a made-up key ([what is proven](#what-is-proven)). **A run with real Claude on a local cluster has not been recorded yet**: without a stored key it needs the setup below (ticket [#72](https://github.com/pmkDev/agent-microbox-platform/issues/72)), with an API key a real one.
+Status: both switches, their refusals and the way back are tested without an account, in CI up to Anthropic's own refusal of made-up IDs and of a made-up key ([what is proven](#what-is-proven)). The way without a stored key has run with real Claude on the reference machine, WSL2, on 2026-12-25 and 26 ([record](https://github.com/pmkDev/agent-microbox-platform/issues/72#issuecomment-8086634783)). A run with a real API key has not been recorded yet.
 
 ## With your own API key
 
@@ -88,7 +88,9 @@ You need the admin role in your Anthropic organization, a running platform (`./s
    deploy/upstream.sh mock
    ```
 
-   The same scenario cost less than one cent in [CI](ci-evidence.md#what-the-first-real-runs-showed).
+   Without uv, the CLI image that `./setup` built does the same: `docker images localhost/amp/cli` shows its tag, then `docker run --rm --network host localhost/amp/cli:<tag> --url http://127.0.0.1:8080 run coding-task --agent claude-code`.
+
+   The same scenario cost less than one cent here and in [CI](ci-evidence.md#what-the-first-real-runs-showed).
 
 `deploy/upstream.sh claude` changes nothing before it has checked the file, and names every ID that is missing. If Anthropic refuses the IDs or the identity, gives no token within three minutes or does not accept the token for the API, the mock model stays or comes back, and the command says so. Anthropic answers a refusal without a reason; the [authentication history](https://platform.claude.com/keys/workload-identity?tab=history) names it.
 
@@ -147,7 +149,7 @@ Anthropic accepts each identity token once, and its own token lives for the shor
 
 ## Plan credits
 
-Whether the monthly API credits of a Max or Team plan cover federated tokens is **not known yet**. Anthropic's pages (read on 2026-12-23) say that all Claude API usage in the Console organization linked to the plan draws from the credits ([API credits](https://platform.claude.com/docs/en/about-claude/api-credits-for-subscribers)), and that `claude -p` is covered with an API key of that organization ([support article](https://support.claude.com/en/articles/17154008-api-credits-for-max-and-team-plans)); neither names federated tokens. To find out: note the balance under Promotional credits on the Console's Billing page, run the coding scenario, and compare. Then replace this paragraph with the result (ticket [#72](https://github.com/pmkDev/agent-microbox-platform/issues/72)).
+Whether the monthly API credits of a Max, Ultra or Team plan cover federated tokens is **not known**. The runs of ticket [#72](https://github.com/pmkDev/agent-microbox-platform/issues/72) could not show it: the Console organization had no such credits, and they were billed as normal usage. Anthropic's pages (read again on 2026-12-26) say that covered usage in the Console organization linked to the plan draws from the credits ([API credits](https://platform.claude.com/docs/en/about-claude/api-credits-for-subscribers)), and that the Agent SDK is covered with an API key of that organization ([support article](https://support.claude.com/en/articles/17154008-api-credits-for-max-and-team-plans)); neither names federated tokens. To find out with a linked plan: compare the Promotional credits on the Console's [Billing page](https://platform.claude.com/spending/billing) before and after some runs. One run of the coding scenario costs about a third of a cent.
 
 ## What is proven
 
@@ -161,4 +163,4 @@ Whether the monthly API credits of a Max or Team plan cover federated tokens is 
 | Only the key proxy's pod mounts that Secret, and Helm renders no key | T1 on the rendered chart, `packages/amp-charts/tests/test_key_proxy_federation.py` |
 | In a real cluster Anthropic refuses a made-up key (401), and the mock model stays. With a stand-in that accepts one dummy key, the coding scenario and the key hunt pass in microVMs, and the key is in no log, event, run output, API object, process or file; switching back removes it | T2, the mock path of the [CI evidence workflow](ci-evidence.md#the-mock-path) |
 | Anthropic accepts a real API key this way, and a run with it works | **not yet**: needs a real key |
-| Anthropic accepts a local cluster's identity, and the coding scenario runs with real Claude | **not yet**: needs the setup above ([#72](https://github.com/pmkDev/agent-microbox-platform/issues/72)) |
+| Anthropic accepts a local cluster's identity, and the coding scenario runs with real Claude: right after the switch, after renewed tokens, and after the machine slept for almost seven hours (a new token about a minute after waking); then back to the mock model without a real key left | By hand on the reference machine, 2026-12-25 and 26 ([record](https://github.com/pmkDev/agent-microbox-platform/issues/72#issuecomment-8086634783)); no automatic test |
