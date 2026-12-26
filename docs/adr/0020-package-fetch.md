@@ -1,6 +1,6 @@
 # ADR-0020: Locked packages are downloaded by AMP's own code in a pod of its own, and installed in the box
 
-- Status: proposed (ticket [#55](https://github.com/pmkDev/agent-microbox-platform/issues/55); the maintainer decides before the merge. That the fetch runs before the agent in a pod without credential, agent and model access, gets only lockfiles and manifests, runs no code of a package, keeps only files with the lockfile's hash, and may reach any public HTTPS address is the spec's; how it is built was decided with the ticket)
+- Status: accepted (maintainer decision, 2026-12-26, for the merge of [#118](https://github.com/pmkDev/agent-microbox-platform/pull/118); ticket [#55](https://github.com/pmkDev/agent-microbox-platform/issues/55). That the fetch runs before the agent in a pod without credential, agent and model access, gets only lockfiles and manifests, runs no code of a package, keeps only files with the lockfile's hash, and may reach any public HTTPS address is the spec's; how it is built was decided with the ticket)
 - Date: 2026-12-25
 - Spec: [Package fetch](../spec/repository-runs.md#package-fetch); builds on [ADR-0011](0011-kvm-device-plugin-runtime-default-profiles.md), [ADR-0012](0012-microvm-run-pods-fetch-their-image.md), [ADR-0018](0018-repository-config.md), [ADR-0019](0019-checks-in-a-second-sandbox.md) and agent-microbox's INV-05 and INV-31
 

@@ -656,6 +656,38 @@ def test_the_box_is_destroyed_only_once_its_killed_process_is_gone(
     assert summary["status"] == "limit_reached", summary
 
 
+def test_a_killed_box_that_does_not_go_is_waited_for_only_so_long(
+    tmp_path: Path,
+    bundle: tuple[Path, str],
+    microbox: Path,
+    forwarder: tuple[str, int],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("amp_sandbox.microvm_runner._GONE_TIMEOUT_S", 0.5)
+    asked: list[int] = []
+
+    def still_there(group: int, number: int) -> None:
+        if number == 0:
+            asked.append(group)
+        else:
+            os.kill(-group, number)
+
+    monkeypatch.setattr("amp_sandbox.microvm_runner.os.killpg", still_there)
+    runner = make_runner(
+        tmp_path, bundle, microbox, forwarder, task="sleep", wall_clock_limit_ms=2000
+    )
+    started = time.monotonic()
+
+    summary = summary_of(runner.execute().document())
+
+    assert asked
+    assert time.monotonic() - started < 15
+    # The box is destroyed all the same. Whether that works in time depends on the machine.
+    assert [call[:2] for call in calls(tmp_path)] == [["run", "--task"], ["stop", "--all"]]
+    assert summary["status"] in ("limit_reached", "internal_error"), summary
+    assert "wall-clock limit of 2000 ms" in str(summary["error"])
+
+
 def test_a_box_that_cannot_be_destroyed_is_an_error_that_says_why(
     tmp_path: Path, bundle: tuple[Path, str], microbox: Path, forwarder: tuple[str, int]
 ) -> None:
