@@ -197,7 +197,7 @@ What a check printed is in the [output](#outputs) `checks`.
 |---|---|
 | `passed` | The command ended with 0. |
 | `failed` | The command ended with another code. |
-| `timed_out` | The time for the checks was used up before it ended, or before it began. |
+| `timed_out` | The time for the checks was used up before it ended, or before it began, by the checks before it or by the installation of the [packages](repository-config.md#lockfiles). |
 | `error` | The platform could not run it, or did not get its result. |
 
 Only `passed` speaks for the patch; a caller treats a value it does not know like `failed`.

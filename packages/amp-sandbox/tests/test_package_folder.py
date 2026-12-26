@@ -92,11 +92,11 @@ def test_what_was_fetched_besides_stays_out(fetched: Path, tmp_path: Path) -> No
         (b"failed\n\n\nno space", "a package could not be installed offline in the box: no space"),
         (
             b"late\n\n\n900\n",
-            "the packages could not be installed within the 900 seconds there were for it",
+            "the packages could not be installed within the 900 seconds for it",
         ),
         (
             b"late\n\n\nthe agent's words",
-            "the packages could not be installed within the time there was for it",
+            "the packages could not be installed within the time for it",
         ),
         (
             b"needed\nleft-pad\n\nto align.\n",

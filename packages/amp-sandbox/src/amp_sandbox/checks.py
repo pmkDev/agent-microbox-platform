@@ -33,7 +33,7 @@ from amp_sandbox.backend import (
     RunStatus,
     SandboxBackend,
 )
-from amp_sandbox.package_folder import BoxedPackages, problem_message
+from amp_sandbox.package_folder import BoxedPackages, is_late, problem_message
 from amp_sandbox.repository_config import MAX_POLICY_BYTES, MICROBOX_POLICY
 from amp_sandbox.run import execute_run
 from amp_sandbox.workspace import commit_with_files, commit_with_patch, read_start_file
@@ -171,8 +171,11 @@ class BoxedChecks:
         lines = report.decode("ascii", errors="replace").split("\n")
         if self._packages is not None and lines[0].startswith("packages "):
             with contextlib.suppress(binascii.Error):
-                problem = problem_message(base64.b64decode(lines[0].split(" ")[1], validate=True))
-                return tuple(CheckResult(c, CheckStatus.ERROR, error=problem) for c in self._checks)
+                problem = base64.b64decode(lines[0].split(" ")[1], validate=True)
+                status, error = CheckStatus.ERROR, problem_message(problem)
+                if is_late(problem):
+                    status, error = CheckStatus.TIMED_OUT, f"not started: {error}"
+                return tuple(CheckResult(check, status, error=error) for check in self._checks)
         for line in lines:
             found = _LINE.fullmatch(line)
             if found is None or int(found[1]) >= len(self._checks):

@@ -138,8 +138,17 @@ class BoxedPackages:
         return f'amp_after_task "$status" {self._directory}'
 
 
+def is_late(problem: bytes) -> bool:
+    """Whether the untrusted ``problem`` of a box says that the installation's time was up."""
+    return problem.startswith(b"late\n")
+
+
 def problem_message(problem: bytes) -> str:
     """What the untrusted ``problem`` of a box says, as the message of the run."""
+    if is_late(problem):
+        seconds = re.fullmatch(rb"late\n\n\n(\d{1,6})\n", problem)
+        had = f"the {int(seconds[1])} seconds" if seconds else "the time"
+        return f"the packages could not be installed within {had} for it"
     kind, package, version, reason, *_ = [
         *problem.decode("utf-8", errors="replace").split("\n", 3),
         "", "", "", "",
