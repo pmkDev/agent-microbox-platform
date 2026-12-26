@@ -67,6 +67,11 @@ class ObjectStore(Protocol):
         """Delete the object under ``key``, for good. Nothing happens when there is none."""
         ...
 
+    def delete_unfinished(self, folder: str) -> None:
+        """Delete what a :meth:`put` directly into ``folder`` left when its process was killed.
+        Only for a folder that nobody writes to now."""
+        ...
+
 
 class InMemoryObjectStore:
     def __init__(self) -> None:
@@ -101,6 +106,9 @@ class InMemoryObjectStore:
         with self._lock:
             self._objects.pop(check_key(key), None)
 
+    def delete_unfinished(self, folder: str) -> None:
+        check_key(folder)  # a killed process leaves nothing in memory
+
     def _below(self, folder: str) -> list[tuple[str, str, str]]:
         start = check_key(folder) + "/"
         with self._lock:
@@ -109,6 +117,10 @@ class InMemoryObjectStore:
                 for key in self._objects
                 if key.startswith(start)
             ]
+
+
+#: How the name of a file begins that :meth:`FilesystemObjectStore.put` has not finished.
+_UNFINISHED = ".partial-"
 
 
 class FilesystemObjectStore:
@@ -133,7 +145,7 @@ class FilesystemObjectStore:
     def put(self, key: str, data: bytes) -> None:
         path = self._root / check_key(key)
         path.parent.mkdir(parents=True, exist_ok=True)
-        descriptor, temporary = tempfile.mkstemp(dir=path.parent, prefix=".partial-")
+        descriptor, temporary = tempfile.mkstemp(dir=path.parent, prefix=_UNFINISHED)
         try:
             with os.fdopen(descriptor, "wb") as file:
                 file.write(data)
@@ -196,6 +208,11 @@ class FilesystemObjectStore:
             with contextlib.suppress(FileNotFoundError):
                 if stat.S_ISREG(os.stat(name, dir_fd=opened, follow_symlinks=False).st_mode):
                     os.unlink(name, dir_fd=opened)
+
+    def delete_unfinished(self, folder: str) -> None:
+        for name in self.objects(folder):
+            if name.startswith(_UNFINISHED):
+                self.delete(f"{folder}/{name}")
 
     @contextlib.contextmanager
     def _folder(self, name: str) -> Generator[int | None]:

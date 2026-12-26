@@ -86,9 +86,24 @@ def test_a_deleted_object_is_gone_but_not_for_who_reads_it(store: ObjectStore) -
     assert store.objects("runs/r1") == frozenset()
 
 
+def test_what_a_killed_service_was_writing_is_deleted_in_that_folder_alone(tmp_path: Path) -> None:
+    (tmp_path / "runs/r1/deep").mkdir(parents=True)
+    (tmp_path / "runs/r2").mkdir()
+    store = FilesystemObjectStore(tmp_path)
+    store.put("runs/r1/patch.diff", b"x")
+    for folder in ("runs/r1", "runs/r1/deep", "runs/r2"):
+        (tmp_path / folder / ".partial-abcd1234").write_text("half")
+
+    store.delete_unfinished("runs/r1")
+    store.delete_unfinished("runs/none")
+
+    assert store.objects("runs/r1") == {"patch.diff"}
+    assert store.objects("runs/r1/deep") == store.objects("runs/r2") == {".partial-abcd1234"}
+
+
 @pytest.mark.parametrize("key", ["../escape", "/abs/path", "runs/../../x", "", "."])
 def test_nothing_outside_the_store_is_listed_or_deleted(store: ObjectStore, key: str) -> None:
-    for operation in (store.folders, store.objects, store.delete):
+    for operation in (store.folders, store.objects, store.delete, store.delete_unfinished):
         with pytest.raises(ValueError, match="key"):
             operation(key)
 

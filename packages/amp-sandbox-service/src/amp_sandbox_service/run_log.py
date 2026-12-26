@@ -26,6 +26,7 @@ from typing import Any, BinaryIO, Protocol, cast
 
 from amp_sandbox_service.factory_state import ModelsAnswered
 from amp_sandbox_service.processes import ProcessTree
+from amp_sandbox_service.retention import LOG_FILE, RUNS
 from amp_sandbox_service.storage import ObjectStore
 
 _LOG = logging.getLogger(__name__)
@@ -129,7 +130,7 @@ class RunLog:
     """One run's log. Entries are numbered from 1 in the order in which they arrive."""
 
     def __init__(self, store: ObjectStore, run_id: str) -> None:
-        self.key = f"runs/{run_id}/log.jsonl"
+        self.key = f"{RUNS}/{run_id}/{LOG_FILE}"
         self._store = store
         self._run_id = run_id
         self._lock = threading.Lock()

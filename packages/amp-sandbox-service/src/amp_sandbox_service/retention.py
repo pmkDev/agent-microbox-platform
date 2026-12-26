@@ -17,17 +17,21 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 
-from amp_common.ids import RUN_ID
+from amp_common.ids import RUN_ID, started_at
 
 from amp_sandbox_service.storage import ObjectStore
 
 _LOG = logging.getLogger(__name__)
 
 RUNS = "runs"
-#: What is deleted as a file of its own, by the output's name.
-_LARGE = {"patch": "patch.diff", "log": "log.jsonl"}
-#: What the checks printed stands in one file with their results, which stay.
-_CHECKS = "checks.jsonl"
+#: The files with large outputs. Who stores them takes their names from here, so that a new name
+#: is also deleted.
+PATCH_FILE = "patch.diff"
+LOG_FILE = "log.jsonl"
+CHECKS_FILE = "checks.jsonl"
+#: What is deleted as a file of its own, by the output's name. What the checks printed stands in
+#: one file with their results, which stay.
+_LARGE = {"patch": PATCH_FILE, "log": LOG_FILE}
 _CHECK_OUTPUT = "check_output"
 #: The record of a removal, beside the outputs that stay.
 _RECORD = "removed.json"
@@ -47,7 +51,7 @@ class Removal:
 
 def find_removal(store: ObjectStore, run_id: str) -> Removal | None:
     """The removal of a stored run's large outputs; None when they were not removed."""
-    if not _is_run_id(run_id):
+    if RUN_ID.fullmatch(run_id) is None:
         return None
     try:
         record: Any = json.loads(store.get(f"{RUNS}/{run_id}/{_RECORD}"))
@@ -63,12 +67,14 @@ def remove_large_outputs(store: ObjectStore, run_id: str, say: Callable[[Removal
     goes before the first of it does, and only when there is something.
 
     The removal is recorded first. If the service dies in between, the next cleanup finds the
-    record and deletes the rest, so no output is ever gone without a word."""
+    record and deletes the rest, so no output is ever gone without a word. What a service was
+    writing when it was killed never was an output, so it goes first and without a record."""
     folder = f"{RUNS}/{run_id}"
+    store.delete_unfinished(folder)
     stored = store.objects(folder)
     earlier = find_removal(store, run_id) if _RECORD in stored else None
     at = earlier.at if earlier else _now()
-    checks = _without_output(store, run_id, at) if _CHECKS in stored else None
+    checks = _without_output(store, run_id, at) if CHECKS_FILE in stored else None
     files = {output: name for output, name in _LARGE.items() if name in stored}
     removal = Removal(
         at,
@@ -87,10 +93,11 @@ def remove_large_outputs(store: ObjectStore, run_id: str, say: Callable[[Removal
         }
         store.put(f"{folder}/{_RECORD}", json.dumps(record).encode())
     say(removal)
-    if checks is not None:
-        store.put(f"{folder}/{_CHECKS}", checks)
+    # The files first: on a full disk that makes the room for the checks.
     for name in files.values():
         store.delete(f"{folder}/{name}")
+    if checks is not None:
+        store.put(f"{folder}/{CHECKS_FILE}", checks)
 
 
 def _without_output(store: ObjectStore, run_id: str, at: str) -> bytes | None:
@@ -98,7 +105,7 @@ def _without_output(store: ObjectStore, run_id: str, at: str) -> bytes | None:
     entries: list[dict[str, Any]] = []
     printed = False
     try:
-        for line in store.get(f"{RUNS}/{run_id}/{_CHECKS}").splitlines():
+        for line in store.get(f"{RUNS}/{run_id}/{CHECKS_FILE}").splitlines():
             entry = cast(dict[str, Any], json.loads(line))
             if output := entry["output"]:
                 size = len(output.encode(errors="replace"))
@@ -166,20 +173,11 @@ class Cleanup:
                 _LOG.warning("run %s: cannot remove its large outputs: %r", run_id, error)
 
 
-def _is_run_id(name: str) -> bool:
-    return name.isascii() and RUN_ID.fullmatch(name) is not None
-
-
 def _is_older(run_id: str, keep: timedelta) -> bool:
     """Whether ``run_id`` is a run's that was accepted longer ago than ``keep``. Anything else
     never is."""
-    if not _is_run_id(run_id):
-        return False
-    try:
-        accepted = datetime.strptime(run_id[:16], "%Y%m%dT%H%M%SZ").replace(tzinfo=UTC)
-    except ValueError:
-        return False
-    return datetime.now(UTC) - accepted > keep
+    accepted = started_at(run_id)
+    return accepted is not None and datetime.now(UTC) - accepted > keep
 
 
 def _now() -> str:

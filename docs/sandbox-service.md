@@ -86,10 +86,11 @@ Small facts are kept for ever, so that runs stay comparable; large outputs go, s
 | in `checks.jsonl`, what each check printed (`output`) | in `checks.jsonl`, everything else: name, command, result, exit code, duration, error |
 
 - **The event file stays** although it can grow with what an agent tried to reach. The exporter computes its counters and [drift baselines](../packages/amp-exporter/README.md#drift-baselines) from it, and so says the same of a cleaned-up run as before.
-- **The run says so.** `removed.json` beside the kept files says when and what, and the [run interface](run-interface.md#removed-outputs) and `amp` answer with it. It is written first: if the service dies before it has deleted everything, the next look does the rest.
+- **The run says so.** `removed.json` beside the kept files says when and what, and the [run interface](run-interface.md#removed-outputs) and `amp` answer with it. It is written first, then the files go, and `checks.jsonl` is rewritten last, so that on a full disk the files have made room for it. If the service dies in between, the next one does the rest.
+- **Unfinished files go too.** A service that is killed while it writes a file leaves a `.partial-*` file in the run's folder. That never was an output, so it is deleted without a record, but also only once the run is old.
 - **When:** the service looks when it starts and then every hour.
 - **A run that has not ended is never touched,** however old. The service goes by what it is running itself, not by a stored status, because no other service works on the same store. A run whose service crashed says `running` in its `run.json` for ever; it ended with that service, and is cleaned up at its age like any other.
-- **Nothing else is touched:** only these files, only when they are regular files, in a folder named by a run id directly under `runs/`. Symbolic links are neither followed nor deleted. A `checks.jsonl` that cannot be read stays as it is, with a warning in the log.
+- **Nothing else is touched:** only these files and such unfinished ones, only when they are regular files, in a folder named by a run id directly under `runs/`. Symbolic links are neither followed nor deleted. A `checks.jsonl` that cannot be read stays as it is, with a warning in the log.
 - **Runs from before this existed** are treated the same, because their age is in their id: at the first start with a time set, those older than it lose their large outputs.
 
 `./setup --keep-outputs DAYS|forever` [sets the time](setup.md#how-long-outputs-are-kept).

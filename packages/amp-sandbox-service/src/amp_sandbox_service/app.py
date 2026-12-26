@@ -90,7 +90,9 @@ from amp_sandbox_service.interface import (
 )
 from amp_sandbox_service.repositories import REPOSITORY_TTL_S, Repositories
 from amp_sandbox_service.retention import (
+    CHECKS_FILE,
     CLEANUP_INTERVAL_S,
+    PATCH_FILE,
     Cleanup,
     Removal,
     find_removal,
@@ -657,8 +659,8 @@ class _Runs:
         self._store_metadata(run, RUNNING)
         keys: dict[str, str | None] = {"patch": None}
         if outputs.patch:
-            keys["patch"] = f"{prefix}/patch.diff"
-            self._store.put(f"{prefix}/patch.diff", outputs.patch)
+            keys["patch"] = f"{prefix}/{PATCH_FILE}"
+            self._store.put(f"{prefix}/{PATCH_FILE}", outputs.patch)
         self._store.put(f"{prefix}/events.jsonl", outputs.events)
         keys["events"] = f"{prefix}/events.jsonl"
         summary = json.dumps(outputs.summary.to_json()).encode()
@@ -687,7 +689,7 @@ class _Runs:
             run.outputs = {**run.outputs, "metadata": key}
 
     def _store_checks(self, run: _Run, results: tuple[CheckResult, ...]) -> None:
-        key = f"runs/{run.request.run_id}/checks.jsonl"
+        key = f"runs/{run.request.run_id}/{CHECKS_FILE}"
         facts = [_facts(result) for result in results]
         entries = [
             {
