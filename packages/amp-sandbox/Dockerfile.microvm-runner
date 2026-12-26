@@ -16,7 +16,7 @@ FROM docker.io/astral/uv:0.13.15@sha256:9e1afff0fa28872489c48436636abdb8b81f1a7c
 
 # Python base, all stages: the same pin as AMP's other Python images (see
 # packages/amp-sandbox-service/Dockerfile for why it is younger than 3 days).
-FROM docker.io/library/python:3.13.18-slim-trixie@sha256:608ead88b4be5e5f73e861b3fc7cc07076c9565a907051140a252e4d7be36534 AS build
+FROM docker.io/library/python:3.13.18-slim-trixie@sha256:8ecf205d1da0963036b80808e1d91b2a92c6eb305ecf9e663b5b4934e33d0f1f AS build
 COPY --from=uv /uv /usr/local/bin/uv
 ENV UV_COMPILE_BYTECODE=1 \
     UV_LINK_MODE=copy \
@@ -33,7 +33,7 @@ RUN uv sync --locked --no-dev --no-editable --package amp-sandbox
 # toolchain is the Go module proxy's, checked against its pinned SHA-256 (the same hash
 # `go mod download` verifies against the Go checksum database); every module cosign needs
 # is verified against that database too.
-FROM docker.io/library/python:3.13.18-slim-trixie@sha256:608ead88b4be5e5f73e861b3fc7cc07076c9565a907051140a252e4d7be36534 AS cosign
+FROM docker.io/library/python:3.13.18-slim-trixie@sha256:8ecf205d1da0963036b80808e1d91b2a92c6eb305ecf9e663b5b4934e33d0f1f AS cosign
 # Go 1.27.5 of 2026-12-04: fixes GO-2026-7051, GO-2026-7052, GO-2026-7037, GO-2026-7038
 # and GO-2026-7039 in the standard library.
 # renovate: datasource=golang-version depName=go
@@ -65,7 +65,7 @@ RUN python3 -c 'import hashlib, sys, urllib.request, zipfile; \
 
 # The microsandbox runtime, checked against its pinned SHA-256 (a bump updates version and
 # SHA-256 together), and the microbox CLI image's signature.
-FROM docker.io/library/python:3.13.18-slim-trixie@sha256:608ead88b4be5e5f73e861b3fc7cc07076c9565a907051140a252e4d7be36534 AS downloads
+FROM docker.io/library/python:3.13.18-slim-trixie@sha256:8ecf205d1da0963036b80808e1d91b2a92c6eb305ecf9e663b5b4934e33d0f1f AS downloads
 # The release bundle install.microsandbox.dev installs (msb and libkrunfw), pinned like
 # the installer would with `--version`, but checked against this SHA-256 instead of the
 # release's own checksums file. INV-03: microbox refuses any other runtime version.
@@ -99,7 +99,7 @@ RUN cosign verify \
       ghcr.io/pmkdev/microbox-cli@sha256:f4fcef38c4835c528482d5c5a00cce87a1798f49065d33c7867e92de9e7c80ea \
       >/dev/null
 
-FROM docker.io/library/python:3.13.18-slim-trixie@sha256:608ead88b4be5e5f73e861b3fc7cc07076c9565a907051140a252e4d7be36534
+FROM docker.io/library/python:3.13.18-slim-trixie@sha256:8ecf205d1da0963036b80808e1d91b2a92c6eb305ecf9e663b5b4934e33d0f1f
 # git: the runner checks the workspace out and microbox makes its worktree with it.
 # Debian's package from the pinned base's release.
 RUN apt-get update \
