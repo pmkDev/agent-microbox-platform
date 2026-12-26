@@ -19,7 +19,7 @@ Rejected alternatives:
 - It has no runtime dependency: the Container API is the runtime's, and request checking is hand-written in `src/protocol.ts`. `@cloudflare/sandbox` (file helpers and bucket mounts) is not used, because commands' stdin and stdout carry everything the backend moves.
 - Dev dependencies are exact pins in `package.json` with `package-lock.json` (wrangler, workers types, TypeScript, Node types), installed only with `npm ci`; Node 22 (`.node-version`).
 - The pure parts (`protocol.ts`, `events.ts`, `model.ts`) have tests on Node's own test runner, without a test framework. The Worker as a whole is proven at the `SandboxBackend` seam by the T2 contract suite and the egress test under `wrangler dev`.
-- The model handler holds the credential in lite mode, so `workers/` is reviewed like the key proxy: Renovate's automerge stays off for it (no rule enables it).
+- The model handler holds the credential in lite mode, so `workers/` is reviewed like the key proxy: Renovate's automerge stays off for it (a rule in `renovate.json`).
 
 ## Consequences
 

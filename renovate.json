@@ -1,6 +1,6 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "description": "Renovate for AMP (spec, Supply chain). Every update waits 3 days, except a fix for a known vulnerability (AGENTS.md, Pins); only dev tooling automerges, and only with green CI; the credential path, the microbox and msb pins and vulnerability fixes never automerge.",
+  "description": "Renovate for AMP (spec, Supply chain). Every update waits 3 days, except a fix for a known vulnerability (AGENTS.md, Pins); minor and patch updates automerge with green CI; the credential path, crates, Rust, Python, Ollama, the microbox and msb pins and vulnerability fixes never do.",
   "extends": ["config:recommended", "helpers:pinGitHubActionDigests"],
   "labels": ["dependencies"],
   "minimumReleaseAge": "3 days",
@@ -41,6 +41,11 @@
   ],
   "packageRules": [
     {
+      "description": "Minor and patch updates automerge once CI is green (maintainer decision, 2026-12-26). Later rules make the exceptions.",
+      "matchUpdateTypes": ["minor", "patch"],
+      "automerge": true
+    },
+    {
       "description": "AMP's own images are built from this repository by ./setup (localhost/amp/<name>), never pulled: nothing to update.",
       "matchPackageNames": ["localhost/amp/**"],
       "enabled": false
@@ -52,9 +57,9 @@
       "pinDigests": true
     },
     {
-      "description": "Dev tooling (linters, type checker, test libraries) automerges once CI is green. Installers and security gates (uv, pip-audit, cargo-deny) are not dev tooling here and need review.",
+      "description": "Test and lint tools also automerge a new pin or digest.",
       "matchPackageNames": ["ruff", "pyright", "pytest", "/^pytest-/"],
-      "matchUpdateTypes": ["minor", "patch", "pin", "digest"],
+      "matchUpdateTypes": ["pin", "digest"],
       "automerge": true
     },
     {
@@ -73,7 +78,8 @@
       "description": "A new Python version moves as one: .python-version and the Dockerfiles' image. A new digest behind the same version stays a pull request of its own.",
       "matchPackageNames": ["python", "docker.io/library/python"],
       "matchUpdateTypes": ["major", "minor", "patch"],
-      "groupName": "Python"
+      "groupName": "Python",
+      "automerge": false
     },
     {
       "description": "uv moves as one: the workflows' pins and the Dockerfiles' image.",
@@ -91,13 +97,18 @@
       "automerge": false
     },
     {
-      "description": "Credential path: never automerge anything in the key proxy, token refresher or forwarder crates.",
-      "matchFileNames": ["crates/key-proxy*/**", "crates/token-refresher*/**", "crates/forwarder*/**"],
+      "description": "Credential path: never automerge anything in the key proxy, token refresher or forwarder crates, nor in workers/, whose model handler holds the credential in lite mode (ADR-0009).",
+      "matchFileNames": ["crates/key-proxy*/**", "crates/token-refresher*/**", "crates/forwarder*/**", "workers/**"],
       "automerge": false
     },
     {
       "description": "The microbox and msb pins never automerge. msb must equal the runtime version the pinned microbox release requires (agent-microbox INV-03), so raise both together.",
       "matchPackageNames": ["pmkDev/agent-microbox", "superradcompany/microsandbox"],
+      "automerge": false
+    },
+    {
+      "description": "Ollama never automerges: CI does not run it, only the reference machine does (docs/limits.md).",
+      "matchPackageNames": ["ollama/ollama"],
       "automerge": false
     },
     {
