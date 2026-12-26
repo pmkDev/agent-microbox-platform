@@ -16,6 +16,8 @@ tests = "python3 -m unittest"
 memory_mib = { value = 8192, reason = "linking the workspace needs it" }
 ```
 
+AMP has one of its own ([AMP on AMP](own-repository.md)).
+
 The file is optional. Without it the agent has what its image has and the box its default size, nothing checks the patch, and `amp run --repository` shows an example to start from.
 
 ## Which file counts

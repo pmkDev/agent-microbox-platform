@@ -194,6 +194,12 @@ For the packages that a repository's [lockfiles](repository-config.md#lockfiles)
 - **A run needs the packages on disk several times:** in the hand-over storage, in the run pod's work volume as a folder and as microbox's archive, in the box, and once more installed. All but the first count towards the work volume (26 GiB) or the box's disk (5 GiB unless the repository raises it).
 - **Nothing is kept for the next run** until [#63](https://github.com/pmkDev/agent-microbox-platform/issues/63).
 
+## Own repository limits
+
+For runs on AMP's own repository ([AMP on AMP](own-repository.md)).
+
+- **The checks prove only a part.** They have no language model, no network and no Docker, so they leave out, among others, most tests of the PII service and the RAG agent, the Helm charts' tests and the evals ([the list](own-repository.md#what-the-checks-leave-out)). A patch there can pass the checks and fail in CI, which runs everything.
+
 ## microVM backend limits
 
 Full mode's [microVM backend](microvm-backend.md). agent-microbox's own limits apply inside every box.

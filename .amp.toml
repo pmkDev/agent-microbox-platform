@@ -43,4 +43,4 @@ PYTHONPATH=$(printf '%s\n' "$PWD"/packages/*/src | paste -sd:) pytest \
 '''
 
 [limits]
-disk_mib = { value = 10240, reason = "toolchains, packages and a debug build of the Rust workspace take 4.5 GiB" }
+disk_mib = { value = 10240, reason = "toolchains, packages and a debug build of the Rust workspace take almost 5 GiB" }
