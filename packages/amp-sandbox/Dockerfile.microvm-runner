@@ -70,7 +70,7 @@ FROM docker.io/library/python:3.13.18-slim-trixie@sha256:608ead88b4be5e5f73e861b
 # the installer would with `--version`, but checked against this SHA-256 instead of the
 # release's own checksums file. INV-03: microbox refuses any other runtime version.
 # renovate: datasource=github-releases depName=superradcompany/microsandbox
-ARG MSB_VERSION=v0.8.4
+ARG MSB_VERSION=v0.8.7
 ARG MSB_SHA256=1061fdaff3012ce365ba9bbaf2efeb065d2f0eb9666e4e91253412f9b18533c0
 RUN python3 -c 'import hashlib, os, sys, urllib.request; \
     url, path, digest = sys.argv[1:4]; data = urllib.request.urlopen(url, timeout=600).read(); \
