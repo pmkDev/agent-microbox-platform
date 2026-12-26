@@ -32,6 +32,7 @@ from amp_sandbox.backend import (
     BackendError,
     DenialCounts,
     ExecResult,
+    PackagesId,
     PiiCounts,
     RunOutputs,
     RunRefusedError,
@@ -132,6 +133,14 @@ class ContainerBackend:
         status, data = self._call("DELETE", f"/v1/sandboxes/{sandbox}")
         if status not in (204, 404, 410):
             raise BackendError(f"the Worker did not destroy {sandbox}: {_message(status, data)}")
+
+    def fetch_packages(self, request: RunRequest) -> PackagesId | None:
+        """None: lite mode has no package fetch yet. A repository config, and so every one with
+        lockfiles, is refused when the sandbox starts (``amp-sandbox-prepare``)."""
+        return None
+
+    def remove_packages(self, packages: PackagesId) -> None:
+        """There are none."""
 
     def live(self) -> frozenset[SandboxId]:
         status, data = self._call("GET", "/v1/sandboxes")

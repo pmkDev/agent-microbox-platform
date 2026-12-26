@@ -6,6 +6,7 @@ prints the one-line JSON summary. What the real microbox does inside the box is 
 (``t2_microvm_backend.py``).
 """
 
+import ctypes
 import json
 import os
 import socket
@@ -20,6 +21,7 @@ from pathlib import Path
 from typing import cast
 
 import pytest
+from amp_sandbox.backend import STOPPED_MESSAGE
 from amp_sandbox.microvm_runner import (
     MODEL_BASE_URL,
     MODEL_KEY,
@@ -42,7 +44,21 @@ args = sys.argv[1:]
 log = os.environ["HOME"] + "/../microbox-calls.jsonl"
 with open(log, "a") as calls:
     calls.write(json.dumps(args) + "\n")
+group = os.environ["HOME"] + "/../box-group"
 if args[:2] == ["stop", "--all"]:
+    try:
+        os.killpg(int(open(group).read()), 0)
+    except (FileNotFoundError, ProcessLookupError):
+        pass
+    else:
+        # As agent-microbox v0.2.0 with microsandbox 0.8.4, while a killed box still gives back
+        # its memory.
+        failed = [{"box_id": "box-1", "error": "cannot prove runtime ownership"}]
+        print(json.dumps({"schema_version": 1, "stopped": [], "failed": failed}))
+        sys.exit(1)
+    if os.path.exists(group + "-stays"):
+        print("a line on stderr\x1b[31m " + "x" * 9000, file=sys.stderr)
+        sys.exit(1)
     print(json.dumps({"schema_version": 1, "stopped": ["box-1"], "failed": []}))
     sys.exit(0)
 task = args[args.index("--task") + 1].split("/bin/sh -c ")[-1]  # what the caller gave
@@ -65,6 +81,10 @@ if "python@3.13.1" in toolchains:
                       "exit_code": 11, "events_file": events, "patch_file": None, "error": error}))
     sys.exit(11)
 if "sleep" in task:
+    with open(group, "w") as out:
+        out.write(str(os.getpgid(0)))
+    # The box: a process of its own, in microbox's group.
+    subprocess.Popen(["sleep", "60"], stdout=subprocess.DEVNULL)
     time.sleep(60)
 if "fail" in task:
     record("run_finished", status="agent_failed", exit_code=7,
@@ -615,6 +635,79 @@ def test_the_wall_clock_limit_stops_the_box_and_is_recorded(
     assert document["patch"] == ""
 
 
+@pytest.fixture
+def first_process() -> Generator[None]:
+    """This process gets the orphans below it, as the first process of the run pod does. An ended
+    one is there until it asks for it."""
+    prctl, set_child_subreaper = ctypes.CDLL(None, use_errno=True).prctl, 36
+    assert prctl(set_child_subreaper, 1, 0, 0, 0) == 0
+    yield
+    assert prctl(set_child_subreaper, 0, 0, 0, 0) == 0
+
+
+@pytest.mark.usefixtures("first_process")
+def test_the_box_is_destroyed_only_once_its_killed_process_is_gone(
+    tmp_path: Path, bundle: tuple[Path, str], microbox: Path, forwarder: tuple[str, int]
+) -> None:
+    runner = make_runner(
+        tmp_path, bundle, microbox, forwarder, task="sleep", wall_clock_limit_ms=2000
+    )
+
+    summary = summary_of(runner.execute().document())
+
+    assert summary["status"] == "limit_reached", summary
+
+
+def test_a_killed_box_that_does_not_go_is_waited_for_only_so_long(
+    tmp_path: Path,
+    bundle: tuple[Path, str],
+    microbox: Path,
+    forwarder: tuple[str, int],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("amp_sandbox.microvm_runner._GONE_TIMEOUT_S", 0.5)
+    asked: list[int] = []
+
+    def still_there(group: int, number: int) -> None:
+        if number == 0:
+            asked.append(group)
+        else:
+            os.kill(-group, number)
+
+    monkeypatch.setattr("amp_sandbox.microvm_runner.os.killpg", still_there)
+    runner = make_runner(
+        tmp_path, bundle, microbox, forwarder, task="sleep", wall_clock_limit_ms=2000
+    )
+    started = time.monotonic()
+
+    summary = summary_of(runner.execute().document())
+
+    assert asked
+    assert time.monotonic() - started < 15
+    # The box is destroyed all the same. Whether that works in time depends on the machine.
+    assert [call[:2] for call in calls(tmp_path)] == [["run", "--task"], ["stop", "--all"]]
+    assert summary["status"] in ("limit_reached", "internal_error"), summary
+    assert "wall-clock limit of 2000 ms" in str(summary["error"])
+
+
+def test_a_box_that_cannot_be_destroyed_is_an_error_that_says_why(
+    tmp_path: Path, bundle: tuple[Path, str], microbox: Path, forwarder: tuple[str, int]
+) -> None:
+    runner = make_runner(
+        tmp_path, bundle, microbox, forwarder, task="sleep", wall_clock_limit_ms=2000
+    )
+    (tmp_path / "work").mkdir(exist_ok=True)
+    (tmp_path / "work" / "box-group-stays").touch()
+
+    summary = summary_of(runner.execute().document())
+
+    error = str(summary["error"])
+    assert summary["status"] == "internal_error"
+    assert "microbox stop --all exited 1: a line on stderr" in error
+    assert error.isprintable()
+    assert len(error) < 1000
+
+
 def test_a_run_that_is_stopped_ends_its_box_and_keeps_its_events(
     tmp_path: Path, bundle: tuple[Path, str], microbox: Path, forwarder: tuple[str, int]
 ) -> None:
@@ -630,7 +723,7 @@ def test_a_run_that_is_stopped_ends_its_box_and_keeps_its_events(
     events = [json.loads(line) for line in str(document["events"]).splitlines()]
     assert [e["type"] for e in events] == ["run_started", "run_finished"]
     assert (events[1]["status"], events[1]["exit_code"]) == ("internal_error", 1)
-    assert "stopped" in events[1]["error"]
+    assert events[1]["error"] == STOPPED_MESSAGE
     # For the run's factory state.
     assert events[0]["start_commit"] == bundle[1]
     assert document["patch"] == ""

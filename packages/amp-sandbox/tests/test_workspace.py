@@ -609,7 +609,10 @@ def test_lite_modes_box_refuses_a_repository_with_a_config(
 
     assert code == 6
     assert f"REPOSITORY_CONFIG_EXIT = {code};" in WORKER.read_text(encoding="utf-8")
-    assert f"has an {CONFIG_NAME}, and lite mode offers no toolchains or limits yet" in stderr
+    assert (
+        f"has an {CONFIG_NAME}, and lite mode offers no toolchains, packages or limits yet"
+        in stderr
+    )
     assert not any(lite_box.work.iterdir())
 
 

@@ -1,6 +1,6 @@
 """The microVM backend's runner: what runs in a run's Job pod, next to the forwarder.
 
-Two commands, both in the runner image (``packages/amp-sandbox/Dockerfile.microvm-runner``):
+Its commands, all in the runner image (``packages/amp-sandbox/Dockerfile.microvm-runner``):
 
 ``amp-microvm-runner gate --canary <host:port>``
     The pod's first init container. It returns only once the pod's NetworkPolicy is
@@ -25,6 +25,13 @@ Two commands, both in the runner image (``packages/amp-sandbox/Dockerfile.microv
     prints one result line on stdout (:data:`RESULT_MARKER`), which the backend reads from the
     container's log. A run that is stopped, which the backend says with a file next to the
     bundle, ends the same way.
+
+    The packages that its lockfiles name go into the box from what was fetched, each checked
+    against the lockfile again (:mod:`amp_sandbox.package_folder`).
+
+``amp-microvm-runner fetch``
+    The main container of a run's package fetch, a pod of its own before the others
+    (:func:`amp_sandbox.package_fetch.run_fetch`, ADR-0020). It prints a result line too.
 
 ``amp-microvm-runner check``
     The main container of a run's check box: the same, for the start commit's checks on the
@@ -67,6 +74,15 @@ from amp_sandbox.backend import (
     CheckResult,
     RunStatus,
 )
+from amp_sandbox.lockfiles import MAX_LOCKFILES_BYTES, LockfileError, locked_packages
+from amp_sandbox.package_fetch import PACKAGES_DIR, PackageError, run_fetch
+from amp_sandbox.package_folder import (
+    MAX_PROBLEM_BYTES,
+    NOT_FETCHED,
+    BoxedPackages,
+    prepare_folder,
+    problem_message,
+)
 from amp_sandbox.repository_config import (
     CONFIG_NAME,
     DEFAULT_LIMITS,
@@ -75,6 +91,7 @@ from amp_sandbox.repository_config import (
     RepositoryConfig,
     RepositoryConfigError,
     check_limits,
+    read_lockfiles,
     read_microbox_policy,
     read_repository_config,
 )
@@ -82,6 +99,7 @@ from amp_sandbox.workspace import (
     commit_with_files,
     head_commit,
     patch_applies,
+    read_patched_file,
     unpack_start_commit,
 )
 
@@ -120,6 +138,10 @@ EVENT_SCHEMA_VERSION = 1
 
 _FORWARDER_WAIT_S = 60.0
 _STOP_TIMEOUT_S = 90.0
+#: How long a killed microbox and its box may take to be gone.
+_GONE_TIMEOUT_S = 10.0
+#: How much of its reason a ``microbox stop --all`` that failed gets into the run's error.
+_MAX_STOP_REASON = 500
 #: How long microbox lets a task run by default (its configuration.md, Default limits).
 MICROBOX_WALL_CLOCK_MS = 30 * 60 * 1000
 #: How often the runner looks whether the run is stopped.
@@ -391,21 +413,30 @@ def agent_command(
     task: str,
     *,
     model: str | None = None,
+    packages: BoxedPackages | None = None,
     every_s: float = ACTIVITY_EVERY_S,
     proc: str = "/proc",
 ) -> str:
     """The command microbox runs in the box: the task, with the dummy key, the forwarder and
-    the agent's ``model``, and :data:`_ACTIVITY` next to it. It exits as the task does."""
+    the agent's ``model``, and :data:`_ACTIVITY` next to it. It exits as the task does. The
+    ``packages`` are installed first, without the key and the model."""
     models = (
         ""
         if model is None
         else "".join(f" {name}={shlex.quote(model)}" for name in _MODEL_VARIABLES)
     )
+    start = (
+        f"ANTHROPIC_API_KEY={MODEL_KEY} ANTHROPIC_BASE_URL={MODEL_BASE_URL}{models}"
+        f" {shlex.join([*TASK_SHELL, task])}"
+    )
+    end = "exit $status"
+    if packages is None:
+        start += "\nstatus=$?"
+    else:
+        start, end = packages.around(start), packages.end
     return (
         f"(\n{_ACTIVITY.format(every_s=every_s, proc=proc)}\n) </dev/null &\n"
-        f"ANTHROPIC_API_KEY={MODEL_KEY} ANTHROPIC_BASE_URL={MODEL_BASE_URL}{models}"
-        f" {shlex.join([*TASK_SHELL, task])}\n"
-        "status=$?; kill $! 2>/dev/null; exit $status"
+        f"activity=$!\n{start}\nkill $activity 2>/dev/null; {end}"
     )
 
 
@@ -449,6 +480,7 @@ class Runner:
         work_dir: Path = WORK_DIR,
         msb_dir: Path = MSB_DIR,
         microbox: str = "microbox",
+        fetched: Path = PACKAGES_DIR,
         forwarder: tuple[str, int] = FORWARDER,
         forwarder_ca: Path = FORWARDER_CA,
         forwarder_wait_s: float = _FORWARDER_WAIT_S,
@@ -472,6 +504,10 @@ class Runner:
         self.repo = work_dir / "repo"
         self.events_dir = work_dir / "out"
         self.state_dir = work_dir / "state"
+        self.fetched = fetched
+        self.packages_folder = work_dir / "packages"
+        #: What the box gets of the repository's packages; None without lockfiles.
+        self.packages: BoxedPackages | None = None
         self.config = RepositoryConfig()
         #: The commit microbox starts from: the start commit, or it with the run's limits.
         self.microbox_base = run.base_commit
@@ -501,6 +537,10 @@ class Runner:
             self.outcome.checks = self.config.checks
         except RepositoryConfigError as error:
             refused = RunStatus.POLICY_REJECTED
+            self.outcome.finish(refused.label, int(refused), str(error), self.elapsed_ms())
+            return self.outcome
+        except (LockfileError, PackageError) as error:
+            refused = RunStatus.PACKAGES_REJECTED
             self.outcome.finish(refused.label, int(refused), str(error), self.elapsed_ms())
             return self.outcome
         except (OSError, BackendError) as error:
@@ -560,6 +600,7 @@ class Runner:
         policy = read_microbox_policy(git_dir, start)
         self.config = read_repository_config(git_dir, start) or RepositoryConfig()
         check_limits(self.config, self.run.max_limits)
+        self._take_packages(self.config)
         added = limits_policy(self.config.limits, self.run.wall_clock_limit_ms)
         if not added:
             return
@@ -585,6 +626,22 @@ class Runner:
             git_dir, self.repo, start, {MICROBOX_POLICY: content.encode()}
         )
 
+    def _take_packages(self, config: RepositoryConfig) -> None:
+        """Copy the packages that the start commit's lockfiles name out of the fetched ones."""
+        if not config.lockfiles:
+            return
+        git_dir, start = self.repo / ".git", self.run.base_commit
+        lockfiles = read_lockfiles(git_dir, start, config, max_bytes=MAX_LOCKFILES_BYTES)
+        if not self.fetched.is_dir():
+            raise BackendError(NOT_FETCHED)
+        prepare_folder(
+            locked_packages(lockfiles, config.versions),
+            config.lockfiles,
+            self.fetched,
+            self.packages_folder,
+        )
+        self.packages = BoxedPackages()
+
     def _forwarder_listens(self) -> bool:
         """The forwarder answers: a TLS handshake as the runtime makes it, verified for the
         host-service name against the forwarder's CA (a plain connection where there is no
@@ -607,7 +664,7 @@ class Runner:
             time.sleep(0.5)
 
     def _task(self) -> str:
-        return agent_command(self.run.task, model=self.run.model)
+        return agent_command(self.run.task, model=self.run.model, packages=self.packages)
 
     def _profiles(self) -> tuple[str, ...]:
         return self.run.profiles
@@ -623,6 +680,8 @@ class Runner:
             command += ["--profile", profile]
         for toolchain in self.config.toolchains:
             command += ["--toolchain", str(toolchain)]
+        if self.packages is not None:
+            command += ["--packages", str(self.packages_folder)]
         return [
             *command,
             "--base", self.microbox_base,
@@ -675,18 +734,38 @@ class Runner:
     def _take_patch(self, patch: Path) -> None:
         """Keep the box's patch, which must be one against the run's start commit."""
         start = self.run.base_commit
+        problem = self._package_problem(patch)
+        if problem is not None:
+            self._end_instead(RunStatus.PACKAGES_REJECTED, problem_message(problem))
+            return
         if self.microbox_base == start or patch_applies(self.repo / ".git", start, patch):
             self.outcome.patch = patch.read_bytes()
             return
-        self.outcome.events = [e for e in self.outcome.events if e.get("type") != "run_finished"]
-        rejected = RunStatus.PATCH_REJECTED
-        self.outcome.finish(
-            rejected.label,
-            int(rejected),
+        self._end_instead(
+            RunStatus.PATCH_REJECTED,
             f"the patch does not apply to the start commit: the agent changed {MICROBOX_POLICY},"
             " to which AMP had added the run's limits",
-            self.elapsed_ms(),
         )
+
+    def _package_problem(self, patch: Path) -> bytes | None:
+        """What ended the box because of a package, if something did."""
+        if self.packages is None:
+            return None
+        try:
+            return read_patched_file(
+                self.repo / ".git",
+                self.microbox_base,
+                patch,
+                self.packages.report,
+                max_bytes=MAX_PROBLEM_BYTES,
+            )
+        except BackendError:
+            return None  # Not a patch that AMP's own script has made.
+
+    def _end_instead(self, status: RunStatus, error: str) -> None:
+        """The run ends with ``status``, although microbox was content."""
+        self.outcome.events = [e for e in self.outcome.events if e.get("type") != "run_finished"]
+        self.outcome.finish(status.label, int(status), error, self.elapsed_ms())
 
     def _relabel(self, event_file: bytes) -> list[dict[str, object]]:
         """:func:`relabel`; ``run_started`` says which commit was checked out for the box, as
@@ -720,6 +799,7 @@ class Runner:
         with contextlib.suppress(ProcessLookupError, PermissionError):
             os.killpg(process.pid, signal.SIGKILL)
         process.wait()
+        _wait_until_gone(process.pid)
         # Destroys every box this state directory knows, running or left over (INV-41).
         stopped = subprocess.run(  # noqa: S603 - microbox with fixed arguments
             [self.microbox, "stop", "--all", "--state-dir", str(self.state_dir), "--json"],
@@ -749,7 +829,8 @@ class Runner:
             self.outcome.finish(
                 "internal_error",
                 _EXIT_INTERNAL_ERROR,
-                f"{error}, but microbox stop --all exited {stopped.returncode}",
+                f"{error}, but microbox stop --all exited {stopped.returncode}:"
+                f" {_stop_reason(stopped)}",
                 self.elapsed_ms(),
             )
         elif limit_ms is None:
@@ -767,6 +848,42 @@ class Runner:
                 return self._resolve(events_file).read_bytes()
         written = sorted(self.events_dir.glob("*.jsonl"))
         return written[0].read_bytes() if written else b""
+
+
+def _wait_until_gone(group: int) -> None:
+    """Wait until the killed process group ``group`` has no process left, for
+    :data:`_GONE_TIMEOUT_S` at most.
+
+    A killed box takes some time to give back its memory, the longer the more it has used. Until
+    then its first thread has ended while another still holds the box's lock, and microsandbox
+    (0.8.4) refuses to destroy such a box: "cannot prove runtime ownership"."""
+    deadline = time.monotonic() + _GONE_TIMEOUT_S
+    while time.monotonic() < deadline:
+        # As the pod's first process, the runner is the box's parent once microbox is gone: an
+        # ended process is there until its parent asks for it.
+        with contextlib.suppress(ChildProcessError):
+            os.waitpid(-group, os.WNOHANG)
+        try:
+            os.killpg(group, 0)
+        except ProcessLookupError:
+            return
+        except PermissionError:
+            pass  # Still there.
+        time.sleep(0.01)
+
+
+def _stop_reason(stopped: "subprocess.CompletedProcess[bytes]") -> str:
+    """Why ``microbox stop --all`` failed, as one short line: what it says of each box, otherwise
+    the start of its stderr. It gets no secret and names boxes and paths only."""
+    failed = (_json_object(stopped.stdout) or {}).get("failed")
+    errors = [
+        str(cast(dict[str, object], box).get("error"))
+        for box in (cast(list[object], failed) if isinstance(failed, list) else [])
+        if isinstance(box, dict)
+    ]
+    text = "; ".join(errors) or stopped.stderr.decode("utf-8", errors="replace")
+    text = " ".join("".join(c if c.isprintable() else " " for c in text).split())
+    return text[:_MAX_STOP_REASON] or "it gave no reason"
 
 
 def _json_object(raw: bytes) -> dict[str, object] | None:
@@ -804,6 +921,7 @@ def main(argv: list[str] | None = None) -> None:
     run.add_argument("--input", type=Path, default=INPUT_DIR)
     run.add_argument("--bundle", type=Path, default=WORKSPACE_DIR / BUNDLE_NAME)
     run.add_argument("--work", type=Path, default=WORK_DIR)
+    commands.add_parser("fetch", help="download the packages that the lockfiles name")
     commands.add_parser("check", help="run the start commit's checks on the agent's patch")
     args = parser.parse_args(argv)
     if args.command == "gate":
@@ -817,6 +935,9 @@ def main(argv: list[str] | None = None) -> None:
         with contextlib.suppress(OSError):
             Path("/dev/termination-log").write_text(message)
         raise SystemExit(message)
+    if args.command == "fetch":
+        print(result_line(run_fetch()), flush=True)
+        return
     if args.command == "check":
         from amp_sandbox.check_runner import CheckRunner  # which builds on this module
 

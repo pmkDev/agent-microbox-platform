@@ -32,7 +32,8 @@ _COMMIT = re.compile(r"[0-9a-f]{40}([0-9a-f]{24})?")
 _CHANGED = "+changes"
 _DIGEST_REFERENCE = re.compile(r"[a-z0-9][a-z0-9._:/-]*@sha256:[0-9a-f]{64}")
 _VERSION = re.compile(r"[0-9A-Za-z][0-9A-Za-z.+_-]{0,63}")
-#: The statuses with which a run ends before there is a box.
+#: The statuses with which a run ends before there is a box. ``PACKAGES_REJECTED`` is also the
+#: end of a box whose agent needed another package: see :func:`_booted`.
 _NO_BOX = frozenset(
     {
         RunStatus.POLICY_REJECTED,
@@ -138,6 +139,16 @@ def _image(events: list[Event]) -> Value:
     )
 
 
+def _booted(events: list[Event]) -> bool:
+    """Whether a run that ended with ``PACKAGES_REJECTED`` had a box: agent-microbox had checked
+    its image and did not refuse the packages itself, which it does after that check and before
+    the box."""
+    types = {event.get("type") for event in events}
+    return not types.isdisjoint({"image_verified", "image_unverified"}) and (
+        RunStatus.PACKAGES_REJECTED.label not in types
+    )
+
+
 def _toolchains(started: Event | None, events: list[Event]) -> Value:
     if started is None:
         return _unknown("the sandbox backend did not report what the box was given")
@@ -216,7 +227,7 @@ class FactoryState:
         and at its end."""
         records = _events(events)
         started = next((e for e in records if e.get("type") == "run_started"), None)
-        if status in _NO_BOX:
+        if status in _NO_BOX and not (status is RunStatus.PACKAGES_REJECTED and _booted(records)):
             box = {name: _unknown(_NO_BOX_REASON) for name in _OF_THE_BOX}
             # A binary that refused the run has said its version all the same.
             if (version := _microbox_version(started))["value"] is not None:

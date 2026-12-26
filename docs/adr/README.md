@@ -14,7 +14,7 @@ One file per decision, `NNNN-short-title.md`, with status, date, context, decisi
 | [0008](0008-invented-corpus-as-public-default.md) | The invented corpus as the public default |
 | [0009](0009-typescript-for-the-container-backend-worker.md) | TypeScript for the container backend's Worker |
 | [0010](0010-live-demo-deploy-credential.md) | The live demo's deploy credential: a scoped, expiring Cloudflare token in a protected environment |
-| [0011](0011-kvm-device-plugin-runtime-default-profiles.md) | /dev/kvm through a device plugin; run pods under restricted Pod Security and the runtime's default profiles; amended: one claim for the hand-over storage |
+| [0011](0011-kvm-device-plugin-runtime-default-profiles.md) | /dev/kvm through a device plugin; run pods under restricted Pod Security and the runtime's default profiles; amended: one claim for the hand-over storage, in which the package fetch writes |
 | [0012](0012-microvm-run-pods-fetch-their-image.md) | microVM run pods reach public HTTPS for microbox's image fetch and signature check |
 | [0013](0013-ci-evidence-federates-in-its-own-environment.md) | The CI evidence run federates in its own environment, with its own rule |
 | [0014](0014-lite-mode-worker-calls-the-pii-service.md) | In local lite mode the Worker calls the PII service as a forwarder |
@@ -23,3 +23,4 @@ One file per decision, `NNNN-short-title.md`, with status, date, context, decisi
 | [0017](0017-run-log-from-the-model-traffic.md) | The run log is made from the model traffic: the PII service records, the sandbox service fetches and stores; amended: process starts take the same way |
 | [0018](0018-repository-config.md) | A repository names its toolchains in `.amp.toml`, read from the start commit; `devcontainer.json` is not read; amended: no hooks, hosts, profiles or secrets in its `.microbox.toml` |
 | [0019](0019-checks-in-a-second-sandbox.md) | A repository's checks run in a second sandbox, from the start commit's commands, and report through their patch |
+| [0020](0020-package-fetch.md) | Locked packages are downloaded by AMP's own code in a pod of its own, and installed in the box |

@@ -2,7 +2,7 @@
 
 - Status: accepted (maintainer decision, 2026-12-20; implements ADR-0004, T2 green on 2026-12-20)
 - Date: 2026-12-20
-- Amended: 2026-12-24, one claim for the hand-over storage (ticket [#52](https://github.com/pmkDev/agent-microbox-platform/issues/52), below)
+- Amended: 2026-12-24, one claim for the hand-over storage (ticket [#52](https://github.com/pmkDev/agent-microbox-platform/issues/52), below); 2026-12-25, the package fetch writes into its own directory of it (ticket [#55](https://github.com/pmkDev/agent-microbox-platform/issues/55), below)
 - Spec: [Setup and teardown](../spec/amp.md#setup-and-teardown), [Facts to verify during implementation](../spec/amp.md#facts-to-verify-during-implementation); ticket #18
 
 ## Context
@@ -42,3 +42,14 @@ Rejected, because each widens a permission:
 - Copying it in with `pods/exec`: the service could run commands in every run pod.
 
 k3s's storage class, local-path, needs no permission but gives every claim a directory of its own, so two namespaces cannot share one.
+
+## Amendment 2026-12-25: the package fetch writes into its own directory
+
+- Status: accepted (maintainer decision, 2026-12-26) with [ADR-0020](0020-package-fetch.md) (ticket [#55](https://github.com/pmkDev/agent-microbox-platform/issues/55))
+
+Until now no pod in `amp-runs` wrote to the hand-over storage. The pod of the [package fetch](0020-package-fetch.md) does, because its result has to reach two later pods.
+
+- **It mounts two directories of the claim** (`subPath`), both of this one fetch: the lockfiles, read-only, and an empty one for the packages, writable. `test_microvm_config.py` checks it on the manifest.
+- **Run pods stay read-only.** The `microbox` container of the agent's box and of the check box mounts the packages' directory of its own run besides its workspace. No box sees either.
+- **The claim's access mode still says `ReadOnlyMany`.** Kubernetes uses it to match a claim with a volume and does not enforce it on a `hostPath`. What a pod can write is set by the mount's `readOnly` and by the directory's owner and mode: only a fetch's own directory is writable for the pods' group.
+- **What a taken-over fetch could do there:** fill the node's disk up to its deadline of 15 minutes, because a `hostPath` has no quota. It could also make a subdirectory there that the sandbox service may not empty: the service then cannot delete the packages, the run ends as `internal_error`, and what lies there stays until `./teardown`. It cannot reach another run's directory. The runners check every file's hash before they use it.

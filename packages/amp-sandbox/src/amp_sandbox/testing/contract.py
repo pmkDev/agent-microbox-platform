@@ -121,6 +121,16 @@ def commit_all(repo: Path, message: str) -> str:
     return git(repo, "rev-parse", "HEAD").strip()
 
 
+def commit_large_similar_files(repo: Path) -> str:
+    """Commit two files of 80 MiB that differ in one line: git packs one as its difference from
+    the other, in less than 1 MiB, and needs both in memory to take that in. Returns the commit."""
+    for name in ("one", "two"):
+        with (repo / f"large-{name}.bin").open("wb") as file:
+            file.truncate(80 * 1024 * 1024)
+            file.write(f"{name}\n".encode())
+    return commit_all(repo, "large, similar files")
+
+
 def make_repeating_repository(repo: Path) -> str:
     """A repository of a few KiB whose one commit unpacks to 2 GB: a file of zeros, under
     200 names. Returns the commit."""
@@ -164,8 +174,8 @@ def parse_events(events: bytes) -> list[dict[str, object]]:
     return [json.loads(line) for line in events.decode().splitlines()]
 
 
-class BackendContract:
-    """The cases every SandboxBackend must pass."""
+class BackendCases:
+    """What the cases of every contract have: a backend and a request to it."""
 
     agent: ClassVar[AgentDefinition] = AGENT
     box_root: ClassVar[str] = "/"
@@ -210,6 +220,10 @@ class BackendContract:
             base_commit=workspace.base_commit,
             task=task,
         )
+
+
+class BackendContract(BackendCases):
+    """The cases every SandboxBackend must pass."""
 
     def hand_over(self, backend: SandboxBackend, repo: Path, commit: str, task: str) -> RunOutputs:
         """Run ``task`` on ``commit`` of ``repo`` as a repository the caller hands over."""
@@ -489,6 +503,7 @@ class BackendContract:
 
         assert outputs.summary.status is RunStatus.INTERNAL_ERROR
         assert "stopped" in (outputs.summary.error or "")
+        assert "microbox stop" not in (outputs.summary.error or ""), "the box was not destroyed"
         assert outputs.patch == b""
         events = parse_events(outputs.events)
         assert events[0]["type"] == "run_started"

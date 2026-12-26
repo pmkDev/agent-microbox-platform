@@ -6,6 +6,9 @@ license = "Apache-2.0"
 requires-python = ">=3.13"
 dependencies = [
     "amp-common",
+    # Which wheel of a uv.lock fits a box, and which markers hold there (amp_sandbox.lockfiles):
+    # pip's own rules, from the project that keeps them. Pure Python, no dependencies.
+    "packaging>=26,<27",
 ]
 
 [project.scripts]

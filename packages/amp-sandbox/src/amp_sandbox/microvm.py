@@ -19,6 +19,10 @@ needs, and another label, so that the NetworkPolicies let it reach no model eith
 
 The backend's steps:
 
+- ``fetch_packages`` reads the repository config and the lockfiles it names out of the bundle.
+  With lockfiles, a pod of its own downloads the packages (:func:`fetch_job_manifest`,
+  ``amp-microvm-runner fetch``) into a directory of the hand-over storage, which the pods of
+  the run and of its check box mount read-only. ``remove_packages`` deletes it (ADR-0020).
 - ``start`` puts the bundle of the base commit, the caller's or one made here (a base commit
   the repository lacks fails before anything exists), into the hand-over storage under the
   sandbox's id, then creates the Job and an immutable ConfigMap with the run's input, owned
@@ -62,8 +66,10 @@ from amp_sandbox.backend import (
     CheckStatus,
     DenialCounts,
     ExecResult,
+    PackagesId,
     PiiCounts,
     RunOutputs,
+    RunRefusedError,
     RunRequest,
     RunStatus,
     RunSummary,
@@ -71,6 +77,7 @@ from amp_sandbox.backend import (
     SandboxId,
 )
 from amp_sandbox.kubernetes import Answer, KubernetesApi, KubernetesError
+from amp_sandbox.lockfiles import MAX_LOCKFILES_BYTES, shown
 from amp_sandbox.microvm_runner import (
     BUNDLE_NAME,
     INPUT_DIR,
@@ -81,26 +88,53 @@ from amp_sandbox.microvm_runner import (
     parse_result,
     split_address,
 )
-from amp_sandbox.repository_config import DEFAULT_LIMITS
-from amp_sandbox.workspace import remove_directory, workspace_bundle
+from amp_sandbox.package_fetch import (
+    LOCKFILES_DIR,
+    MAX_FETCH_SECONDS,
+    PACKAGES_DIR,
+    write_request,
+)
+from amp_sandbox.repository_config import (
+    DEFAULT_LIMITS,
+    RepositoryConfigError,
+    read_lockfiles,
+    read_repository_config,
+)
+from amp_sandbox.workspace import (
+    TooMuchMemoryError,
+    remove_directory,
+    start_commit_objects,
+    workspace_bundle,
+)
 
 LABEL_SANDBOX = "amp.pmkdev.github.io/sandbox"
 LABEL_OWNER = "amp.pmkdev.github.io/sandbox-owner"
 #: The run pods of this backend; amp-microvm's NetworkPolicies select them by it.
 RUN_POD_NAME = "amp-microvm-run"
+#: The pods of the package fetch; one NetworkPolicy of amp-microvm is theirs alone.
+FETCH_POD_NAME = "amp-package-fetch"
 #: The forwarder's CA, at the path microbox's amp-forwarder profile reads it from.
 FORWARDER_CA_DIR = "/var/run/amp/forwarder"
 FORWARDER_TOKEN_DIR = "/var/run/secrets/amp/forwarder"  # noqa: S105 - a mount path
 FORWARDER_RECORDER_DIR = "/var/lib/amp/recorder"
+#: Of a fetch's directory in the hand-over storage: what its pod reads, and what it writes.
+LOCKFILES_SUBDIR = "lockfiles"
+PACKAGES_SUBDIR = "packages"
+#: The pod's start, its gate and the downloads.
+_FETCH_DEADLINE_S = MAX_FETCH_SECONDS + 300
+_MAX_FETCH_ERROR = 4000
+#: What the service reads of a fetch's log: the result is its last line. More could only come from
+#: a fetch that was taken over, and would fill the service's memory.
+_FETCH_LOG = {"tailLines": "20", "limitBytes": str(64 * 1024)}
 #: How much longer than its limits a Job may live before Kubernetes ends it.
 _DEADLINE_GRACE_S = 120
 _DNS_LABEL = re.compile(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?")
 _QUANTITY = re.compile(r"([0-9]+)(Ki|Mi|Gi|Ti)?")
 _UNITS = {None: 1, "Ki": 1024, "Mi": 1024**2, "Gi": 1024**3, "Ti": 1024**4}
 #: What of the run pod's memory and work volume is not the box's: microbox and the runner; the
-#: image, the toolchains, and the workspace with its copies.
+#: image, the toolchains, the packages and the workspace, both with their copies.
 _POD_MEMORY_MIB = 2 * 1024
-_POD_WORK_MIB = 7 * 1024
+_POD_WORK_MIB = 9 * 1024
 #: The most virtual CPUs a repository config can ask for.
 MAX_VCPUS = 8
 #: Of the run pod's volumes, those that the pod of a check box has too.
@@ -149,7 +183,7 @@ class MicroVMConfig:
     handover_claim: str = "amp-handover"
     setup_allowance_s: int = 900
     memory_limit: str = "10Gi"
-    work_size_limit: str = "24Gi"
+    work_size_limit: str = "26Gi"
     owner: str = "amp-sandbox-service"
 
     def __post_init__(self) -> None:
@@ -287,13 +321,8 @@ def _restricted(run_as_user: int | None = None) -> dict[str, object]:
     return context
 
 
-def job_manifest(
-    config: MicroVMConfig, sandbox: SandboxId, request: RunRequest, wall_clock_limit_ms: int
-) -> dict[str, object]:
-    """The run's Job. Every security property of a run pod is set here, nowhere else."""
-    labels = _labels(config, sandbox, request)
-    checks = request.patch is not None
-    pod_security: dict[str, object] = {
+def _pod_security(config: MicroVMConfig) -> dict[str, object]:
+    return {
         "runAsNonRoot": True,
         "runAsUser": config.runner_uid,
         "runAsGroup": config.runner_uid,
@@ -301,10 +330,11 @@ def job_manifest(
         "seccompProfile": {"type": "RuntimeDefault"},
         "appArmorProfile": {"type": "RuntimeDefault"},
     }
-    if config.kvm_group:
-        # The host's kvm group, so the device node the plugin passes in opens read-write.
-        pod_security["supplementalGroups"] = [config.kvm_group]
-    gate = {
+
+
+def _gate(config: MicroVMConfig) -> dict[str, object]:
+    """The first container of every pod: whatever follows starts behind the NetworkPolicy."""
+    return {
         "name": "gate",
         "image": config.runner_image,
         "imagePullPolicy": config.image_pull_policy,
@@ -312,6 +342,80 @@ def job_manifest(
         "securityContext": _restricted(),
         "resources": {"requests": {"cpu": "10m", "memory": "32Mi"}, "limits": {"memory": "64Mi"}},
     }
+
+
+def fetch_job_manifest(config: MicroVMConfig, packages: PackagesId) -> dict[str, object]:
+    """The Job of a package fetch: a pod that has the lockfiles and nothing else of the run, no
+    credential, no ``/dev/kvm``, and a NetworkPolicy of its own."""
+    labels = {
+        "app.kubernetes.io/name": FETCH_POD_NAME,
+        "app.kubernetes.io/part-of": "amp",
+        "app.kubernetes.io/component": "package-fetch",
+        LABEL_SANDBOX: packages,
+        LABEL_OWNER: config.owner,
+    }
+    fetch = {
+        "name": "fetch",
+        "image": config.runner_image,
+        "imagePullPolicy": config.image_pull_policy,
+        "command": ["amp-microvm-runner", "fetch"],
+        "securityContext": _restricted(),
+        "resources": {
+            "requests": {"cpu": "100m", "memory": "64Mi"},
+            "limits": {"memory": "512Mi"},
+        },
+        # This fetch's directories of the hand-over storage and nothing else of it.
+        "volumeMounts": [
+            {
+                "name": "handover",
+                "mountPath": str(LOCKFILES_DIR),
+                "subPath": f"{packages}/{LOCKFILES_SUBDIR}",
+                "readOnly": True,
+            },
+            {
+                "name": "handover",
+                "mountPath": str(PACKAGES_DIR),
+                "subPath": f"{packages}/{PACKAGES_SUBDIR}",
+            },
+        ],
+    }
+    pod = {
+        "restartPolicy": "Never",
+        # Nobody to the PII service, and without a token anyway.
+        "serviceAccountName": "default",
+        "automountServiceAccountToken": False,
+        "enableServiceLinks": False,
+        "terminationGracePeriodSeconds": 1,
+        "securityContext": _pod_security(config),
+        "initContainers": [_gate(config)],
+        "containers": [fetch],
+        "volumes": [
+            {"name": "handover", "persistentVolumeClaim": {"claimName": config.handover_claim}}
+        ],
+    }
+    return {
+        "apiVersion": "batch/v1",
+        "kind": "Job",
+        "metadata": {"name": packages, "namespace": config.namespace, "labels": labels},
+        "spec": {
+            "backoffLimit": 0,
+            "activeDeadlineSeconds": _FETCH_DEADLINE_S,
+            "ttlSecondsAfterFinished": 3600,
+            "template": {"metadata": {"labels": labels}, "spec": pod},
+        },
+    }
+
+
+def job_manifest(
+    config: MicroVMConfig, sandbox: SandboxId, request: RunRequest, wall_clock_limit_ms: int
+) -> dict[str, object]:
+    """The run's Job. Every security property of a run pod is set here, nowhere else."""
+    labels = _labels(config, sandbox, request)
+    checks = request.patch is not None
+    pod_security = _pod_security(config)
+    if config.kvm_group:
+        # The host's kvm group, so the device node the plugin passes in opens read-write.
+        pod_security["supplementalGroups"] = [config.kvm_group]
     forwarder = {
         "name": "forwarder",
         "image": config.forwarder_image,
@@ -398,6 +502,16 @@ def job_manifest(
         volumes = [volume for volume in volumes if volume["name"] in _CHECK_VOLUMES]
         mounts = cast(list[dict[str, object]], microbox["volumeMounts"])
         microbox["volumeMounts"] = [mount for mount in mounts if mount["name"] in _CHECK_VOLUMES]
+    if request.packages is not None:
+        # The same for the agent's box and the check box, and no other run's.
+        cast(list[dict[str, object]], microbox["volumeMounts"]).append(
+            {
+                "name": "workspace",
+                "mountPath": str(PACKAGES_DIR),
+                "subPath": f"{request.packages}/{PACKAGES_SUBDIR}",
+                "readOnly": True,
+            }
+        )
     return {
         "apiVersion": "batch/v1",
         "kind": "Job",
@@ -417,7 +531,7 @@ def job_manifest(
                     "enableServiceLinks": False,
                     "terminationGracePeriodSeconds": 5,
                     "securityContext": pod_security,
-                    "initContainers": [gate] if checks else [gate, forwarder],
+                    "initContainers": [_gate(config), *([] if checks else [forwarder])],
                     "containers": [microbox],
                     "volumes": volumes,
                 },
@@ -480,12 +594,26 @@ class HandoverStorage(Protocol):
         next to it. Raises OSError."""
         ...
 
+    def place_lockfiles(
+        self, packages: PackagesId, lockfiles: dict[str, bytes], toolchains: dict[str, str]
+    ) -> None:
+        """Make the fetch's directory: what its pod reads in :data:`LOCKFILES_SUBDIR`
+        (:func:`amp_sandbox.package_fetch.write_request`), and :data:`PACKAGES_SUBDIR`, empty,
+        which the pod can write. Raises OSError."""
+        ...
+
     def stop(self, sandbox: SandboxId) -> None:
         """Put the empty file :data:`STOP_NAME` into the sandbox's directory. Raises OSError."""
         ...
 
-    def remove(self, sandbox: SandboxId) -> None:
-        """Delete the sandbox's directory, if there is one. Raises OSError."""
+    def remove(self, name: SandboxId | PackagesId) -> None:
+        """Delete a sandbox's or a fetch's directory, if there is one. Raises OSError."""
+        ...
+
+    @property
+    def scratch(self) -> Path | None:
+        """Where this process has room for a repository's objects; None for the system's place
+        for temporary files."""
         ...
 
 
@@ -510,11 +638,27 @@ class HandoverDirectory:
             (directory / PATCH_NAME).write_bytes(patch)
             (directory / PATCH_NAME).chmod(0o640)
 
+    def place_lockfiles(
+        self, packages: PackagesId, lockfiles: dict[str, bytes], toolchains: dict[str, str]
+    ) -> None:
+        directory = self._root / packages
+        directory.mkdir(mode=0o750)
+        (directory / LOCKFILES_SUBDIR).mkdir(mode=0o750)
+        write_request(directory / LOCKFILES_SUBDIR, lockfiles, toolchains)
+        writable = directory / PACKAGES_SUBDIR
+        writable.mkdir(mode=0o750)
+        # Whatever the umask is; the group stays the storage's.
+        writable.chmod(writable.stat().st_mode | 0o070)
+
     def stop(self, sandbox: SandboxId) -> None:
         (self._root / sandbox / STOP_NAME).touch(mode=0o640)
 
-    def remove(self, sandbox: SandboxId) -> None:
-        remove_directory(self._root / sandbox)
+    def remove(self, name: SandboxId | PackagesId) -> None:
+        remove_directory(self._root / name)
+
+    @property
+    def scratch(self) -> Path | None:
+        return self._root
 
 
 class MicroVMBackend:
@@ -630,43 +774,7 @@ class MicroVMBackend:
     def exec(self, sandbox: SandboxId) -> ExecResult:
         box = self._get(sandbox)
         deadline = time.monotonic() + job_deadline_s(self._config, self._limit_ms(box.request))
-        unschedulable_since: float | None = None
-        stuck_since: float | None = None
-        pod: dict[str, object] | None = None
-        while True:
-            if box.destroyed.is_set():
-                raise SandboxGoneError(f"sandbox {sandbox} was destroyed during exec")
-            job = self._call("GET", f"{self._jobs}/{sandbox}")
-            if job.status == 404:
-                raise SandboxGoneError(f"sandbox {sandbox} does not exist")
-            pod = self._pod(sandbox)
-            if pod is not None:
-                if _container_ended(pod, "microbox") or _init_failed(pod):
-                    break
-                if _unschedulable(pod):
-                    unschedulable_since = unschedulable_since or time.monotonic()
-                    if time.monotonic() - unschedulable_since > self._unschedulable_s:
-                        raise BackendError(
-                            f"no node can run sandbox {sandbox}: {_unschedulable(pod)}"
-                            f" (the run pod needs {self._config.kvm_resource}, /dev/kvm through"
-                            " the KVM device plugin)"
-                        )
-                else:
-                    unschedulable_since = None
-                stuck = stuck_container(pod)
-                if stuck is not None:
-                    stuck_since = stuck_since or time.monotonic()
-                    if time.monotonic() - stuck_since > self._unschedulable_s:
-                        raise BackendError(f"sandbox {sandbox} cannot start: {stuck}")
-                else:
-                    stuck_since = None
-            if _job_failed(job):
-                break
-            if time.monotonic() > deadline:
-                raise BackendError(f"sandbox {sandbox} did not finish within its deadline")
-            box.destroyed.wait(self._poll_s)
-        if pod is None:
-            raise BackendError(f"sandbox {sandbox} ended without a pod: {_job_reason(job)}")
+        pod = self._ended_pod(sandbox, "microbox", deadline, box.destroyed)
         name = cast(str, cast(dict[str, object], pod["metadata"])["name"])
         result = parse_result(self._log(name, "microbox"))
         report = RunnerReport(
@@ -683,6 +791,49 @@ class MicroVMBackend:
         status = box.outputs.summary.status
         limit = status is RunStatus.LIMIT_REACHED
         return ExecResult(exit_code=None if limit else int(status), limit_reached=limit)
+
+    def _ended_pod(
+        self, sandbox: SandboxId, container: str, deadline: float, gone: threading.Event
+    ) -> dict[str, object]:
+        """The sandbox's pod once ``container`` has ended in it, or never will begin."""
+        unschedulable_since: float | None = None
+        stuck_since: float | None = None
+        pod: dict[str, object] | None = None
+        while True:
+            if gone.is_set():
+                raise SandboxGoneError(f"sandbox {sandbox} was destroyed during exec")
+            job = self._call("GET", f"{self._jobs}/{sandbox}")
+            if job.status == 404:
+                raise SandboxGoneError(f"sandbox {sandbox} does not exist")
+            pod = self._pod(sandbox)
+            if pod is not None:
+                if _container_ended(pod, container) or _init_failed(pod):
+                    break
+                if _unschedulable(pod):
+                    unschedulable_since = unschedulable_since or time.monotonic()
+                    if time.monotonic() - unschedulable_since > self._unschedulable_s:
+                        raise BackendError(
+                            f"no node can run sandbox {sandbox}: {_unschedulable(pod)}"
+                            f" (a run pod needs {self._config.kvm_resource}, /dev/kvm through"
+                            " the KVM device plugin)"
+                        )
+                else:
+                    unschedulable_since = None
+                stuck = stuck_container(pod)
+                if stuck is not None:
+                    stuck_since = stuck_since or time.monotonic()
+                    if time.monotonic() - stuck_since > self._unschedulable_s:
+                        raise BackendError(f"sandbox {sandbox} cannot start: {stuck}")
+                else:
+                    stuck_since = None
+            if _job_failed(job):
+                break
+            if time.monotonic() > deadline:
+                raise BackendError(f"sandbox {sandbox} did not finish within its deadline")
+            gone.wait(self._poll_s)
+        if pod is None:
+            raise BackendError(f"sandbox {sandbox} ended without a pod: {_job_reason(job)}")
+        return pod
 
     def collect(self, sandbox: SandboxId) -> RunOutputs:
         box = self._get(sandbox)
@@ -719,7 +870,7 @@ class MicroVMBackend:
         finally:
             self._remove_workspace(sandbox)
 
-    def _remove_workspace(self, sandbox: SandboxId) -> None:
+    def _remove_workspace(self, sandbox: SandboxId | PackagesId) -> None:
         try:
             self._handover.remove(sandbox)
         except OSError as error:
@@ -750,6 +901,62 @@ class MicroVMBackend:
 
     def live(self) -> frozenset[SandboxId]:
         return frozenset(self._listed())
+
+    def fetch_packages(self, request: RunRequest) -> PackagesId | None:
+        commit, stopped = request.base_commit, request.stopped
+        try:
+            with (
+                workspace_bundle(request, self.max_bundle_bytes) as bundle,
+                start_commit_objects(
+                    bundle, commit, parent=self._handover.scratch, stopped=stopped
+                ) as git_dir,
+            ):
+                config = read_repository_config(git_dir, commit)
+                if config is None or not config.lockfiles:
+                    return None
+                lockfiles = read_lockfiles(
+                    git_dir, commit, config, max_bytes=MAX_LOCKFILES_BYTES, stopped=stopped
+                )
+        except RepositoryConfigError:
+            # The runner refuses it, with the events of a refused run.
+            return None
+        except TooMuchMemoryError:
+            # The run pod has the memory. Its runner refuses the run if there are lockfiles.
+            return None
+        packages = PackagesId(f"pkg-{secrets.token_hex(8)}")
+        try:
+            self._handover.place_lockfiles(packages, lockfiles, config.versions)
+            self._fetch(packages, request.stopped)
+        except OSError as error:
+            self.remove_packages(packages)
+            raise BackendError(f"cannot store the run's lockfiles: {error}") from error
+        except BaseException:
+            self.remove_packages(packages)
+            raise
+        return packages
+
+    def _fetch(self, packages: PackagesId, stopped: threading.Event) -> None:
+        """Run the fetch's pod. It is gone afterwards; what it fetched is in the storage."""
+        fetch = SandboxId(packages)
+        try:
+            created = self._call("POST", self._jobs, fetch_job_manifest(self._config, packages))
+            if created.status != 201:
+                raise BackendError(
+                    f"the API server did not create the package fetch: {created.message()}"
+                )
+            pod = self._ended_pod(fetch, "fetch", time.monotonic() + _FETCH_DEADLINE_S, stopped)
+            name = cast(str, cast(dict[str, object], pod["metadata"])["name"])
+            result = parse_result(self._log(name, "fetch", _FETCH_LOG))
+            if result is None:
+                raise BackendError(f"the package fetch ended without a result: {_why(pod)}")
+        finally:
+            self._destroy_objects(fetch)
+        if result.get("error") is not None:
+            message = shown(result["error"], _MAX_FETCH_ERROR)
+            raise RunRefusedError(RunStatus.PACKAGES_REJECTED, message)
+
+    def remove_packages(self, packages: PackagesId) -> None:
+        self._remove_workspace(packages)
 
     # --- Kubernetes -------------------------------------------------------------------
 
@@ -790,10 +997,9 @@ class MicroVMBackend:
         pods = self._items(self._pods, sandbox)
         return pods[0] if pods else None
 
-    def _log(self, pod: str, container: str) -> str:
-        answer = self._call(
-            "GET", f"{self._pods}/{pod}/log", query={"container": container}, timeout_s=60.0
-        )
+    def _log(self, pod: str, container: str, limits: Mapping[str, str] | None = None) -> str:
+        query = {"container": container, **(limits or {})}
+        answer = self._call("GET", f"{self._pods}/{pod}/log", query=query, timeout_s=60.0)
         return answer.body.decode("utf-8", errors="replace") if answer.status == 200 else ""
 
 
@@ -986,6 +1192,7 @@ __all__ = [
     "MicroVMConfig",
     "MicroVMConfigError",
     "RunnerReport",
+    "fetch_job_manifest",
     "job_manifest",
     "run_input",
 ]

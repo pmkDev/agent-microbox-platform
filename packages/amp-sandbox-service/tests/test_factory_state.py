@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from amp_sandbox.backend import RunOutputs, RunRequest, SandboxId
+from amp_sandbox.backend import RunOutputs, RunRefusedError, RunRequest, RunStatus, SandboxId
 from amp_sandbox.fake import FakeBackend
 from amp_sandbox.repository_config import Toolchain
 from amp_sandbox_service.app import create_app
@@ -375,6 +375,81 @@ def test_a_run_refused_before_its_box_has_the_record_too(
     for name in ("start_commit", "microbox_version", "agent_image", "toolchains"):
         assert state[name]["unknown"] == "the run ended before a box was started", name
     assert state["amp_commit"] == {"value": COMMIT}
+
+
+class LacksAPackage(Microbox):
+    """Its agent needs a package that the lockfiles do not name, so the run ends in its box."""
+
+    def collect(self, sandbox: SandboxId) -> RunOutputs:
+        outputs = super().collect(sandbox)
+        ended = dataclasses.replace(
+            outputs.summary, status=RunStatus.PACKAGES_REJECTED, error="left-pad is not locked"
+        )
+        return dataclasses.replace(outputs, summary=ended, patch=b"")
+
+
+def test_a_run_that_ends_for_a_package_in_its_box_has_what_the_box_reported(
+    tmp_path: Path, run_body: dict[str, object]
+) -> None:
+    with service(tmp_path, backend=LacksAPackage(Box())) as client:
+        run_id = started(client, run_body)
+        assert ended(client, run_id)["status"] == "packages_rejected"
+        state = record(client, run_id)["state"]
+
+    assert state["agent_image"] == {"value": IMAGE}
+    assert state["start_commit"] == {"value": run_body["base_commit"]}
+    assert state["toolchains"]["value"][0]["bundle"] == BUNDLE
+
+
+class Refuses(Microbox):
+    """Refuses a run's packages before there is a box."""
+
+    def start(self, request: RunRequest) -> SandboxId:
+        raise RunRefusedError(RunStatus.PACKAGES_REJECTED, "ms 2.1.3 has another hash")
+
+
+def test_a_run_whose_packages_are_refused_says_that_it_had_no_box(
+    tmp_path: Path, run_body: dict[str, object]
+) -> None:
+    with service(tmp_path, backend=Refuses(Box())) as client:
+        run_id = started(client, run_body)
+        assert ended(client, run_id)["status"] == "packages_rejected"
+        state = record(client, run_id)["state"]
+
+    for name in ("start_commit", "microbox_version", "agent_image", "toolchains"):
+        assert state[name]["unknown"] == "the run ended before a box was started", name
+
+
+class MicroboxRefuses(Microbox):
+    """agent-microbox itself refuses the packages: after its image check, before the box."""
+
+    def collect(self, sandbox: SandboxId) -> RunOutputs:
+        outputs = super().collect(sandbox)
+        reason = "the packages folder has a link"
+        events = [json.loads(line) for line in outputs.events.splitlines()]
+        kept = [e for e in events if e["type"] in ("run_started", "image_verified")]
+        kept.append({**kept[-1], "type": "packages_rejected", "reason": reason})
+        ended = dataclasses.replace(
+            outputs.summary, status=RunStatus.PACKAGES_REJECTED, error=reason
+        )
+        return dataclasses.replace(
+            outputs,
+            summary=ended,
+            patch=b"",
+            events="".join(json.dumps(e) + "\n" for e in kept).encode(),
+        )
+
+
+def test_a_run_whose_packages_agent_microbox_refuses_had_no_box_either(
+    tmp_path: Path, run_body: dict[str, object]
+) -> None:
+    with service(tmp_path, backend=MicroboxRefuses(Box())) as client:
+        run_id = started(client, run_body)
+        assert ended(client, run_id)["status"] == "packages_rejected"
+        state = record(client, run_id)["state"]
+
+    for name in ("start_commit", "agent_image", "toolchains"):
+        assert state[name]["unknown"] == "the run ended before a box was started", name
 
 
 class Held(Microbox):

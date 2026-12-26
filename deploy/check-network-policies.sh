@@ -8,6 +8,9 @@
 #                            image fetch and signature check (full mode, ADR-0012); not
 #                            plain HTTP out, not the API server, nothing else in the cluster
 #   pod of a check box    -> the same HTTPS, and not the PII service: no way to a model
+#   pod of a package fetch -> HTTPS to public addresses; not the PII service, no other service
+#                            of the cluster, not the API server, not the node's metadata
+#                            address (ADR-0020)
 #   PII service           -> key proxy, its Redis, the API server (and Langfuse's web server
 #                            with monitoring); not the mock, not the sandbox service, not out
 #   sandbox service       -> the PII service, for the runs' logs, and what its backend needs
@@ -58,6 +61,10 @@ sandbox=amp-sandbox-service.amp.svc:8080
 # Outside the cluster: a public resolver's HTTPS port, and its plain HTTP port.
 outside=1.1.1.1:443
 outside_http=1.1.1.1:80
+# Where a cloud's machines ask for their own credentials.
+metadata=169.254.169.254:80
+# The API server once more, as a service of the cluster on the port that is open to the public.
+api_service=kubernetes.default.svc:443
 # The key proxy's upstream as deployed: the mock, or Ollama at <pod-network gateway>:<port>.
 upstream_url=$("${kubectl[@]}" get configmap amp-key-proxy --namespace amp --output jsonpath='{.data.config\.toml}' |
   sed -n 's/^url = "\(.*\)"$/\1/p')
@@ -194,6 +201,9 @@ if "${kubectl[@]}" get configmap amp-forwarder --namespace amp-runs >/dev/null 2
   probe probe-check-pod amp-runs app.kubernetes.io/component=check,app.kubernetes.io/name=amp-microvm-run \
     "$pii=closed" "$outside=open" "$outside_http=closed" "$key_proxy=closed" "$mock=closed" "$redis=closed" \
     "$sandbox=closed" "$api=closed" ${ollama[@]+"${ollama[@]}"}
+  probe probe-package-fetch amp-runs app.kubernetes.io/component=package-fetch,app.kubernetes.io/name=amp-package-fetch \
+    "$outside=open" "$outside_http=closed" "$pii=closed" "$key_proxy=closed" "$mock=closed" "$redis=closed" \
+    "$postgres=closed" "$sandbox=closed" "$api=closed" "$api_service=closed" "$metadata=closed" ${ollama[@]+"${ollama[@]}"}
 fi
 probe probe-runs-unlabelled amp-runs app.kubernetes.io/component=other \
   "$pii=closed" "$key_proxy=closed"

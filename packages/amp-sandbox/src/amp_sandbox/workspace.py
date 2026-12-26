@@ -34,13 +34,14 @@ import time
 import urllib.parse
 from collections.abc import Generator, Iterator, Mapping
 from pathlib import Path
+from types import MappingProxyType
 
 from amp_sandbox.backend import BackendError, RunRequest, SandboxGoneError
 
 #: The one ref of a bundle: the run's base commit.
 BASE_REF = "refs/amp/base"
 #: What a workspace may unpack to. The box's disk (5 GiB by default) holds it twice, and
-#: the run pod's volume (24 GiB) as often again.
+#: the run pod's volume (26 GiB) as often again.
 MAX_UNPACKED_BYTES = 1024 * 1024 * 1024
 MAX_FILES = 200_000  # directories included
 #: How long unpacking may take. In lite mode the service gives up on a start after 300 s, and
@@ -73,8 +74,16 @@ class WorkspaceTooLargeError(BackendError):
     """The start commit is more, or more work, than a run may ask for."""
 
 
+class TooMuchMemoryError(BackendError):
+    """git would need more memory for the start commit than it may have here."""
+
+
 class StartFileError(BackendError):
     """A file of the start commit that the platform reads is not one it may read."""
+
+
+class StartFileTooLargeError(StartFileError):
+    """It has more bytes than asked for."""
 
 
 class _Limit:
@@ -95,6 +104,9 @@ class _Limit:
             raise WorkspaceTooLargeError(self._late)
 
 
+#: What git may ask for in one piece where the sandbox service itself runs it. It has to hold a
+#: file as a whole when that is stored as a difference from another one.
+_MAX_ALLOCATION_MIB = 64
 _POLL_S = 0.1
 _UNLIMITED = _Limit(math.inf)
 
@@ -183,6 +195,22 @@ def workspace_bundle(
         yield bundle
 
 
+@contextlib.contextmanager
+def start_commit_objects(
+    bundle: Path, commit: str, *, parent: Path | None = None, stopped: threading.Event | None = None
+) -> Generator[Path]:
+    """git's data of ``commit`` from the untrusted ``bundle``, to read single files of it with
+    :func:`read_start_file`; no file is unpacked. In a new directory in ``parent``, gone after
+    the block. Raises :class:`TooMuchMemoryError` for a commit with large files that git stores as
+    differences: this runs in the sandbox service, whose memory all runs share, and
+    :func:`unpack_start_commit` in a sandbox takes them."""
+    limit = _Limit(MAX_UNPACK_SECONDS, "reading the start commit", stopped)
+    with tempfile.TemporaryDirectory(prefix="amp-start-commit-", dir=parent) as scratch:
+        git_dir = Path(scratch) / "objects.git"
+        _take_in(bundle, commit, git_dir, None, limit, max_allocation_mib=_MAX_ALLOCATION_MIB)
+        yield git_dir
+
+
 def unpack_start_commit(
     bundle: Path,
     commit: str,
@@ -197,18 +225,39 @@ def unpack_start_commit(
     """Check ``commit`` out of the untrusted ``bundle`` into the empty ``work_tree``, with
     git's data in the new ``git_dir``. Ends when ``stopped`` is set."""
     limit = _Limit(max_seconds, "unpacking the start commit", stopped)
+    _take_in(bundle, commit, git_dir, work_tree, limit)
+    _check_size(git_dir, commit, max_bytes, max_files, limit)
+    _git(git_dir, "checkout", "--quiet", "--detach", commit, work_tree=work_tree, limit=limit)
+
+
+def _take_in(
+    bundle: Path,
+    commit: str,
+    git_dir: Path,
+    work_tree: Path | None,
+    limit: _Limit,
+    max_allocation_mib: int = 0,
+) -> None:
+    """Make the new repository ``git_dir`` with the objects of ``bundle``, checked by git, which
+    asks for at most ``max_allocation_mib`` of memory in one piece, if that is not 0."""
     if bundle_commit(bundle) != commit:
         raise BundleError(f"the bundle does not hold the start commit {commit}")
     _init(git_dir, commit, limit, work_tree)
-    _git(
-        git_dir,
-        *("-c", "fetch.fsckObjects=true"),
-        *("fetch", "--quiet", "--no-tags", str(bundle.absolute()), f"{BASE_REF}:{BASE_REF}"),
-        work_tree=work_tree,
-        limit=limit,
-    )
-    _check_size(git_dir, commit, max_bytes, max_files, limit)
-    _git(git_dir, "checkout", "--quiet", "--detach", commit, work_tree=work_tree, limit=limit)
+    try:
+        _git(
+            git_dir,
+            # One thread, and large files not in memory: this also runs in the sandbox service.
+            *("-c", "fetch.fsckObjects=true", "-c", "pack.threads=1"),
+            *("-c", "core.bigFileThreshold=16m"),
+            *("fetch", "--quiet", "--no-tags", str(bundle.absolute()), f"{BASE_REF}:{BASE_REF}"),
+            work_tree=work_tree,
+            limit=limit,
+            environment={"GIT_ALLOC_LIMIT": f"{max_allocation_mib}m"} if max_allocation_mib else {},
+        )
+    except GitError as error:
+        if max_allocation_mib and "attempting to allocate" in str(error):
+            raise TooMuchMemoryError(str(error)) from error
+        raise
 
 
 def head_commit(git_dir: Path) -> str:
@@ -241,7 +290,9 @@ def read_start_file(
     if mode not in ("100644", "100755"):
         raise StartFileError(f"{name} must be a regular file, not a link or a directory")
     if int(size) > max_bytes:
-        raise StartFileError(f"{name} is {size} bytes, larger than the limit of {max_bytes}")
+        raise StartFileTooLargeError(
+            f"{name} is {size} bytes, larger than the limit of {max_bytes}"
+        )
     return _output(git_dir, "cat-file", "blob", blob, limit=limit)
 
 
@@ -378,9 +429,16 @@ def _environment(home: Path) -> dict[str, str]:
     }
 
 
-def _git(git_dir: Path, *args: str, work_tree: Path | None = None, limit: _Limit) -> None:
+def _git(
+    git_dir: Path,
+    *args: str,
+    work_tree: Path | None = None,
+    limit: _Limit,
+    environment: Mapping[str, str] = MappingProxyType({}),
+) -> None:
     cwd = git_dir.parent if work_tree is None else work_tree
-    _run(_command(git_dir, args, work_tree), _step(args), cwd, git_dir.parent, limit)
+    command = _command(git_dir, args, work_tree)
+    _run(command, _step(args), cwd, git_dir.parent, limit, environment)
 
 
 def _step(args: tuple[str, ...]) -> str:
@@ -393,12 +451,19 @@ def _output(git_dir: Path, *args: str, limit: _Limit) -> bytes:
     return _run(_command(git_dir, args, None), _step(args), git_dir.parent, git_dir.parent, limit)
 
 
-def _run(command: list[str], step: str, cwd: Path, home: Path, limit: _Limit) -> bytes:
+def _run(
+    command: list[str],
+    step: str,
+    cwd: Path,
+    home: Path,
+    limit: _Limit,
+    environment: Mapping[str, str] = MappingProxyType({}),
+) -> bytes:
     """Run a git command, until ``limit``; what it printed, which is held in memory."""
     process = subprocess.Popen(  # noqa: S603 - fixed git arguments
         command,
         cwd=cwd,
-        env=_environment(home),
+        env={**_environment(home), **environment},
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,

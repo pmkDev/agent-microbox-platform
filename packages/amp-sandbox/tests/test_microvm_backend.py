@@ -7,12 +7,13 @@ the answers. That Kubernetes runs the pod as asked is T2's (``t2_microvm_backend
 """
 
 import dataclasses
+import hashlib
 import json
 import os
 import threading
 import time
 import urllib.parse
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any, cast
 
@@ -24,6 +25,7 @@ from amp_sandbox.backend import (
     CheckResult,
     CheckStatus,
     PiiCounts,
+    RunRefusedError,
     RunRequest,
     RunStatus,
     SandboxGoneError,
@@ -38,7 +40,11 @@ from amp_sandbox.microvm import (
     input_name,
 )
 from amp_sandbox.microvm_runner import Outcome, result_line
-from amp_sandbox.testing.contract import git
+from amp_sandbox.package_fetch import run_fetch
+from amp_sandbox.testing.contract import commit_all, commit_large_similar_files, git
+from amp_sandbox.testing.packages_contract import INICONFIG_URL, config, python_project
+from amp_sandbox.testing.registry import STAND_INS, Registry, sha256
+from amp_sandbox.testing.registry import Answer as File
 from amp_sandbox.workspace import bundle_commit, bundle_start_commit
 
 CONFIG = MicroVMConfig.from_toml(
@@ -120,6 +126,7 @@ class FakeApi(KubernetesApi):
         self.config_maps: dict[str, dict[str, Any]] = {}
         self.pods: dict[str, dict[str, Any]] = {}
         self.calls: list[tuple[str, str]] = []
+        self.largest_log = 0
         self.lock = threading.Lock()
 
     def call(
@@ -167,10 +174,11 @@ class FakeApi(KubernetesApi):
             return _json(200, job) if job else _json(404, {"message": "not found"})
         if method == "GET" and path.startswith(f"{pods}/") and path.endswith("/log"):
             container = query["container"]
-            return Answer(
-                200,
-                (self.microbox_log if container == "microbox" else self.forwarder_log).encode(),
-            )
+            log = (self.microbox_log if container == "microbox" else self.forwarder_log).encode()
+            lines = log.splitlines(keepends=True)[-int(query.get("tailLines", len(log))) :]
+            log = b"".join(lines)[: int(query.get("limitBytes", len(log)))]
+            self.largest_log = max(self.largest_log, len(log))
+            return Answer(200, log)
         if method == "DELETE" and path.startswith(f"{jobs}/"):
             return _json(200 if self.jobs.pop(path.rsplit("/", 1)[1], None) else 404, {})
         if method == "DELETE" and path == pods:
@@ -580,3 +588,206 @@ def test_live_lists_only_this_owners_sandboxes(
     assert api.jobs[other]["metadata"]["labels"][LABEL_SANDBOX] == other
     ours.destroy(mine)
     theirs.destroy(other)
+
+
+# --- the package fetch (ADR-0020) -----------------------------------------------------------
+
+
+@pytest.fixture
+def registry(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Registry]:
+    with Registry(tmp_path_factory.mktemp("registry")).serving() as registry:
+        registry.answers[INICONFIG_URL] = File(STAND_INS["iniconfig"])
+        yield registry
+
+
+class FetchingApi(FakeApi):
+    """Its pod of a fetch does what the real one does, in the directories the Job mounts."""
+
+    def __init__(self, storage: Path, registry: Registry) -> None:
+        super().__init__(self.fetch, succeeded_log("run-1"))
+        self.storage = storage
+        self.registry = registry
+        self.fetches: list[str] = []
+
+    def fetch(self, name: str) -> dict[str, Any]:
+        if not name.startswith("pkg-"):
+            return ended_pod(name)
+        self.fetches.append(name)
+        spec = self.jobs[name]["spec"]["template"]["spec"]
+        lockfiles, packages = (
+            self.storage / mount["subPath"] for mount in spec["containers"][0]["volumeMounts"]
+        )
+        # The pod's group may write there, and only there.
+        assert packages.stat().st_mode & 0o070 == 0o070
+        assert lockfiles.stat().st_mode & 0o027 == 0
+        self.forwarder_log = result_line(run_fetch(lockfiles, packages, self.registry.downloads()))
+        return {
+            "status": {
+                "containerStatuses": [{"name": "fetch", "state": {"terminated": {"exitCode": 0}}}]
+            }
+        }
+
+
+def with_lockfile(request: RunRequest, sha256: str) -> RunRequest:
+    """The request, for a commit whose config names a ``uv.lock`` with iniconfig."""
+    assert request.workspace_repository is not None
+    repo = Path(request.workspace_repository.removeprefix("file://"))
+    for path, content in {**python_project(sha256), ".amp.toml": config("python")}.items():
+        (repo / path).write_text(content)
+    return dataclasses.replace(request, base_commit=commit_all(repo, "lockfile"))
+
+
+def test_the_packages_are_fetched_by_a_pod_of_their_own_and_stay_until_they_are_removed(
+    backend: MakeBackend, storage: Path, registry: Registry, request_: RunRequest
+) -> None:
+    api = FetchingApi(storage, registry)
+    microvm = backend(api)
+
+    packages = microvm.fetch_packages(with_lockfile(request_, sha256(STAND_INS["iniconfig"])))
+
+    assert packages is not None
+    assert api.fetches == [packages]
+    [fetched] = (storage / packages / "packages").iterdir()
+    assert hashlib.sha256(fetched.read_bytes()).hexdigest() == sha256(STAND_INS["iniconfig"])
+    # The pod had the lockfile and which toolchain it is for: no source, no task.
+    sent = {file.name: file.read_text() for file in (storage / packages / "lockfiles").iterdir()}
+    assert set(sent) == {"0", "fetch.json"}
+    assert json.loads(sent["fetch.json"]) == {
+        "lockfiles": ["uv.lock"],
+        "toolchains": {"python": "3.13.18"},
+    }
+    # The pod is gone, and so are the objects of the start commit.
+    assert not api.jobs
+    assert not api.pods
+    assert [path.name for path in storage.iterdir()] == [packages]
+
+    microvm.remove_packages(packages)
+
+    assert not list(storage.iterdir())
+    microvm.remove_packages(packages)  # idempotent
+
+
+def test_a_package_with_another_hash_refuses_the_run_and_leaves_nothing(
+    backend: MakeBackend, storage: Path, registry: Registry, request_: RunRequest
+) -> None:
+    api = FetchingApi(storage, registry)
+
+    with pytest.raises(RunRefusedError, match=r"iniconfig 2\.3\.1 .* hash") as refused:
+        backend(api).fetch_packages(with_lockfile(request_, "0" * 64))
+
+    assert refused.value.status is RunStatus.PACKAGES_REJECTED
+    assert not api.jobs
+    assert not list(storage.iterdir())
+
+
+@pytest.mark.parametrize(
+    "written",
+    [
+        None,
+        "[toolchains]\n",
+        "lockfiles = 1",
+        # The start commit has no such file.
+        'lockfiles = ["uv.lock"]\n[toolchains]\npython = "3.13.18"\n',
+    ],
+)
+def test_without_a_lockfile_there_is_no_fetch_and_a_bad_config_is_left_to_the_run(
+    backend: MakeBackend,
+    storage: Path,
+    registry: Registry,
+    request_: RunRequest,
+    written: str | None,
+) -> None:
+    api = FetchingApi(storage, registry)
+    if written is not None:
+        assert request_.workspace_repository is not None
+        repo = Path(request_.workspace_repository.removeprefix("file://"))
+        (repo / ".amp.toml").write_text(written)
+        request_ = dataclasses.replace(request_, base_commit=commit_all(repo, "config"))
+
+    assert backend(api).fetch_packages(request_) is None
+
+    assert api.calls == []
+    assert not list(storage.iterdir())
+
+
+def test_a_repository_with_large_similar_files_is_not_refused_by_the_fetch(
+    backend: MakeBackend, storage: Path, registry: Registry, request_: RunRequest
+) -> None:
+    assert request_.workspace_repository is not None
+    repo = Path(request_.workspace_repository.removeprefix("file://"))
+    commit = commit_large_similar_files(repo)
+
+    # Its run does not need a fetch: the run pod, which has the memory, unpacks it as ever.
+    request = dataclasses.replace(request_, base_commit=commit)
+    assert backend(FetchingApi(storage, registry)).fetch_packages(request) is None
+
+    assert not list(storage.iterdir())
+
+
+def test_a_fetch_without_a_result_is_an_error_and_leaves_nothing(
+    backend: MakeBackend, storage: Path, request_: RunRequest
+) -> None:
+    def killed(name: str) -> dict[str, Any]:
+        state = {"terminated": {"exitCode": 137, "reason": "OOMKilled"}}
+        return {"status": {"containerStatuses": [{"name": "fetch", "state": state}]}}
+
+    api = FakeApi(killed, "", forwarder_log="no result")
+
+    with pytest.raises(BackendError, match="OOMKilled"):
+        backend(api).fetch_packages(with_lockfile(request_, "0" * 64))
+
+    assert not api.jobs
+    assert not list(storage.iterdir())
+
+
+def test_a_fetch_that_was_taken_over_cannot_fill_the_services_memory_with_its_log(
+    backend: MakeBackend, storage: Path, request_: RunRequest
+) -> None:
+    def ended(name: str) -> dict[str, Any]:
+        state = {"terminated": {"exitCode": 0}}
+        return {"status": {"containerStatuses": [{"name": "fetch", "state": state}]}}
+
+    noise = "noise\n" * 1_000_000
+    result = result_line({"uid": 10001, "error": None, "packages": 1})
+    request = with_lockfile(request_, "0" * 64)
+
+    api = FakeApi(ended, "", forwarder_log=noise + result)
+    assert backend(api).fetch_packages(request) is not None
+    assert api.largest_log <= 128 * 1024
+
+    api = FakeApi(ended, "", forwarder_log="x" * 5_000_000)
+    with pytest.raises(BackendError, match="without a result"):
+        backend(api).fetch_packages(request)
+    assert api.largest_log <= 128 * 1024
+
+
+@pytest.mark.parametrize("state", ["running", "waiting"])
+def test_a_stopped_run_ends_its_fetch_and_leaves_nothing(
+    backend: MakeBackend, storage: Path, request_: RunRequest, state: str
+) -> None:
+    # A fetch waits while its image is loaded and its policy gate works.
+    def fetching(name: str) -> dict[str, Any]:
+        return {"status": {"containerStatuses": [{"name": "fetch", "state": {state: {}}}]}}
+
+    api = FakeApi(fetching, "")
+    microvm = backend(api)
+    request = with_lockfile(request_, "0" * 64)
+    seen: list[object] = []
+
+    def stop() -> None:
+        while not api.jobs:
+            time.sleep(0.01)
+        # `amp kill` finds it like a sandbox.
+        seen.extend(microvm.live())
+        request.stopped.set()
+
+    stopping = threading.Thread(target=stop)
+    stopping.start()
+    with pytest.raises(SandboxGoneError):
+        microvm.fetch_packages(request)
+    stopping.join()
+
+    assert len(seen) == 1
+    assert not api.jobs
+    assert not api.pods
+    assert not list(storage.iterdir())

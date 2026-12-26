@@ -89,9 +89,9 @@ microvm:
   handoverPath: /var/lib/amp-handover
   handoverClaim: amp-handover
   # The microsandbox home (image cache, the box's disk), the toolchains, the workspace, the
-  # outputs. 7 GiB of it are not the box's disk; the rest is the most a repository config can
+  # packages and the outputs. 9 GiB of it are not the box's disk; the rest is the most a repository config can
   # ask for (disk_mib).
-  workSizeLimit: 24Gi
+  workSizeLimit: 26Gi
 
 # The API server, which the microVM backend creates its Jobs at (./setup reads it).
 kubeApiServer:

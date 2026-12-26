@@ -60,8 +60,10 @@ class CheckRunner(Runner):
             toolchains=tuple(dict.fromkeys(config.toolchains + own.toolchains)),
             limits=config.limits or own.limits,
             checks=config.checks,
+            lockfiles=config.lockfiles,
         )
-        self.checks = BoxedChecks(config.checks)
+        self._take_packages(config)
+        self.checks = BoxedChecks(config.checks, self.packages)
         policy = limits_policy(self.config.limits, self.run.wall_clock_limit_ms)
         self.microbox_base = self.checks.commit(
             git_dir, self.repo, start, self.patch, policy.encode()

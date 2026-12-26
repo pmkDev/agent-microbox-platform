@@ -1,10 +1,10 @@
 {
-  "evidence": "T2: the SandboxBackend contract suite with the repository config's cases, several toolchains in one box, the run pod's tests, scenarios (a), (b), (d), handed-over repositories, a repository with hooks or hosts that is refused, a repository's checks in their own box, stopping a run, the run log and the factory state against the microVM backend, after ./setup --mode full --no-monitoring on a GitHub-hosted runner with KVM (ubuntu-24.04, 4 vCPUs, 16 GB, /dev/kvm opened to every user)",
+  "evidence": "T2: the SandboxBackend contract suite with the repository config's cases, several toolchains in one box, the run pod's tests, scenarios (a), (b), (d), handed-over repositories, a repository with hooks or hosts that is refused, a repository's checks in their own box, locked packages, stopping a run, the run log and the factory state against the microVM backend, after ./setup --mode full --no-monitoring on a GitHub-hosted runner with KVM (ubuntu-24.04, 4 vCPUs, 16 GB, /dev/kvm opened to every user)",
   "command": "KUBECONFIG=<setup's kubeconfig> AMP_KUBECTL='k3s kubectl' uv run --locked pytest -v packages/amp-sandbox/tests/t2_microvm_backend.py",
   "workflow": ".github/workflows/t2-microvm-backend.yml",
-  "workflow_run": "https://github.com/pmkDev/agent-microbox-platform/actions/runs/51885337491",
-  "commit": "a01ccc7",
-  "summary": "56 passed in 1134.52s (0:18:54)",
+  "workflow_run": "https://github.com/pmkDev/agent-microbox-platform/actions/runs/51920238835",
+  "commit": "902bfa6",
+  "summary": "70 passed in 1862.10s (0:31:02)",
   "tests": [
     {
       "test": "TestMicroVMBackend::test_the_event_file_comes_back",
@@ -135,6 +135,62 @@
       "result": "PASSED"
     },
     {
+      "test": "TestPackages::test_projects_are_worked_on_and_checked_offline_with_their_locked_packages",
+      "result": "PASSED"
+    },
+    {
+      "test": "TestPackages::test_an_install_script_runs_only_in_the_box_where_its_call_is_denied",
+      "result": "PASSED"
+    },
+    {
+      "test": "TestPackages::test_a_package_with_another_hash_than_its_lockfile_names_ends_the_run[python-iniconfig",
+      "result": "PASSED"
+    },
+    {
+      "test": "TestPackages::test_a_package_with_another_hash_than_its_lockfile_names_ends_the_run[node-ms",
+      "result": "PASSED"
+    },
+    {
+      "test": "TestPackages::test_a_package_with_another_hash_than_its_lockfile_names_ends_the_run[rust-itoa",
+      "result": "PASSED"
+    },
+    {
+      "test": "TestPackages::test_an_agent_that_needs_another_package_ends_the_run_with_its_reason",
+      "result": "PASSED"
+    },
+    {
+      "test": "TestPackages::test_a_task_that_fails_for_a_package_it_has_not_names_it[python-pip",
+      "result": "PASSED"
+    },
+    {
+      "test": "TestPackages::test_a_task_that_fails_for_a_package_it_has_not_names_it[node-cd",
+      "result": "PASSED"
+    },
+    {
+      "test": "TestPackages::test_a_task_that_fails_for_a_package_it_has_not_names_it[rust-cd",
+      "result": "PASSED"
+    },
+    {
+      "test": "TestPackages::test_a_run_can_end_while_its_packages_are_installed[stopped]",
+      "result": "PASSED"
+    },
+    {
+      "test": "TestPackages::test_a_run_can_end_while_its_packages_are_installed[at-its-time-limit]",
+      "result": "PASSED"
+    },
+    {
+      "test": "TestPackages::test_a_run_can_be_stopped_while_the_packages_of_its_checks_are_installed",
+      "result": "PASSED"
+    },
+    {
+      "test": "TestPackages::test_a_run_without_its_packages_never_starts_its_agent",
+      "result": "PASSED"
+    },
+    {
+      "test": "TestPackages::test_stopping_a_run_ends_its_fetch_and_leaves_nothing",
+      "result": "PASSED"
+    },
+    {
       "test": "TestRepositoryConfig::test_a_box_has_every_toolchain_and_limit_the_config_names_whatever_the_agent_writes",
       "result": "PASSED"
     },
@@ -234,7 +290,7 @@
   "also_passed_in_the_run": [
     "./setup --mode full (smoke test: scenario (c), the catalog's baseline runs, scenarios (a), (b), (d))",
     "no run Job, pod or input ConfigMap left in amp-runs",
-    "deploy/check-network-policies.sh, probe-microvm-run-pod and probe-check-pod included",
+    "deploy/check-network-policies.sh, probe-microvm-run-pod, probe-check-pod and probe-package-fetch included",
     "a second ./setup without [done]",
     "./teardown, and nothing left"
   ]

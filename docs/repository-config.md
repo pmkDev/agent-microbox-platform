@@ -1,8 +1,10 @@
 # Repository config
 
-`.amp.toml` at the root of a repository names the toolchains its agents need, the checks that an agent's patch has to pass, and can raise the limits of the box ([ADR-0018](adr/0018-repository-config.md), spec: [Repository config](spec/repository-runs.md#repository-config)). With it, `amp run --repository` works on the repository as it is; AMP needs to know nothing about its language.
+`.amp.toml` at the root of a repository names the toolchains and the locked packages its agents need, the checks that an agent's patch has to pass, and can raise the limits of the box ([ADR-0018](adr/0018-repository-config.md), spec: [Repository config](spec/repository-runs.md#repository-config)). With it, `amp run --repository` works on the repository as it is; AMP needs to know nothing about its language.
 
 ```toml
+lockfiles = ["uv.lock", "web/package-lock.json"]
+
 [toolchains]
 python = "3.13.18"
 node = "22.24.0"
@@ -32,13 +34,31 @@ The one in the run's start commit, and no other: a change that is not committed 
 
 A version that is not offered ends the run before its box starts (`toolchain_rejected`, exit 11), and the message lists the available ones. AMP never takes another version instead. The toolchains are agent-microbox's: signed, pinned by digest in its release and verified for every run. A repository chooses from them and cannot bring one of its own. New versions come with a new agent-microbox release.
 
-Packages are not installed: the box has no internet, so a build that needs packages the repository does not contain fails until [#55](https://github.com/pmkDev/agent-microbox-platform/issues/55).
+## `lockfiles`
+
+The box has no internet. The packages that these files name are downloaded before the box exists, and installed in it before the agent starts, and again in the check box ([ADR-0020](adr/0020-package-fetch.md)). `lockfiles` is a list of at most 16 paths from the root of the repository. In TOML it has to stand before the first `[table]`.
+
+| File | Toolchain it needs | What the agent and the checks find |
+|---|---|---|
+| `uv.lock` (at most one) | `python` | a virtual environment, first on `PATH`, with every package of every extra and dependency group |
+| `package-lock.json`, version 2 or 3 | `node` | `node_modules` next to it, as `npm ci` makes it, install scripts included |
+| `Cargo.lock` | `rust` | every crate as an offline source: `cargo build`, `cargo test` and `cargo metadata` work as usual |
+
+- **Only the start commit's lockfiles count,** and each file must have the hash that its lockfile names. One that has another hash ends the run (`packages_rejected`, exit 12), and the message names the package.
+- **Only the public registries** PyPI, npm and crates.io. A package from another registry, from git or a URL, or without a SHA-256, SHA-384 or SHA-512 hash ends the run too. A package from a path in the repository is fine: it is in the box anyway.
+- **No package's code runs before the box.** An install script or a source build runs in it, offline. One that needs the internet fails there, its call is a denial event, and the run ends and names the package.
+- **At most** 1000 MiB, 10,000 packages and 10 minutes of download for one run. The download is no part of the run's time limit. The installation is: it may take up to 15 minutes of the agent's time, and in the check box up to all of the checks'. The lockfiles have at most 16 MiB together.
+- **Ignore `node_modules/` and `target/` in `.gitignore`.** What git does not ignore becomes part of the patch, which is then too large.
+
+When the agent needs a package that no lockfile names, it cannot install it. It can do without it, or end the run with `amp-need-package <package> [<version>] "<why>"`, which `pip`, `npm` and `cargo` tell it when they fail for a missing package. The run is then `packages_rejected`, and its message has the package, the version if known, and the reason. A task that fails after such an attempt ends the same way. You decide, change the lockfile, and start again.
+
+What this does not do is in the [limits](limits.md#package-limits).
 
 ## `[checks]`
 
 `<name> = "<command>"`: when the agent has succeeded with a patch, the platform runs these commands on it, in the order of the file, and a command passes when it exits with 0 ([ADR-0019](adr/0019-checks-in-a-second-sandbox.md)). Each runs with `/bin/sh -c` at the root of the repository. A name has at most 64 characters of `a-z`, `0-9`, `-` and `_`, and starts with a letter or digit; a command has at most 4,096 bytes; there are at most 20 checks.
 
-- **In a fresh box.** The agent's box is gone. The second one has the start commit with the patch, the same toolchains and the same size.
+- **In a fresh box.** The agent's box is gone. The second one has the start commit with the patch, the same toolchains and packages and the same size. When the packages cannot be installed there, for instance because the patch changed `package.json` and not its lockfile, every check is an `error` that says so.
 - **Without model and network.** A check reaches no model and no host, and has no key, whatever the agent could reach. A repository cannot change that, for its checks or for its agent ([below](#next-to-microboxtoml)).
 - **The start commit's commands.** An agent that changes `[checks]` changes nothing about its own run. It can still change the tests that a command runs, and code under test can fake its own result: read the patch.
 - **One after the other, in one box.** A check sees what the one before it left in the workspace. Processes it leaves running are ended, except one that has left the check's process group (`setsid`): that one can disturb the checks after it, or turn every result into `error`.
@@ -54,7 +74,7 @@ A patch that does not pass is kept. The results are in [the run](run-interface.m
 | `memory_mib` | 4096 | 8192 |
 | `disk_mib` | 5120 | 17408 |
 
-A value above the default needs a reason, `{ value = 8192, reason = "..." }`; the reason is in the run's events. A lower one can be a plain number. The highest values are what fits into the run pod, whose size the operator sets (`microvm.memoryLimit` and `microvm.workSizeLimit` in [`values.yaml`](../deploy/charts/amp-sandbox-service/values.yaml)): the box gets 2 GiB less memory and 7 GiB less disk than the pod. AMP checks them for `.amp.toml` only, not for `[limits]` in a [`.microbox.toml`](#next-to-microboxtoml).
+A value above the default needs a reason, `{ value = 8192, reason = "..." }`; the reason is in the run's events. A lower one can be a plain number. The highest values are what fits into the run pod, whose size the operator sets (`microvm.memoryLimit` and `microvm.workSizeLimit` in [`values.yaml`](../deploy/charts/amp-sandbox-service/values.yaml)): the box gets 2 GiB less memory and 9 GiB less disk than the pod. AMP checks them for `.amp.toml` only, not for `[limits]` in a [`.microbox.toml`](#next-to-microboxtoml).
 
 ## What is refused
 
@@ -62,6 +82,7 @@ A config with a mistake ends the run before its box starts (`policy_rejected`, e
 
 - **An unknown key**, so that a typing error is never silently without effect.
 - **`packages`**: reserved for packages that may run their install scripts online, each with a reason. No package may do so yet.
+- **A lockfile** with another name than [listed above](#lockfiles), without its toolchain, that the start commit does not have, or a second `uv.lock`.
 - **A check** with another name than [described above](#checks), without a command, or one too many.
 - **`limits.wall_clock`**: a repository cannot set the time limit. Whoever starts a run does, with [`amp run --time-limit`](sandbox-service.md#amp).
 - **A version that is not exact**, such as `3.13` as a number or an empty text. `"3.13"` in quotes is a version nobody offers.
@@ -88,4 +109,4 @@ So is a file that AMP cannot read: a link or a directory, more than 1 MiB, not U
 
 ## Lite mode
 
-Lite mode offers no toolchains, no checks and no limits yet ([#66](https://github.com/pmkDev/agent-microbox-platform/issues/66)). It refuses a start commit with an `.amp.toml` (`policy_rejected`) rather than run without what the file asks for. It does not read `.microbox.toml`: nothing of it holds there, so nothing is refused.
+Lite mode offers no toolchains, no packages, no checks and no limits yet ([#66](https://github.com/pmkDev/agent-microbox-platform/issues/66)). It refuses a start commit with an `.amp.toml` (`policy_rejected`) rather than run without what the file asks for. It does not read `.microbox.toml`: nothing of it holds there, so nothing is refused.

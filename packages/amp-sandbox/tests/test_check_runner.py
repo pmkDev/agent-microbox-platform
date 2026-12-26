@@ -268,7 +268,8 @@ def test_microbox_lets_the_checks_run_for_as_long_as_a_longer_time_limit_says(
     assert limits["wall_clock"]["value"] == "3600s"
     # The script ends them before that, and what they came to is reported.
     [task] = checked.option("--task")
-    assert 3300 < int(shlex.split(task)[-2]) <= 3420
+    seconds, _, _ = shlex.split(task)[-3:]
+    assert 3300 < int(seconds) <= 3420
 
 
 def test_what_the_checks_leave_does_not_cost_their_results(run_checks: RunChecks) -> None:

@@ -18,3 +18,21 @@ spec:
             except: {{- toYaml .Values.runPods.imageFetch.notPublic | nindent 14 }}
       ports:
         - {port: {{ .Values.runPods.imageFetch.port }}, protocol: TCP}
+---
+# The package fetch: HTTPS to public addresses only. The namespace's default-deny and allow-dns
+# do the rest; none of the run pods' policies selects this pod.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: package-fetch
+  labels: {{- include "amp-microvm.labels" . | nindent 4 }}
+spec:
+  podSelector: {{- toYaml .Values.packageFetch.podSelector | nindent 4 }}
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except: {{- toYaml .Values.packageFetch.notPublic | nindent 14 }}
+      ports:
+        - {port: {{ .Values.packageFetch.port }}, protocol: TCP}
