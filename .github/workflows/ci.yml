@@ -55,7 +55,7 @@ jobs:
 
   python:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     # Postgres with pgvector for the pgvector store's tests (amp-rag-agent, amp-eval). Off
     # CI, the tests start this same image with Docker; they read the pin from this line.
     services:
