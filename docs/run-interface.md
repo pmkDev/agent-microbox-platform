@@ -156,7 +156,7 @@ The example runs against the [scenario workspace](../GLOSSARY.md), at its pinned
 | `running` | `null` | Accepted, and not over yet: its [packages](repository-config.md#lockfiles) are downloaded, the agent works, or the [checks](#checks) run on its patch. |
 | `succeeded` | 0 | The agent ended with 0. Whether its patch is any good is in [`checks`](#checks). |
 | `internal_error` | 1 | The platform failed, not the agent: `error` says where. |
-| `policy_rejected` | 4 | The run's rules were refused, no box started: the [repository config](repository-config.md) or the repository's [`.microbox.toml`](repository-config.md#next-to-microboxtoml), by AMP, or agent-microbox's own policy. `error` names the key. |
+| `policy_rejected` | 4 | The run's rules were refused, no box started: the [repository config](repository-config.md) or the repository's [`.microbox.toml`](repository-config.md#next-to-microboxtoml), by AMP, or agent-microbox's own policy. `error` names the key. `amp run --repository` refuses a forbidden `.microbox.toml` before the hand-over, so such a run never starts from it. |
 | `limit_reached` | 5 | The run reached a limit, for example its time. |
 | `patch_rejected` | 6 | The agent ended, but its patch was refused: by agent-microbox, or by AMP because it does not apply to the start commit ([limits](limits.md#microvm-backend-limits)). `error` says why. |
 | `agent_failed` | 7 | The agent ended with another code than 0. |

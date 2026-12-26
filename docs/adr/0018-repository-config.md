@@ -63,4 +63,4 @@ Rejected:
 Consequences:
 - A repository that uses agent-microbox itself, with hooks or hosts in its `.microbox.toml`, does not run in AMP in full mode until a commit without them.
 - `[limits]` of `.microbox.toml` still goes to microbox unchecked: it says how large and how long a run is, not what it reaches.
-- Lite mode never reads the file. It has no hooks, and which hosts a sandbox reaches is fixed there.
+- Lite mode never reads the file. It has no hooks, and which hosts a sandbox reaches is fixed there. `amp run --repository` refuses a forbidden file before the hand-over with the same code as the platform (`read_microbox_policy`), in every mode, since it cannot tell the mode.
