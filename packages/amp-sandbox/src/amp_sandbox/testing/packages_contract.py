@@ -330,6 +330,7 @@ class PackagesContract(BackendCases):
         ended = RunStatus.INTERNAL_ERROR if stop else RunStatus.LIMIT_REACHED
         assert outputs.summary.status is ended, outputs.summary
         assert ("stopped" if stop else "limit") in (outputs.summary.error or "")
+        assert "microbox stop" not in (outputs.summary.error or ""), "the box was not destroyed"
         assert outputs.patch == b""
         assert parse_events(outputs.events)[0]["type"] == "run_started"
         assert backend.live() == frozenset()
@@ -351,6 +352,7 @@ class PackagesContract(BackendCases):
 
         assert result.status is CheckStatus.ERROR
         assert "stopped" in (result.error or "")
+        assert "microbox stop" not in (result.error or ""), "the box was not destroyed"
         assert backend.live() == frozenset()
 
     def test_a_run_without_its_packages_never_starts_its_agent(

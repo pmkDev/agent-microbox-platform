@@ -503,6 +503,7 @@ class BackendContract(BackendCases):
 
         assert outputs.summary.status is RunStatus.INTERNAL_ERROR
         assert "stopped" in (outputs.summary.error or "")
+        assert "microbox stop" not in (outputs.summary.error or ""), "the box was not destroyed"
         assert outputs.patch == b""
         events = parse_events(outputs.events)
         assert events[0]["type"] == "run_started"
