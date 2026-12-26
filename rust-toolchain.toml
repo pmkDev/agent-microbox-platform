@@ -4,7 +4,7 @@
 # .amp.toml too, which Renovate does not: that needs an agent-microbox release with the version
 # (docs/own-repository.md).
 [toolchain]
-# renovate: datasource=github-tags depName=rust-lang/rust
+# renovate: datasource=docker depName=docker.io/library/rust
 channel = "1.97.0"
 components = ["rustfmt", "clippy"]
 profile = "minimal"

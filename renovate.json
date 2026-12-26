@@ -59,9 +59,26 @@
     },
     {
       "description": "The Rust toolchain moves as one: rust-toolchain.toml and the Dockerfiles' rust image (CI checks that they agree).",
-      "matchPackageNames": ["rust-lang/rust", "docker.io/library/rust"],
+      "matchPackageNames": ["docker.io/library/rust"],
       "groupName": "Rust toolchain",
       "automerge": false
+    },
+    {
+      "description": "rust-toolchain.toml follows the tags of the image the Dockerfiles use, so both reach the minimum release age at the same moment and get the same version.",
+      "matchFileNames": ["rust-toolchain.toml"],
+      "matchPackageNames": ["docker.io/library/rust"],
+      "extractVersion": "^(?<version>\\d+\\.\\d+\\.\\d+)-slim-trixie$"
+    },
+    {
+      "description": "A new Python version moves as one: .python-version and the Dockerfiles' image. A new digest behind the same version stays a pull request of its own.",
+      "matchPackageNames": ["python", "docker.io/library/python"],
+      "matchUpdateTypes": ["major", "minor", "patch"],
+      "groupName": "Python"
+    },
+    {
+      "description": "uv moves as one: the workflows' pins and the Dockerfiles' image.",
+      "matchPackageNames": ["uv", "astral-sh/uv", "docker.io/astral/uv"],
+      "groupName": "uv"
     },
     {
       "description": "rust-toolchain.toml is read through its `# renovate:` comment. Renovate's own manager for the file would raise the same line a second time, outside the group.",
