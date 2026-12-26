@@ -1,10 +1,10 @@
 {
-  "evidence": "T2: the SandboxBackend contract suite with the repository config's cases, several toolchains in one box, the run pod's tests, scenarios (a), (b), (d), handed-over repositories, a repository with hooks or hosts that is refused, a repository's checks in their own box, locked packages, stopping a run and the run log against the microVM backend, after ./setup --mode full --no-monitoring on a GitHub-hosted runner with KVM (ubuntu-24.04, 4 vCPUs, 16 GB, /dev/kvm opened to every user)",
+  "evidence": "T2: the SandboxBackend contract suite with the repository config's cases, several toolchains in one box, the run pod's tests, scenarios (a), (b), (d), handed-over repositories, a repository with hooks or hosts that is refused, a repository's checks in their own box, locked packages, stopping a run, the run log and the factory state against the microVM backend, after ./setup --mode full --no-monitoring on a GitHub-hosted runner with KVM (ubuntu-24.04, 4 vCPUs, 16 GB, /dev/kvm opened to every user)",
   "command": "KUBECONFIG=<setup's kubeconfig> AMP_KUBECTL='k3s kubectl' uv run --locked pytest -v packages/amp-sandbox/tests/t2_microvm_backend.py",
   "workflow": ".github/workflows/t2-microvm-backend.yml",
-  "workflow_run": "https://github.com/pmkDev/agent-microbox-platform/actions/runs/51894456854",
-  "commit": "0b15a97",
-  "summary": "69 passed in 1869.46s (0:31:09)",
+  "workflow_run": "https://github.com/pmkDev/agent-microbox-platform/actions/runs/51920238835",
+  "commit": "902bfa6",
+  "summary": "70 passed in 1862.10s (0:31:02)",
   "tests": [
     {
       "test": "TestMicroVMBackend::test_the_event_file_comes_back",
@@ -272,6 +272,10 @@
     },
     {
       "test": "TestRunLog::test_a_run_is_followed_live_and_its_log_is_the_conversation_and_what_ran",
+      "result": "PASSED"
+    },
+    {
+      "test": "TestRunLog::test_the_factory_state_is_what_the_real_box_and_the_model_traffic_reported",
       "result": "PASSED"
     },
     {
