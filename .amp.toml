@@ -1,0 +1,46 @@
+# What a box needs to work on AMP itself (docs/own-repository.md, docs/repository-config.md).
+
+lockfiles = [
+    "uv.lock",
+    "Cargo.lock",
+    "workers/sandbox/package-lock.json",
+    "docs/evidence/playwright/package-lock.json",
+]
+
+[toolchains]
+python = "3.13.18"
+rust = "1.97.0"
+node = "22.24.0"
+
+# The checks run without a model and without a network. What they leave out, and why, is in
+# docs/own-repository.md. The quick ones come first: all of them share one time limit.
+# Python's own packages are not installed in a box, so the commands put their sources on the path.
+[checks]
+python-lint = "ruff check && ruff format --check"
+python-types = '''
+PYTHONPATH=$(printf '%s\n' "$PWD"/packages/*/src | paste -sd:) pyright --pythonpath "$(command -v python3)"
+'''
+worker = "cd workers/sandbox && npm run check && npm test"
+rust-format = "cargo fmt --all --check"
+rust-lint = "cargo clippy --locked --all-targets -- -D warnings"
+rust-tests = "cargo test --locked"
+# A box has the files of a commit and no .git; some tests ask git which files there are.
+# --leave-out: language models (detector), helm, and Postgres and Redis in Docker.
+# --ignore and --deselect: a browser, promtool, Docker.
+python-tests = '''
+{ [ -e .git ] || { git init --quiet && git add --all; }; } &&
+PYTHONPATH=$(printf '%s\n' "$PWD"/packages/*/src | paste -sd:) pytest \
+  --leave-out=detector --leave-out=helm --leave-out=clickhouse \
+  --leave-out=pgvector --leave-out=deployed \
+  --ignore=packages/amp-exporter/tests/test_drift_rules.py \
+  --ignore=packages/amp-rag-agent/tests/test_web_page.py \
+  --ignore=packages/amp-sandbox-service/tests/test_web_page.py \
+  --deselect=packages/amp-cli/tests/test_upstream_script.py::test_setup_goes_on_with_another_upstream_an_older_platform_or_none \
+  --deselect=packages/amp-pii-service/tests/test_run_log_store.py::test_a_full_redis_does_all_that_frees_memory_and_stores_nothing_by_halves \
+  --deselect=packages/amp-pii-service/tests/test_run_log_store.py::test_what_is_counted_is_at_least_what_redis_uses \
+  --deselect=packages/amp-pii-service/tests/test_server.py::test_allowing_unscanned_media_is_logged_as_a_warning_at_startup \
+  --deselect=packages/amp-pii-service/tests/test_server.py::test_no_warning_is_logged_when_unscanned_media_is_refused
+'''
+
+[limits]
+disk_mib = { value = 10240, reason = "toolchains, packages and a debug build of the Rust workspace take 4.5 GiB" }
