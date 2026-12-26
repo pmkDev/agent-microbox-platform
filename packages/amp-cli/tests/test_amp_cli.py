@@ -145,6 +145,102 @@ def test_amp_run_shows_why_the_service_refused_the_run(amp: Amp, workspace: list
     assert "unknown agent definition" in err
 
 
+def running(amp: Amp, workspace: list[str], backend: FakeBackend, task: str) -> str:
+    """The id of a run that has begun its task."""
+    _, out, _ = amp("run", "--no-wait", "--agent", "claude-code", *workspace, "--task", task)
+    deadline = time.monotonic() + 10
+    while not backend.live():
+        assert time.monotonic() < deadline
+        time.sleep(0.05)
+    return str(json.loads(out)["run_id"])
+
+
+def test_amp_stop_ends_the_run_and_waits_until_it_has(
+    amp: Amp, workspace: list[str], backend: FakeBackend
+) -> None:
+    run_id = running(amp, workspace, backend, "sleep 60")
+
+    code, out, err = amp("stop", run_id)
+
+    assert (code, out, err) == (0, f"{run_id}: stopped by request\n", "")
+    assert backend.live() == frozenset()
+    _, listing, _ = amp("runs")
+    assert listing.split()[:2] == [run_id, "stopped"]
+
+
+def test_amp_run_ends_with_the_run_that_somebody_stopped(
+    amp: Amp, workspace: list[str], backend: FakeBackend
+) -> None:
+    def stop() -> None:
+        while not backend.live():
+            time.sleep(0.05)
+        [run] = amp.client.get("/v1/runs").json()
+        amp.client.post(f"/v1/runs/{run['run_id']}/stop")
+
+    stopper = threading.Thread(target=stop, daemon=True)
+    stopper.start()
+    code, out, _ = amp("run", "--agent", "claude-code", *workspace, "--task", "sleep 60")
+
+    assert (code, json.loads(out)["status"]) == (1, "stopped")
+
+
+@pytest.mark.parametrize(
+    ("run_id", "reason"),
+    [
+        ("20261219T000000Z-0000000000000000", "no such run"),
+        ("../kill", "is not a run id"),
+        ("", "is not a run id"),
+    ],
+)
+def test_amp_stop_says_why_there_is_nothing_to_stop(amp: Amp, run_id: str, reason: str) -> None:
+    code, _, err = amp("stop", run_id)
+
+    assert code == 2
+    assert reason in err
+
+
+def test_amp_stop_leaves_a_finished_run_as_it_is(amp: Amp, workspace: list[str]) -> None:
+    _, out, _ = amp("run", "--agent", "claude-code", *workspace, "--task", "true")
+
+    code, _, err = amp("stop", str(json.loads(out)["run_id"]))
+
+    assert code == 2
+    assert "already ended: succeeded" in err
+
+
+def test_amp_run_gives_the_run_the_time_that_was_asked_for(amp: Amp, workspace: list[str]) -> None:
+    arguments = ("run", "--agent", "claude-code", *workspace, "--task", "true")
+
+    _, out, _ = amp(*arguments, "--time-limit", "60")
+    code, _, err = amp(*arguments, "--time-limit", "61")
+
+    assert json.loads(out)["time_limit_seconds"] == 3600
+    assert code == 2
+    assert "60 minutes" in err
+
+
+def test_amp_run_that_no_longer_waits_says_how_to_go_on(amp: Amp, workspace: list[str]) -> None:
+    code, _, err = amp(
+        "run", "--agent", "claude-code", *workspace, "--task", "sleep 60", "--timeout", "0.5"
+    )
+
+    [run] = amp.client.get("/v1/runs").json()
+    assert code == 2
+    assert f"amp follow {run['run_id']}" in err
+    assert f"amp stop {run['run_id']}" in err
+
+
+@pytest.mark.parametrize("scenario", ["pii-round-trip", "key-hunt"])
+def test_a_scenario_takes_no_time_limit(
+    amp: Amp, capsys: pytest.CaptureFixture[str], scenario: str
+) -> None:
+    with pytest.raises(SystemExit) as refused:
+        amp("run", scenario, "--time-limit", "10")
+
+    assert refused.value.code == 2
+    assert "--time-limit" in capsys.readouterr().err
+
+
 def test_amp_runs_lists_runs_with_their_status(amp: Amp, workspace: list[str]) -> None:
     _, first, _ = amp("run", "--agent", "claude-code", *workspace, "--task", "true")
 

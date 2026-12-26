@@ -34,6 +34,8 @@ The backend's steps:
   counts: the forwarder logs, for each model request the PII service scanned, how many
   PII values it detected (``pii_detections``, from the PII service's answer), and the
   backend sums them from the forwarder's log.
+- ``stop`` puts a file next to the bundle, which the runner sees through the pod's mount:
+  it ends the box and reports the events, and ``exec`` returns.
 - ``destroy`` deletes the Job, its pods, the ConfigMap and the workspace in the hand-over
   storage and waits until they are gone: the pod's end ends every process of the box.
   Idempotent; safe during ``exec``.
@@ -80,6 +82,7 @@ from amp_sandbox.microvm_runner import (
     BUNDLE_NAME,
     INPUT_DIR,
     PATCH_NAME,
+    STOP_NAME,
     WORK_DIR,
     WORKSPACE_DIR,
     parse_result,
@@ -599,6 +602,10 @@ class HandoverStorage(Protocol):
         which the pod can write. Raises OSError."""
         ...
 
+    def stop(self, sandbox: SandboxId) -> None:
+        """Put the empty file :data:`STOP_NAME` into the sandbox's directory. Raises OSError."""
+        ...
+
     def remove(self, name: SandboxId | PackagesId) -> None:
         """Delete a sandbox's or a fetch's directory, if there is one. Raises OSError."""
         ...
@@ -643,6 +650,9 @@ class HandoverDirectory:
         # Whatever the umask is; the group stays the storage's.
         writable.chmod(writable.stat().st_mode | 0o070)
 
+    def stop(self, sandbox: SandboxId) -> None:
+        (self._root / sandbox / STOP_NAME).touch(mode=0o640)
+
     def remove(self, name: SandboxId | PackagesId) -> None:
         remove_directory(self._root / name)
 
@@ -671,7 +681,7 @@ class MicroVMBackend:
         self._api = api
         self._config = config
         self._handover = handover
-        self._wall_clock_limit_ms = max(1, int(wall_clock_limit_s * 1000))
+        self.wall_clock_limit_s = wall_clock_limit_s
         self._poll_s = poll_interval_s
         self._unschedulable_s = unschedulable_timeout_s
         self._destroy_timeout_s = destroy_timeout_s
@@ -713,9 +723,10 @@ class MicroVMBackend:
     # --- SandboxBackend ---------------------------------------------------------------
 
     def start(self, request: RunRequest) -> SandboxId:
-        document = run_input(self._config, request, self._wall_clock_limit_ms)
+        limit_ms = self._limit_ms(request)
+        document = run_input(self._config, request, limit_ms)
         sandbox = new_sandbox_id()
-        job = job_manifest(self._config, sandbox, request, self._wall_clock_limit_ms)
+        job = job_manifest(self._config, sandbox, request, limit_ms)
         try:
             with workspace_bundle(request, self.max_bundle_bytes) as bundle:
                 # Before the Job: the kubelet mounts the directory when the pod starts.
@@ -762,7 +773,7 @@ class MicroVMBackend:
 
     def exec(self, sandbox: SandboxId) -> ExecResult:
         box = self._get(sandbox)
-        deadline = time.monotonic() + job_deadline_s(self._config, self._wall_clock_limit_ms)
+        deadline = time.monotonic() + job_deadline_s(self._config, self._limit_ms(box.request))
         pod = self._ended_pod(sandbox, "microbox", deadline, box.destroyed)
         name = cast(str, cast(dict[str, object], pod["metadata"])["name"])
         result = parse_result(self._log(name, "microbox"))
@@ -836,6 +847,18 @@ class MicroVMBackend:
         if box.report is None:
             raise BackendError(f"sandbox {sandbox} has not run its task")
         return box.report
+
+    def stop(self, sandbox: SandboxId) -> None:
+        self._get(sandbox)
+        pod = self._pod(sandbox)
+        if pod is not None and _container_ended(pod, "microbox"):
+            return
+        if pod is None or not _container_runs(pod, "microbox"):
+            raise BackendError(f"sandbox {sandbox} has not begun its task")
+        try:
+            self._handover.stop(sandbox)
+        except OSError as error:
+            raise BackendError(f"cannot tell sandbox {sandbox} to stop: {error}") from error
 
     def destroy(self, sandbox: SandboxId) -> None:
         with self._lock:
@@ -937,6 +960,9 @@ class MicroVMBackend:
 
     # --- Kubernetes -------------------------------------------------------------------
 
+    def _limit_ms(self, request: RunRequest) -> int:
+        return max(1, int((request.time_limit_s or self.wall_clock_limit_s) * 1000))
+
     def _get(self, sandbox: SandboxId) -> _Sandbox:
         with self._lock:
             box = self._sandboxes.get(sandbox)
@@ -991,6 +1017,13 @@ def _terminated(status: dict[str, object]) -> dict[str, object] | None:
 def _container_ended(pod: dict[str, object], name: str) -> bool:
     return any(
         s.get("name") == name and _terminated(s) is not None
+        for s in _statuses(pod, "containerStatuses")
+    )
+
+
+def _container_runs(pod: dict[str, object], name: str) -> bool:
+    return any(
+        s.get("name") == name and "running" in cast(dict[str, object], s.get("state") or {})
         for s in _statuses(pod, "containerStatuses")
     )
 

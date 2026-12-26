@@ -179,6 +179,7 @@ def test_every_operation_answers_as_documented(
     client: TestClient, body: dict[str, object], bundle: bytes
 ) -> None:
     run_id = str(finished(client, body)["run_id"])
+    long = client.post("/v1/runs", json={**body, "task": "sleep 60"}).json()["run_id"]
     bodies: dict[str, object] = {
         "POST /v1/runs": body,
         "POST /v1/repositories": {"size_bytes": len(bundle)},
@@ -186,7 +187,8 @@ def test_every_operation_answers_as_documented(
 
     for operation, row in OPERATIONS.items():
         method, path = operation.split(" ", 1)
-        path = path.replace("<run id>", run_id).replace("<output>", "events")
+        path = path.replace("<run id>", long if path.endswith("/stop") else run_id)
+        path = path.replace("<output>", "events")
         if method == "PUT":
             path = path.replace("<repository id>", announced(client, len(bundle)))
             response = client.put(path, content=bundle)
@@ -228,7 +230,7 @@ def test_every_request_field_the_service_accepts_is_documented() -> None:
 def test_a_request_field_is_required_as_documented(
     client: TestClient, body: dict[str, object], field: str
 ) -> None:
-    complete = {**body, "scenario": SCENARIOS[0]}
+    complete = {**body, "scenario": SCENARIOS[0], "time_limit_seconds": 1800}
     assert set(complete) == set(REQUEST_FIELDS) - {"repository_id"}
     del complete[field]
 
@@ -264,22 +266,25 @@ def test_every_way_a_run_can_end_is_documented_with_its_exit_code(
     assert STATUSES[str(run["status"])] == str(run["exit_code"])
 
 
-def test_a_running_and_a_killed_run_are_documented_with_their_exit_codes(
-    client: TestClient, body: dict[str, object]
+@pytest.mark.parametrize(
+    ("status", "path"), [("stopped", "/v1/runs/{}/stop"), ("killed", "/v1/kill")]
+)
+def test_a_running_and_an_ended_run_are_documented_with_their_exit_codes(
+    client: TestClient, body: dict[str, object], status: str, path: str
 ) -> None:
     run_id = client.post("/v1/runs", json={**body, "task": "sleep 60"}).json()["run_id"]
     running = client.get(f"/v1/runs/{run_id}").json()
-    client.post("/v1/kill")
+    client.post(path.format(run_id))
     deadline = time.monotonic() + 10
-    while (killed := client.get(f"/v1/runs/{run_id}").json())["status"] == "running":
+    while (ended := client.get(f"/v1/runs/{run_id}").json())["status"] == "running":
         assert time.monotonic() < deadline
         time.sleep(0.02)
 
     assert (running["status"], running["exit_code"]) == ("running", None)
     assert STATUSES["running"] == "`null`"
-    assert (killed["status"], str(killed["exit_code"])) == ("killed", STATUSES["killed"])
+    assert (ended["status"], str(ended["exit_code"])) == (status, STATUSES[status])
     # Nothing is documented that no run can have.
-    assert set(STATUSES) == {"running", "killed", *(status.label for status in RunStatus)}
+    assert set(STATUSES) == {"running", "stopped", "killed", *(way.label for way in RunStatus)}
 
 
 def test_a_run_killed_after_its_outputs_were_collected_keeps_its_patch(
@@ -339,6 +344,10 @@ def _start_while_killed(client: TestClient, body: dict[str, object]) -> httpx2.R
     return client.post("/v1/runs", json=body)
 
 
+def _stop_ended(client: TestClient, body: dict[str, object]) -> httpx2.Response:
+    return client.post(f"/v1/runs/{finished(client, body)['run_id']}/stop")
+
+
 def _output_not_kept(client: TestClient, body: dict[str, object]) -> httpx2.Response:
     run = finished(client, {**body, "task": "exit 3"})
     return client.get(f"/v1/runs/{run['run_id']}/outputs/patch")
@@ -380,6 +389,10 @@ REFUSALS: dict[tuple[str, str], Provoke] = {
         f"/v1/repositories/{announced(c, 1)}", content=b"x"
     ),
     ("GET /v1/runs/<run id>", "unknown_run"): lambda c, _: c.get(f"/v1/runs/{UNKNOWN_RUN}"),
+    ("POST /v1/runs/<run id>/stop", "unknown_run"): lambda c, _: c.post(
+        f"/v1/runs/{UNKNOWN_RUN}/stop"
+    ),
+    ("POST /v1/runs/<run id>/stop", "run_ended"): _stop_ended,
     ("GET /v1/runs/<run id>/log", "unknown_run"): lambda c, _: c.get(f"/v1/runs/{UNKNOWN_RUN}/log"),
     ("GET /v1/runs/<run id>/log", "invalid_request"): lambda c, _: c.get(
         f"/v1/runs/{UNKNOWN_RUN}/log?from=0"

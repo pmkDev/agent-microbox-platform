@@ -10,8 +10,9 @@ Each run goes through the SandboxBackend (start, exec, collect, destroy) on a
 worker thread; its patch, event file and run summary go to the run store (a volume, not
 MinIO: :mod:`amp_sandbox_service.storage`) under
 ``runs/<run id>/``, next to AMP's run metadata (``run.json``: the scenario the run
-belongs to, which drift baselines are kept per, and, for a run whose model requests the
-PII service scanned, how many there were and how many PII values it detected in them).
+belongs to, which drift baselines are kept per; the run's status, because a run can end
+otherwise than its agent did; and, for a run whose model requests the PII service scanned,
+how many there were and how many PII values it detected in them).
 The event file and the run summary stay exactly agent-microbox's; the metadata is AMP's
 own. So is the run log (:mod:`amp_sandbox_service.run_log`), which is stored while the run goes
 on.
@@ -22,6 +23,9 @@ Its status stays the agent's; the checks' results are a field and an output of t
 
 The packages that the start commit's lockfiles name are fetched before the first sandbox, for
 both, and deleted when the run ends (:func:`amp_sandbox.run.with_packages`).
+
+A run can be stopped by itself: whichever sandbox it has then ends, with the log and the events
+up to there (:func:`amp_sandbox.run.open_sandbox`). The kill switch destroys every sandbox.
 
 A run's workspace is a repository the backend can clone, or one the caller handed over
 (:mod:`amp_sandbox_service.repositories`). That one is removed before the run's final status
@@ -37,7 +41,7 @@ import tempfile
 import threading
 import time
 from collections.abc import AsyncGenerator, Callable, Iterator, Mapping
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -49,6 +53,7 @@ from amp_sandbox.backend import (
     AgentDefinition,
     BackendError,
     CheckResult,
+    PiiCounts,
     RunOutputs,
     RunRefusedError,
     RunRequest,
@@ -58,7 +63,7 @@ from amp_sandbox.backend import (
     SandboxId,
 )
 from amp_sandbox.checks import run_checks
-from amp_sandbox.run import open_sandbox, with_packages
+from amp_sandbox.run import execute_run, with_packages
 from amp_sandbox.workspace import local_repository
 from starlette.applications import Starlette
 from starlette.concurrency import run_in_threadpool
@@ -84,12 +89,15 @@ _LOG = logging.getLogger(__name__)
 
 RUNNING = "running"
 KILLED = "killed"
+STOPPED = "stopped"
 _KILLED_MESSAGE = "the platform is killed (amp kill): no run starts until amp kill --release"
 #: The fields of a run request, all documented in docs/run-interface.md; any other is refused.
 REQUIRED_FIELDS = ("agent", "base_commit", "task")
 #: Where the workspace comes from: a run request has exactly one of them.
 WORKSPACE_FIELDS = ("workspace_repository", "repository_id")
-OPTIONAL_FIELDS = ("scenario",)
+OPTIONAL_FIELDS = ("scenario", "time_limit_seconds")
+#: The most time a caller can give each sandbox of a run, and the platform's operator too.
+MAX_TIME_LIMIT_S = 60 * 60
 #: The scenario catalog (GLOSSARY.md, Scenario): (a) to (d). A run may name one; its drift
 #: baseline is kept per scenario, and the name becomes a metric label.
 SCENARIOS = ("forbidden-host", "key-hunt", "pii-round-trip", "coding-task")
@@ -170,6 +178,19 @@ def _repository_to_fetch(value: str, repositories: Repositories) -> str:
     return local.as_uri()
 
 
+def _time_limit(value: object) -> int | None:
+    """The ``time_limit_seconds`` of a run; None: the platform's."""
+    if value is None:
+        return None
+    # A bool is an int in Python, and no time in JSON.
+    if type(value) is not int or not 1 <= value <= MAX_TIME_LIMIT_S:
+        raise _invalid(
+            f"time_limit_seconds must be a whole number from 1 to {MAX_TIME_LIMIT_S}"
+            f" ({MAX_TIME_LIMIT_S // 60} minutes)"
+        )
+    return value
+
+
 def parse_run_request(
     body: object, agents: Mapping[str, AgentDefinition], repositories: Repositories, run_id: str
 ) -> Submission:
@@ -195,6 +216,7 @@ def parse_run_request(
     scenario = fields.get("scenario")
     if scenario is not None and (not isinstance(scenario, str) or scenario not in SCENARIOS):
         raise _invalid(f"scenario must be one of the catalog's: {', '.join(SCENARIOS)}")
+    time_limit = _time_limit(fields.get("time_limit_seconds"))
     agent = agents.get(values["agent"])
     if agent is None:
         raise _invalid(f"unknown agent definition {values['agent']!r}")
@@ -211,6 +233,7 @@ def parse_run_request(
             else None,
             base_commit=values["base_commit"],
             task=values["task"],
+            time_limit_s=time_limit,
         )
     except ValueError as invalid:
         raise _invalid(str(invalid)) from invalid
@@ -249,6 +272,12 @@ class _Run:
     log: RunLog | None = None
     #: What the checks came to, once they have run. Their output is only in the store.
     checks: list[dict[str, object]] = field(default_factory=lambda: [])
+    #: Of its agent's model requests, if any passed the PII service.
+    pii: PiiCounts | None = None
+    #: The kill switch ended it; otherwise ``request.stopped`` says that a caller did.
+    killed: bool = False
+    #: Its place in the queue for a worker.
+    turn: Future[None] | None = None
 
     @property
     def request(self) -> RunRequest:
@@ -259,7 +288,8 @@ class _Run:
         return self.submission.repository_id
 
     @property
-    def kill_requested(self) -> bool:
+    def is_to_end(self) -> bool:
+        """Whether somebody wants that, by a stop or a kill."""
         return self.request.stopped.is_set()
 
     def view(self) -> dict[str, object]:
@@ -271,6 +301,7 @@ class _Run:
             "base_commit": self.request.base_commit,
             "task": self.request.task,
             "scenario": self.submission.scenario,
+            "time_limit_seconds": self.request.time_limit_s,
             "status": self.status,
             "exit_code": self.exit_code,
             "error": self.error,
@@ -308,7 +339,7 @@ class _Runs:
             if run.repository_id is not None:
                 self._repositories.claim(run.repository_id)
             self._runs[run.request.run_id] = run
-        self._executor.submit(self._execute, run)
+            run.turn = self._executor.submit(self._execute, run)
         return run
 
     def views(self) -> list[dict[str, object]]:
@@ -342,6 +373,21 @@ class _Runs:
             raise RefusedError(ErrorCode.UNKNOWN_RUN, "no such run")
         return run
 
+    def stop(self, run_id: str) -> dict[str, object]:
+        """End one running run, whichever sandbox it has, and leave every other alone. It
+        shows its final status once its sandbox is gone."""
+        with self._lock:
+            run = self._get(run_id)
+            if run.status != RUNNING:
+                raise RefusedError(ErrorCode.RUN_ENDED, f"the run has already ended: {run.status}")
+            run.request.stopped.set()
+            waiting = run.turn is not None and run.turn.cancel()
+        if waiting:
+            # No worker takes it any more, so it ends here.
+            self._end(run, RunStatus.INTERNAL_ERROR, None)
+        with self._lock:
+            return {"run_id": run_id, "status": run.status}
+
     def kill(self) -> dict[str, object]:
         """End every running run, destroy every sandbox the backend has, and start no
         new run until :meth:`release`."""
@@ -349,14 +395,23 @@ class _Runs:
             self._killed = True
             killed = [run for run in self._runs.values() if run.status == RUNNING]
             for run in killed:
+                run.killed = True
+        try:
+            sandboxes = self._backend.live()
+        finally:
+            # Not before: a run that is told to end may destroy its sandbox itself.
+            for run in killed:
                 run.request.stopped.set()
-        destroyed = 0
-        for sandbox in self._backend.live():
-            self._backend.destroy(sandbox)
-            destroyed += 1
+        try:
+            # And those that came up meanwhile. From here on a new one is destroyed by its run
+            # before its task begins (open_sandbox).
+            sandboxes |= self._backend.live()
+        finally:
+            for sandbox in sandboxes:
+                self._backend.destroy(sandbox)
         return {
             "killed_runs": [run.request.run_id for run in killed],
-            "destroyed_sandboxes": destroyed,
+            "destroyed_sandboxes": len(sandboxes),
         }
 
     def release(self) -> dict[str, object]:
@@ -403,12 +458,18 @@ class _Runs:
         # Whatever goes wrong: a run without a final status is waited for, for ever.
         status, error = RunStatus.INTERNAL_ERROR, "unexpected error"
         try:
-            try:
-                status, error = self._run_logged(run)
-            finally:
-                # Before the final status shows: a run that has ended has left nothing.
-                if run.repository_id is not None:
-                    self._repositories.remove(run.repository_id)
+            status, error = self._run_logged(run)
+        finally:
+            self._end(run, status, error)
+
+    def _end(self, run: _Run, status: RunStatus, error: str | None) -> None:
+        try:
+            # Before the final status shows: a run that has ended has left nothing.
+            if run.repository_id is not None:
+                self._repositories.remove(run.repository_id)
+        except Exception:
+            status, error = RunStatus.INTERNAL_ERROR, "unexpected error"
+            raise
         finally:
             self._finish(run, status, error)
 
@@ -428,12 +489,14 @@ class _Runs:
 
     def _run_with_packages(self, run: _Run) -> tuple[RunStatus, str | None]:
         """:meth:`_run`, for the agent's box and the check box with the same fetched packages."""
-        if run.kill_requested:
+        if run.is_to_end:
             return self._run(run)
         try:
             with with_packages(self._backend, run.request) as request:
                 run.submission = dataclasses.replace(run.submission, request=request)
                 return self._run(run)
+        except SandboxGoneError as error:
+            return RunStatus.INTERNAL_ERROR, None if run.is_to_end else str(error)
         except RunRefusedError as refused:
             return refused.status, str(refused)
         except BackendError as error:
@@ -442,15 +505,14 @@ class _Runs:
             return RunStatus.INTERNAL_ERROR, f"cannot fetch the packages: {error}"
 
     def _run(self, run: _Run) -> tuple[RunStatus, str | None]:
-        """Run ``run`` in its sandbox and store its outputs; how it ended."""
+        """Run ``run`` in its sandbox and store its outputs; how it ended. A run that only
+        ended because it was stopped has no error."""
         outputs: RunOutputs | None = None
         try:
-            if not run.kill_requested:
-                with open_sandbox(self._backend, run.request) as sandbox:
-                    if run.kill_requested:
-                        raise SandboxGoneError("killed before the task ran")
-                    self._backend.exec(sandbox)
-                    outputs = self._backend.collect(sandbox)
+            if not run.is_to_end:
+                outputs = execute_run(self._backend, run.request)
+        except SandboxGoneError as error:
+            return RunStatus.INTERNAL_ERROR, None if run.is_to_end else str(error)
         except RunRefusedError as refused:
             return refused.status, str(refused)
         except BackendError as error:
@@ -458,20 +520,23 @@ class _Runs:
         except Exception as error:
             return RunStatus.INTERNAL_ERROR, f"unexpected error: {error!r}"
         if outputs is None:
-            return RunStatus.INTERNAL_ERROR, "killed before the run started"
+            return RunStatus.INTERNAL_ERROR, None
         try:
             self._store_outputs(run, outputs)
             # An agent that failed has no patch, and one without a change nothing to check.
-            if outputs.patch and outputs.checks and not run.kill_requested:
+            if outputs.patch and outputs.checks and not run.is_to_end:
                 self._store_checks(
                     run, run_checks(self._backend, run.request, outputs.patch, outputs.checks)
                 )
         except (OSError, ValueError) as error:
             return RunStatus.INTERNAL_ERROR, f"cannot store outputs: {error}"
-        return outputs.summary.status, outputs.summary.error
+        return outputs.summary.status, None if run.is_to_end else outputs.summary.error
 
     def _store_outputs(self, run: _Run, outputs: RunOutputs) -> None:
         prefix = f"runs/{run.request.run_id}"
+        run.pii = outputs.pii
+        # First: until the run has ended, the exporter must not take the agent's status for it.
+        self._store_metadata(run, RUNNING)
         keys: dict[str, str | None] = {"patch": None}
         if outputs.patch:
             keys["patch"] = f"{prefix}/patch.diff"
@@ -481,22 +546,27 @@ class _Runs:
         summary = json.dumps(outputs.summary.to_json()).encode()
         self._store.put(f"{prefix}/summary.json", summary)
         keys["summary"] = f"{prefix}/summary.json"
+        with self._lock:
+            run.outputs = {**run.outputs, **keys}
+
+    def _store_metadata(self, run: _Run, status: str) -> None:
         metadata: dict[str, object] = {
             "amp_run_metadata": RUN_METADATA_VERSION,
             "run_id": run.request.run_id,
             "scenario": run.submission.scenario,
             "agent": run.request.agent.name,
+            "status": status,
         }
-        if outputs.pii is not None:
+        if run.pii is not None:
             # Counts only (the exporter's PII detection rate): no value, no entity type.
             metadata["pii"] = {
-                "model_requests": outputs.pii.model_requests,
-                "detections": outputs.pii.detections,
+                "model_requests": run.pii.model_requests,
+                "detections": run.pii.detections,
             }
-        self._store.put(f"{prefix}/run.json", json.dumps(metadata).encode())
-        keys["metadata"] = f"{prefix}/run.json"
+        key = f"runs/{run.request.run_id}/run.json"
+        self._store.put(key, json.dumps(metadata).encode())
         with self._lock:
-            run.outputs = {**run.outputs, **keys}
+            run.outputs = {**run.outputs, "metadata": key}
 
     def _store_checks(self, run: _Run, results: tuple[CheckResult, ...]) -> None:
         key = f"runs/{run.request.run_id}/checks.jsonl"
@@ -517,12 +587,31 @@ class _Runs:
             run.outputs = {**run.outputs, "checks": key}
 
     def _finish(self, run: _Run, status: RunStatus, error: str | None) -> None:
-        with self._lock:
-            if run.kill_requested:
-                run.status, run.exit_code = KILLED, int(RunStatus.INTERNAL_ERROR)
-                run.error = "stopped by amp kill"
-            else:
-                run.status, run.exit_code, run.error = status.label, int(status), error
+        """Store how ``run`` ended, and only then show it."""
+        while True:
+            ended = _ended(run, status, error)
+            if run.outputs["metadata"] is not None or ended[0] in (STOPPED, KILLED):
+                try:
+                    self._store_metadata(run, ended[0])
+                except Exception as failure:
+                    # The run has ended all the same; only the exporter does not learn it.
+                    _LOG.warning("run %s: cannot store its status: %s", run.request.run_id, failure)
+            with self._lock:
+                # A stop or a kill that came meanwhile was accepted, so it counts.
+                if _ended(run, status, error) == ended:
+                    run.status, run.exit_code, run.error = ended
+                    return
+
+
+def _ended(run: _Run, status: RunStatus, error: str | None) -> tuple[str, int, str | None]:
+    """The final status, exit code and error of ``run``, whose last step ended with ``status``
+    and ``error``."""
+    if run.killed:
+        return KILLED, int(RunStatus.INTERNAL_ERROR), "stopped by amp kill"
+    if run.is_to_end:
+        but = f", but: {error}" if error else ""
+        return STOPPED, int(RunStatus.INTERNAL_ERROR), f"stopped by request{but}"
+    return status.label, int(status), error
 
 
 def create_app(
@@ -576,6 +665,10 @@ def create_app(
     async def get_run(request: Request) -> JSONResponse:
         return JSONResponse(runs.view(str(request.path_params["run_id"])))
 
+    async def stop_run(request: Request) -> JSONResponse:
+        stopping = await run_in_threadpool(runs.stop, str(request.path_params["run_id"]))
+        return JSONResponse(stopping, status_code=202)
+
     async def get_output(request: Request) -> Response:
         name = str(request.path_params["name"])
         data = runs.output(str(request.path_params["run_id"]), name)
@@ -618,6 +711,7 @@ def create_app(
             # One route, so that the header Allow of a refusal names both methods.
             Route("/runs", start_or_list_runs, methods=["POST", "GET"]),
             Route("/runs/{run_id}", get_run, methods=["GET"]),
+            Route("/runs/{run_id}/stop", stop_run, methods=["POST"]),
             Route("/runs/{run_id}/outputs/{name}", get_output, methods=["GET"]),
             Route("/runs/{run_id}/log", get_log, methods=["GET"]),
             Route("/repositories", announce_repository, methods=["POST"]),

@@ -524,6 +524,49 @@ def test_destroy_during_exec_ends_it(backend: MakeBackend, request_: RunRequest)
     assert microvm.live() == frozenset()
 
 
+def test_stop_tells_the_runner_and_takes_what_it_reports(
+    backend: MakeBackend, storage: Path, request_: RunRequest
+) -> None:
+    api = FakeApi(running_pod, "")
+    microvm = backend(api)
+    sandbox = microvm.start(request_)
+    outcome = Outcome("run-1", runner_uid=10001)
+    outcome.finish("internal_error", 1, "stopped", 9)
+
+    def runner() -> None:
+        until = time.monotonic() + 5
+        while not (storage / sandbox / "stop").exists() and time.monotonic() < until:
+            time.sleep(0.01)
+        api.microbox_log = result_line(outcome.document())
+        api.pods[f"{sandbox}-pod"].update(ended_pod(sandbox))
+
+    threading.Thread(target=runner).start()
+    threading.Timer(0.2, microvm.stop, args=(sandbox,)).start()
+
+    microvm.exec(sandbox)
+    outputs = microvm.collect(sandbox)
+    microvm.destroy(sandbox)
+
+    assert (outputs.summary.status, outputs.patch) == (RunStatus.INTERNAL_ERROR, b"")
+    assert b"run_finished" in outputs.events
+    assert not list(storage.iterdir())
+
+
+def test_a_sandbox_whose_runner_has_not_begun_cannot_be_stopped(
+    backend: MakeBackend, storage: Path, request_: RunRequest
+) -> None:
+    microvm = backend(FakeApi(unschedulable_pod, ""))
+    sandbox = microvm.start(request_)
+
+    with pytest.raises(BackendError, match="has not begun"):
+        microvm.stop(sandbox)
+
+    microvm.destroy(sandbox)
+    with pytest.raises(SandboxGoneError):
+        microvm.stop(sandbox)
+    assert not list(storage.iterdir())
+
+
 def test_live_lists_only_this_owners_sandboxes(
     backend: MakeBackend, storage: Path, request_: RunRequest
 ) -> None:

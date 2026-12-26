@@ -79,8 +79,8 @@ DEFAULT_LIMITS: Mapping[str, int] = {"vcpus": 2, "memory_mib": 4096, "disk_mib":
 _RESERVED = {
     "packages": "it will list packages that may run their scripts online, each with a reason;"
     " until then no package does, so remove it",
-    "limits.wall_clock": "a repository cannot set the time limit yet: every run has the"
-    " platform's, so remove it",
+    "limits.wall_clock": "a repository cannot set the time limit: whoever starts a run does"
+    " (amp run --time-limit), so remove it",
 }
 #: What a lockfile AMP can read is called, and the toolchain that installs its packages.
 LOCKFILES: Mapping[str, str] = {
@@ -134,6 +134,7 @@ class MicroboxPolicy:
 
     text: str = ""
     sets_limits: bool = False
+    sets_wall_clock: bool = False
 
 
 @dataclass(frozen=True)
@@ -237,7 +238,12 @@ def read_microbox_policy(git_dir: Path, commit: str) -> MicroboxPolicy:
                 f"`{_shown_key(key, value)}` is refused: {why}. A repository has no say in its"
                 " own isolation"
             )
-    return MicroboxPolicy(text, sets_limits="limits" in policy)
+    limits = policy.get("limits")
+    return MicroboxPolicy(
+        text,
+        sets_limits="limits" in policy,
+        sets_wall_clock=isinstance(limits, dict) and "wall_clock" in limits,
+    )
 
 
 def _shown_key(key: str, value: object) -> str:

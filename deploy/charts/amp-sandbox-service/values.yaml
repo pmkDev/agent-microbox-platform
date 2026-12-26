@@ -13,6 +13,7 @@ port: 8080
 # runs under wrangler dev on the node) or microvm (full mode: agent-microbox in one Job per
 # run in namespace amp-runs; docs/microvm-backend.md).
 backend: fake
+# The time limit of a run whose caller names none (amp run --time-limit), at most 3600.
 wallClockLimitSeconds: 1800
 
 # The run store's volume (templates/persistentvolumeclaim.yaml). An empty class is the

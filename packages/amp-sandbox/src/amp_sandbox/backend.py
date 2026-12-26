@@ -3,9 +3,9 @@
 A backend runs one run in one sandbox through four steps: ``start`` creates the
 sandbox with the workspace at the base commit, ``exec`` runs the task as the agent,
 ``collect`` returns the run's outputs (patch, event file, run summary) and
-``destroy`` removes the sandbox. The microVM backend (agent-microbox in a
-Kubernetes Job) and the container backend (a Cloudflare Sandbox SDK Worker) both
-implement it; the fake backend stands in for them in T1.
+``destroy`` removes the sandbox. ``stop`` ends the task early. The microVM backend
+(agent-microbox in a Kubernetes Job) and the container backend (a Cloudflare Sandbox SDK
+Worker) both implement it; the fake backend stands in for them in T1.
 
 The outputs have the shape agent-microbox gives them: the event file is JSONL in
 microbox's event schema, the run summary carries microbox's status names and exit
@@ -122,8 +122,11 @@ class RunRequest:
     ``fetch_packages``. :func:`amp_sandbox.run.with_packages` puts them here, once for a run, so
     that its check box gets the ones its agent had.
 
-    ``stopped`` is set when the run is to end. ``destroy`` ends whatever has a sandbox;
-    this ends what a backend does before there is one.
+    ``time_limit_s`` bounds the sandbox instead of the backend's ``wall_clock_limit_s``; a run's
+    check box has the same limit once more.
+
+    ``stopped`` is set when the run is to end, at whichever step it is: a backend ends what it
+    does before there is a sandbox, and :func:`amp_sandbox.run.open_sandbox` ends that one.
     """
 
     run_id: str
@@ -134,6 +137,7 @@ class RunRequest:
     workspace_bundle: Path | None = None
     patch: bytes | None = None
     packages: PackagesId | None = None
+    time_limit_s: float | None = None
     stopped: threading.Event = field(default_factory=threading.Event, compare=False, repr=False)
 
     def __post_init__(self) -> None:
@@ -242,6 +246,10 @@ class SandboxGoneError(BackendError):
     """The sandbox was destroyed (for example by ``amp kill``) while it was in use."""
 
 
+#: How the summary and the event file of a sandbox say that ``stop`` ended its task.
+STOPPED_MESSAGE = "stopped before the task had ended"
+
+
 class SandboxBackend(Protocol):
     """A place to run runs. Every method may raise :class:`BackendError`."""
 
@@ -265,6 +273,11 @@ class SandboxBackend(Protocol):
         """Delete fetched packages. Idempotent."""
         ...
 
+    @property
+    def wall_clock_limit_s(self) -> float:
+        """How long a sandbox may take when its request has no ``time_limit_s``."""
+        ...
+
     def start(self, request: RunRequest) -> SandboxId:
         """Create a sandbox holding the workspace at the base commit.
 
@@ -285,6 +298,14 @@ class SandboxBackend(Protocol):
 
     def collect(self, sandbox: SandboxId) -> RunOutputs:
         """Return the run's patch, event file and run summary."""
+        ...
+
+    def stop(self, sandbox: SandboxId) -> None:
+        """End the task, and leave the sandbox. ``exec`` then returns, and ``collect`` has the
+        events so far, a summary with ``internal_error``, as agent-microbox ends a run whose
+        box is stopped, and no patch. Raises BackendError when it cannot: there is no such
+        sandbox, or its task has not begun. Safe during ``exec``, and without effect after it.
+        """
         ...
 
     def destroy(self, sandbox: SandboxId) -> None:
