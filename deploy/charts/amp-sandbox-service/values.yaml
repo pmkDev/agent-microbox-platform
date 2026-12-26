@@ -16,6 +16,7 @@ backend: fake
 # The commit of AMP that ./setup installs from, for each run's factory state
 # (docs/run-interface.md, Factory state). Empty: not known.
 ampCommit: ""
+# The time limit of a run whose caller names none (amp run --time-limit), at most 3600.
 wallClockLimitSeconds: 1800
 
 # The run store's volume (templates/persistentvolumeclaim.yaml). An empty class is the

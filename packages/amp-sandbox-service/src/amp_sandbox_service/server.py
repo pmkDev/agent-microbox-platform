@@ -28,7 +28,7 @@ from amp_sandbox.microvm import (
 )
 
 from amp_sandbox_service.agents import ConfigError
-from amp_sandbox_service.app import create_app
+from amp_sandbox_service.app import MAX_TIME_LIMIT_S, create_app
 from amp_sandbox_service.run_log import PiiServiceRunLog
 from amp_sandbox_service.storage import FilesystemObjectStore
 
@@ -87,12 +87,20 @@ def main(argv: list[str] | None = None) -> None:
         help="the commit of AMP this service was installed from, for each run's factory state"
         " (./setup names it; a suffix +changes says that the checkout had uncommitted changes)",
     )
-    parser.add_argument("--wall-clock-limit", type=float, default=1800.0, help="seconds")
+    parser.add_argument(
+        "--wall-clock-limit",
+        type=float,
+        default=1800.0,
+        metavar="SECONDS",
+        help="the time limit of a run that asks for none",
+    )
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8080)
     args = parser.parse_args(argv)
     if (args.pii_service is None) != (args.pii_token_file is None):
         parser.error("--pii-service and --pii-token-file go together")
+    if not 1 <= args.wall_clock_limit <= MAX_TIME_LIMIT_S:
+        parser.error(f"--wall-clock-limit must be from 1 to {MAX_TIME_LIMIT_S} seconds")
     run_log = PiiServiceRunLog(args.pii_service, args.pii_token_file) if args.pii_service else None
     backend: SandboxBackend
     if args.backend == "container":

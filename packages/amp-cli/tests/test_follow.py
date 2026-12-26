@@ -98,7 +98,10 @@ class Run:
         )
 
     def end(self) -> None:
+        """Returns when it has ended: whoever follows it from now on gets its whole log at once,
+        and not in the pieces in which the service happened to read it."""
         self._gate.touch()
+        assert soon(lambda: self.client.get(f"/v1/runs/{self.id}").json()["status"] != "running")
 
 
 @pytest.fixture

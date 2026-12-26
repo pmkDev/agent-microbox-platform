@@ -252,6 +252,9 @@ class RunMetadata:
     run_id: str
     scenario: str | None
     pii: PiiCounts | None = None
+    #: The run's status as the run interface shows it, which can differ from its agent's in
+    #: agent-microbox's outputs. None in metadata written before AMP recorded it.
+    status: str | None = None
 
 
 def parse_run_metadata(data: bytes) -> RunMetadata:
@@ -282,9 +285,10 @@ def parse_run_metadata(data: bytes) -> RunMetadata:
         not isinstance(scenario, str) or not _SCENARIO.fullmatch(scenario)
     ):
         _reject(RejectReason.INVALID_RECORD, f"{where}: scenario is not a short lower-case name")
+    status = _str(record, "status", where) if "status" in record else None
     pii = record.get("pii")
     if pii is None:
-        return RunMetadata(run_id, scenario)
+        return RunMetadata(run_id, scenario, status=status)
     if not isinstance(pii, dict):
         _reject(RejectReason.INVALID_RECORD, f"{where}: pii is not an object")
     counts = cast(dict[str, object], pii)
@@ -292,4 +296,4 @@ def parse_run_metadata(data: bytes) -> RunMetadata:
     detections = _count(counts, "detections", f"{where}, pii")
     if requests == 0 or requests > _MAX_COUNT or detections > _MAX_COUNT:
         _reject(RejectReason.INVALID_RECORD, f"{where}: pii counts out of range")
-    return RunMetadata(run_id, scenario, PiiCounts(requests, detections))
+    return RunMetadata(run_id, scenario, PiiCounts(requests, detections), status)

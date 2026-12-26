@@ -34,6 +34,7 @@ from pathlib import Path
 from amp_sandbox.backend import (
     DUMMY_MODEL_KEY,
     EVENT_SCHEMA_VERSION,
+    STOPPED_MESSAGE,
     BackendError,
     CheckResult,
     DenialCounts,
@@ -123,6 +124,7 @@ class _Sandbox:
     request: RunRequest
     root: Path
     started: float
+    limit_s: float
     events: list[dict[str, object]] = field(default_factory=lambda: [])
     config: RepositoryConfig = field(default_factory=RepositoryConfig)
     #: Set in a check box.
@@ -130,6 +132,7 @@ class _Sandbox:
     exec_result: ExecResult | None = None
     lock: threading.Lock = field(default_factory=threading.Lock)
     process: subprocess.Popen[bytes] | None = None
+    stopped: bool = False
     destroyed: bool = False
 
     @property
@@ -188,14 +191,15 @@ class FakeBackend:
         self._toolchains = dict(toolchains or {})
         # Held the way the key proxy holds it: never given to a sandbox.
         self._model_credential = model_credential
-        self._wall_clock_limit_s = wall_clock_limit_s
+        self.wall_clock_limit_s = wall_clock_limit_s
         self._sandboxes: dict[SandboxId, _Sandbox] = {}
         self._lock = threading.Lock()
 
     def start(self, request: RunRequest) -> SandboxId:
         sandbox_id = SandboxId(f"fake-{uuid.uuid4().hex}")
         root = Path(tempfile.mkdtemp(prefix="amp-fake-sandbox-"))
-        box = _Sandbox(request=request, root=root, started=time.monotonic())
+        limit_s = request.time_limit_s or self.wall_clock_limit_s
+        box = _Sandbox(request=request, root=root, started=time.monotonic(), limit_s=limit_s)
         try:
             self._check_out(box)
             box.config = self._config(box)
@@ -247,7 +251,7 @@ class FakeBackend:
             command = ("/bin/sh", "-c", box.request.task)
             env["ANTHROPIC_API_KEY"] = DUMMY_MODEL_KEY
         else:
-            command = box.checks.script(check_seconds(self._wall_clock_limit_s))
+            command = box.checks.script(check_seconds(box.limit_s))
         try:
             with box.lock:
                 if box.destroyed:
@@ -260,7 +264,7 @@ class FakeBackend:
                 )
             process = box.process
             try:
-                exit_code: int | None = process.wait(timeout=self._wall_clock_limit_s)
+                exit_code: int | None = process.wait(timeout=box.limit_s)
                 limit_reached = False
             except subprocess.TimeoutExpired:
                 _kill_group(process)
@@ -270,10 +274,10 @@ class FakeBackend:
             proxy.server_close()
         if box.destroyed:
             raise SandboxGoneError(f"sandbox {sandbox} was destroyed during exec")
+        if box.stopped:
+            exit_code, limit_reached = None, False
         if limit_reached:
-            box.record(
-                "limit_reached", limit="wall_clock", limit_ms=int(self._wall_clock_limit_s * 1000)
-            )
+            box.record("limit_reached", limit="wall_clock", limit_ms=int(box.limit_s * 1000))
         box.exec_result = ExecResult(exit_code=exit_code, limit_reached=limit_reached)
         return box.exec_result
 
@@ -284,9 +288,11 @@ class FakeBackend:
             raise BackendError(f"sandbox {sandbox} has not run its task")
         patch = b""
         results: tuple[CheckResult, ...] = ()
-        if result.limit_reached:
+        if box.stopped:
+            status, error = RunStatus.INTERNAL_ERROR, STOPPED_MESSAGE
+        elif result.limit_reached:
             status = RunStatus.LIMIT_REACHED
-            error = f"wall-clock limit of {int(self._wall_clock_limit_s * 1000)} ms reached"
+            error = f"wall-clock limit of {int(box.limit_s * 1000)} ms reached"
         elif result.exit_code != 0:
             status = RunStatus.AGENT_FAILED
             error = f"the agent exited with code {result.exit_code}"
@@ -319,6 +325,16 @@ class FakeBackend:
             checks=box.config.checks,
             check_results=results,
         )
+
+    def stop(self, sandbox: SandboxId) -> None:
+        box = self._get(sandbox)
+        with box.lock:
+            if box.exec_result is not None:
+                return
+            if box.process is None:
+                raise BackendError(f"sandbox {sandbox} has not begun its task")
+            box.stopped = True
+        _kill_group(box.process)
 
     def destroy(self, sandbox: SandboxId) -> None:
         with self._lock:
