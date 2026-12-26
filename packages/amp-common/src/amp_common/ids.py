@@ -11,7 +11,9 @@ from datetime import UTC, datetime
 
 #: A run id as agent-microbox and the sandbox service make it: the run's UTC start second
 #: and 64 random bits, ``20261220T093005Z-0123456789abcdef``.
-RUN_ID = re.compile(r"\d{8}T\d{6}Z-[0-9a-f]{16}")
+RUN_ID = re.compile(r"\d{8}T\d{6}Z-[0-9a-f]{16}", re.ASCII)
+
+_STARTED = "%Y%m%dT%H%M%SZ"
 
 #: A session id the PII service and the RAG agent accept: a run id (``X-Run-Id``) or a
 #: chat session (``X-Amp-Session``, the RAG agent's ``session``).
@@ -25,4 +27,14 @@ DUMMY_CREDENTIAL = "dummy-secret-0000"
 def new_run_id(now: datetime | None = None) -> str:
     """A new run id (:data:`RUN_ID`), started at ``now`` (default: the current time)."""
     moment = (now or datetime.now(UTC)).astimezone(UTC)
-    return f"{moment:%Y%m%dT%H%M%SZ}-{secrets.token_hex(8)}"
+    return f"{moment:{_STARTED}}-{secrets.token_hex(8)}"
+
+
+def started_at(run_id: str) -> datetime | None:
+    """The second in which the run ``run_id`` was started; None when this is no run's id."""
+    if RUN_ID.fullmatch(run_id) is None:
+        return None
+    try:
+        return datetime.strptime(run_id.partition("-")[0], _STARTED).replace(tzinfo=UTC)
+    except ValueError:
+        return None

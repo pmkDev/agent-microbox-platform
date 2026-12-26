@@ -12,6 +12,7 @@ service before it serves anything (exit 2), so the deployment fails.
 import argparse
 import signal
 import sys
+from datetime import timedelta
 from pathlib import Path
 
 import uvicorn
@@ -37,6 +38,10 @@ _FAKE_MODEL_CREDENTIAL = DUMMY_CREDENTIAL
 #: How long open requests may go on once the service is told to end. Kubernetes gives it 30
 #: seconds, in which it also has to end its runs.
 _OPEN_REQUESTS_S = 5
+
+
+#: The longest time to keep large outputs, about a hundred years; 0 is for ever.
+_MAX_KEEP_DAYS = 36_500
 
 
 def _end(_signal: int, _frame: object) -> None:
@@ -94,6 +99,14 @@ def main(argv: list[str] | None = None) -> None:
         metavar="SECONDS",
         help="the time limit of a run that asks for none",
     )
+    parser.add_argument(
+        "--keep-outputs-days",
+        type=int,
+        default=90,
+        metavar="DAYS",
+        help="how old a run gets before its patch, its log and what its checks printed are"
+        " deleted, for good; its other outputs stay. 0 keeps everything",
+    )
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8080)
     args = parser.parse_args(argv)
@@ -101,6 +114,8 @@ def main(argv: list[str] | None = None) -> None:
         parser.error("--pii-service and --pii-token-file go together")
     if not 1 <= args.wall_clock_limit <= MAX_TIME_LIMIT_S:
         parser.error(f"--wall-clock-limit must be from 1 to {MAX_TIME_LIMIT_S} seconds")
+    if not 0 <= args.keep_outputs_days <= _MAX_KEEP_DAYS:
+        parser.error(f"--keep-outputs-days must be from 0 (for ever) to {_MAX_KEEP_DAYS}")
     run_log = PiiServiceRunLog(args.pii_service, args.pii_token_file) if args.pii_service else None
     backend: SandboxBackend
     if args.backend == "container":
@@ -142,6 +157,7 @@ def main(argv: list[str] | None = None) -> None:
             handover=args.handover_dir,
             run_log=run_log,
             amp_commit=args.amp_commit,
+            keep_outputs=timedelta(days=args.keep_outputs_days) or None,
         )
     except ConfigError as error:
         parser.exit(2, f"amp-sandbox-service: {error}\n")

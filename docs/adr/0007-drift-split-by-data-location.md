@@ -34,3 +34,5 @@ Rejected: a 7-day baseline for behavioral drift. On a machine that is off for da
 - Consequences: the baselines survive Prometheus and exporter restarts and are counted in runs, as decided; the rules stay small and are tested with `promtool test rules`; the exporter rereads every stored run on each refresh, and the run store grows without bound (docs/limits.md).
 
 Note, 2026-12-23: Prometheus keeps its data on a volume since [ticket #61](https://github.com/pmkDev/agent-microbox-platform/issues/61), for 7 days. The decision stands: the baselines are counted in runs, over more than that.
+
+Note, 2026-12-26: since [ticket #60](https://github.com/pmkDev/agent-microbox-platform/issues/60) old runs lose their large outputs, so the run store no longer grows with those. The decision stands: the event files that the baselines need stay for ever ([limits](../limits.md)).

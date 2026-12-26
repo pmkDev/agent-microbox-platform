@@ -3,6 +3,8 @@
 # the fake one otherwise.
 backend: {{ .Values.sandbox.backend | quote }}
 ampCommit: {{ .Values.ampCommit | default "" | quote }}
+runStore:
+  keepOutputsDays: {{ .Values.runStore.keepOutputsDays }}
 worker:
   address: {{ .Values.sandbox.workerAddress | quote }}
   tokenDigest: {{ .Values.sandbox.workerTokenDigest | default "" | quote }}

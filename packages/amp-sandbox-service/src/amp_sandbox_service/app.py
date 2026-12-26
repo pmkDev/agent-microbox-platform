@@ -28,6 +28,9 @@ A run can be stopped by itself: its package fetch ends, or whichever sandbox it 
 log and the events up to there (:func:`amp_sandbox.run.open_sandbox`). The kill switch destroys
 every sandbox.
 
+A run's large outputs are deleted once it is old, and never while it goes on
+(:mod:`amp_sandbox_service.retention`).
+
 A run's workspace is a repository the backend can clone, or one the caller handed over
 (:mod:`amp_sandbox_service.repositories`). That one is removed before the run's final status
 shows. A service that starts destroys the sandboxes and removes the repositories that one
@@ -45,6 +48,7 @@ from collections.abc import AsyncGenerator, Callable, Iterator, Mapping
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
+from datetime import timedelta
 from pathlib import Path
 from typing import cast
 
@@ -85,6 +89,15 @@ from amp_sandbox_service.interface import (
     refuse,
 )
 from amp_sandbox_service.repositories import REPOSITORY_TTL_S, Repositories
+from amp_sandbox_service.retention import (
+    CHECKS_FILE,
+    CLEANUP_INTERVAL_S,
+    PATCH_FILE,
+    Cleanup,
+    Removal,
+    find_removal,
+    remove_large_outputs,
+)
 from amp_sandbox_service.run_log import ModelTraffic, RunLog, collecting, start_of
 from amp_sandbox_service.storage import ObjectStore
 from amp_sandbox_service.upstream import Upstream, read_upstream
@@ -274,6 +287,8 @@ class _Run:
             FACTORY_STATE: None,
         }
     )
+    #: Its large outputs, once they are too old.
+    removal: Removal | None = None
     #: From the moment a worker takes the run.
     log: RunLog | None = None
     #: What the checks came to, once they have run. Their output is only in the store.
@@ -306,6 +321,9 @@ class _Run:
         """Whether somebody wants that, by a stop or a kill."""
         return self.request.stopped.is_set()
 
+    def is_removed(self, output: str) -> bool:
+        return self.removal is not None and output in self.removal.outputs
+
     def view(self) -> dict[str, object]:
         return {
             "run_id": self.request.run_id,
@@ -320,8 +338,42 @@ class _Run:
             "exit_code": self.exit_code,
             "error": self.error,
             "checks": list(self.checks),
-            "outputs": dict(self.outputs),
+            "outputs": {
+                name: None if self.is_removed(name) else key for name, key in self.outputs.items()
+            },
+            "outputs_removed_at": None if self.removal is None else self.removal.at,
         }
+
+
+def _output_removed(removal: Removal, name: str) -> RefusedError:
+    return RefusedError(
+        ErrorCode.OUTPUT_REMOVED,
+        f"the run's {name} was removed on {removal.at}, because the platform keeps large outputs"
+        " for a limited time only",
+        removed_at=removal.at,
+    )
+
+
+def _unknown_run(removal: Removal | None) -> RefusedError:
+    if removal is None:
+        return RefusedError(ErrorCode.UNKNOWN_RUN, "no such run")
+    return RefusedError(
+        ErrorCode.UNKNOWN_RUN,
+        "the service has started again since this run and no longer has it; the run's large"
+        f" outputs were removed on {removal.at}",
+    )
+
+
+def _unless_removed[T](run: _Run, name: str, read: Callable[[], T]) -> T:
+    """What ``read`` reads of ``run``'s output ``name``; refused once that is removed, also if
+    it goes just now."""
+    if not run.is_removed(name):
+        try:
+            return read()
+        except KeyError:
+            if not run.is_removed(name):
+                raise
+    raise _output_removed(cast(Removal, run.removal), name)
 
 
 class _Runs:
@@ -376,35 +428,63 @@ class _Runs:
     def output(self, run_id: str, name: str) -> bytes | Iterator[bytes]:
         """A stored output of a run; refused when there is no such run or output."""
         with self._lock:
-            if run_id not in self._runs and name == FACTORY_STATE:
-                return self._stored_factory_state(run_id)
-            run = self._get(run_id)
+            run = self._runs.get(run_id)
+            if run is None:
+                return self._output_of_an_earlier_service(run_id, name)
             key = run.outputs.get(name) if name in _OUTPUT_TYPES else None
         if key is None:
             raise RefusedError(ErrorCode.UNKNOWN_OUTPUT, "the run has no such output")
-        if name == "log" and run.log is not None:
-            return run.log.chunks()
-        return self._store.get(key)
 
-    def _stored_factory_state(self, run_id: str) -> bytes:
-        """Of a run that a service before this one had: its record stays."""
-        if RUN_ID.fullmatch(run_id):
+        def read() -> bytes | Iterator[bytes]:
+            if name == "log" and run.log is not None:
+                return run.log.chunks()
+            return self._store.get(key)
+
+        return _unless_removed(run, name, read)
+
+    def remove_large_outputs(self, run_id: str) -> bool:
+        """Delete the large outputs of a stored run; False while it goes on. A run that this
+        service does not have goes on nowhere: it ended with the service before."""
+        with self._lock:
+            run = self._runs.get(run_id)
+            if run is not None and run.status == RUNNING:
+                return False
+
+        def say(removal: Removal) -> None:
+            if run is not None:
+                with self._lock:
+                    run.removal = removal
+
+        # An ended run stays one, so from here on nothing writes to it.
+        remove_large_outputs(self._store, run_id, say)
+        return True
+
+    def _output_of_an_earlier_service(self, run_id: str, name: str) -> bytes:
+        """This service does not have the run. But a run's record of what it ran with stays, and
+        so does the one of what was removed."""
+        if name == FACTORY_STATE and RUN_ID.fullmatch(run_id):
             try:
                 return self._store.get(factory_state_key(run_id))
             except KeyError:
                 pass
-        raise RefusedError(ErrorCode.UNKNOWN_RUN, "no such run")
+        removal = find_removal(self._store, run_id)
+        if removal is not None and name in _OUTPUT_TYPES and name in removal.outputs:
+            raise _output_removed(removal, name)
+        raise _unknown_run(removal)
 
     def log(self, run_id: str, start: int) -> bytes:
         """The run's log from the sequence number ``start`` on, as far as it goes by now."""
         with self._lock:
-            log = self._get(run_id).log
-        return b"" if log is None else log.read(start)
+            run = self._runs.get(run_id)
+            if run is None:
+                return self._output_of_an_earlier_service(run_id, "log")
+            log = run.log
+        return b"" if log is None else _unless_removed(run, "log", lambda: log.read(start))
 
     def _get(self, run_id: str) -> _Run:
         run = self._runs.get(run_id)
         if run is None:
-            raise RefusedError(ErrorCode.UNKNOWN_RUN, "no such run")
+            raise _unknown_run(find_removal(self._store, run_id))
         return run
 
     def stop(self, run_id: str) -> dict[str, object]:
@@ -579,8 +659,8 @@ class _Runs:
         self._store_metadata(run, RUNNING)
         keys: dict[str, str | None] = {"patch": None}
         if outputs.patch:
-            keys["patch"] = f"{prefix}/patch.diff"
-            self._store.put(f"{prefix}/patch.diff", outputs.patch)
+            keys["patch"] = f"{prefix}/{PATCH_FILE}"
+            self._store.put(f"{prefix}/{PATCH_FILE}", outputs.patch)
         self._store.put(f"{prefix}/events.jsonl", outputs.events)
         keys["events"] = f"{prefix}/events.jsonl"
         summary = json.dumps(outputs.summary.to_json()).encode()
@@ -609,7 +689,7 @@ class _Runs:
             run.outputs = {**run.outputs, "metadata": key}
 
     def _store_checks(self, run: _Run, results: tuple[CheckResult, ...]) -> None:
-        key = f"runs/{run.request.run_id}/checks.jsonl"
+        key = f"runs/{run.request.run_id}/{CHECKS_FILE}"
         facts = [_facts(result) for result in results]
         entries = [
             {
@@ -686,6 +766,8 @@ def create_app(
     repository_ttl_s: float = REPOSITORY_TTL_S,
     run_log: ModelTraffic | None = None,
     amp_commit: str = "",
+    keep_outputs: timedelta | None = None,
+    cleanup_interval_s: float = CLEANUP_INTERVAL_S,
 ) -> Starlette:
     """The sandbox service. Agent definitions come only from ``agents_file``. The key
     proxy's active upstream is read from ``upstream_dir`` on every request for it and at each
@@ -693,7 +775,8 @@ def create_app(
     the hand-over storage, a directory whose whole content is this service's and is removed
     at its start and end; without one, a temporary directory. ``run_log`` is where the run
     logs' entries about the model traffic come from; without one, each log says that they are
-    missing. ``amp_commit`` is the commit of AMP that ``./setup`` installed this service from."""
+    missing. ``amp_commit`` is the commit of AMP that ``./setup`` installed this service from.
+    A run's large outputs are deleted once it is older than ``keep_outputs``; None: never."""
     agents = load_agent_definitions(agents_file)
     temporary = tempfile.TemporaryDirectory(prefix="amp-handover-") if handover is None else None
     repositories = Repositories(
@@ -759,9 +842,18 @@ def create_app(
     @asynccontextmanager
     async def lifespan(_: Starlette) -> AsyncGenerator[None]:
         await run_in_threadpool(runs.clear_leftovers)
+        cleanup = (
+            None
+            if keep_outputs is None
+            else Cleanup(store, keep_outputs, runs.remove_large_outputs, cleanup_interval_s)
+        )
+        if cleanup is not None:
+            cleanup.start()
         try:
             yield
         finally:
+            if cleanup is not None:
+                await run_in_threadpool(cleanup.end)
             await run_in_threadpool(runs.shutdown)
             if temporary is not None:
                 temporary.cleanup()

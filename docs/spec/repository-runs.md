@@ -198,7 +198,7 @@ The run log has two sources, both outside the agent's control, joined into one r
 - A run's folder holds patch, check results, check output, run log, denial events, summary and factory state. It lies on persistent storage on the host.
 - Prometheus and Langfuse get persistent storage too, so metrics and traces survive a restart.
 - The factory state holds: the commit of AMP's configuration, the microbox version, the digests of agent image and toolchain bundles, the model, the agent definition, the skills and the start commit.
-- Small facts (summary, check results, factory state) are kept forever. Patch, logs and check output are deleted after 90 days; the time is a setting.
+- Small facts (summary, check results, factory state) are kept forever. Patch, logs and check output are deleted after 90 days; the time is a setting. The denial events are kept too (added 2026-12-26, ticket #60): the exporter's counters and drift baselines are computed from them.
 - Applying a patch happens on the developer's machine with hooks disabled (INV-33), on a new branch from the start commit, in a temporary bare repository without files, so the current checkout is never touched (corrected 2026-12-25, ticket #62: a separate worktree was planned, but checking files out there would run the developer's own filters on the agent's patch).
 
 ### Cache

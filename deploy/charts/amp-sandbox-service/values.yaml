@@ -24,6 +24,10 @@ wallClockLimitSeconds: 1800
 runStore:
   size: 1Gi
   storageClassName: ""
+  # How old a run gets before its patch, its log and what its checks printed are deleted, for
+  # good (docs/sandbox-service.md, What stays of a run); at most 36500. 0 keeps everything.
+  # ./setup --keep-outputs sets it.
+  keepOutputsDays: 90
 
 # The container backend's Worker. ./setup --mode lite sets these (deploy/lite.sh).
 worker:
