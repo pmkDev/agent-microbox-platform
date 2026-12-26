@@ -89,6 +89,7 @@ class Box:
     """A backend whose check box ends as told."""
 
     max_bundle_bytes = 1
+    wall_clock_limit_s = 60.0
 
     def __init__(self, ends: RunOutputs | Exception) -> None:
         self._ends = ends
@@ -106,6 +107,8 @@ class Box:
     def collect(self, sandbox: SandboxId) -> RunOutputs:
         assert isinstance(self._ends, RunOutputs)
         return self._ends
+
+    def stop(self, sandbox: SandboxId) -> None: ...
 
     def destroy(self, sandbox: SandboxId) -> None: ...
 
@@ -176,4 +179,4 @@ def test_a_kill_that_comes_while_the_box_starts_ends_it_before_its_checks() -> N
     [result] = run_checks(KilledAtStart(outputs(RunStatus.SUCCEEDED)), request, b"patch", (TEST,))
 
     assert result.status is CheckStatus.ERROR
-    assert "killed" in (result.error or "")
+    assert "before the task ran" in (result.error or "")

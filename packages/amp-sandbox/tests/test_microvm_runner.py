@@ -460,6 +460,106 @@ def test_limits_reach_microbox_as_its_project_policy_and_the_patch_fits_the_star
     assert document["patch"] != ""
 
 
+HOUR = {"value": "3600s", "reason": "the run's time limit, set when it was started"}
+TOOLCHAIN = '[toolchains.node]\nversion = "22.24.0"\nreason = "tests"\n'
+
+
+@pytest.mark.parametrize(
+    ("files", "limits"),
+    [
+        pytest.param({}, {"wall_clock": HOUR}, id="no-policy"),
+        pytest.param({"microbox": TOOLCHAIN}, {"wall_clock": HOUR}, id="no-limits"),
+        pytest.param(
+            {"microbox": f'[limits]\nidle = "2m"\n{TOOLCHAIN}'},
+            {"idle": "2m", "wall_clock": HOUR},
+            id="limits-of-the-policy",
+        ),
+        pytest.param(
+            {"amp": "[limits]\nvcpus = 1\n"}, {"vcpus": 1, "wall_clock": HOUR}, id="with-limits"
+        ),
+    ],
+)
+def test_microbox_lets_the_agent_work_for_as_long_as_a_longer_time_limit_says(
+    tmp_path: Path,
+    configured: Configured,
+    microbox: Path,
+    forwarder: tuple[str, int],
+    files: dict[str, str],
+    limits: dict[str, object],
+) -> None:
+    """By itself it ends an agent after 30 minutes."""
+    bundle = configured(**files)
+    runner = make_runner(tmp_path, bundle, microbox, forwarder, wall_clock_limit_ms=3_600_000)
+
+    document = runner.execute().document()
+
+    assert summary_of(document)["status"] == "succeeded", summary_of(document)
+    [call] = calls(tmp_path)
+    base = call[call.index("--base") + 1]
+    policy = tomllib.loads(git(tmp_path / "work" / "repo", "show", f"{base}:.microbox.toml"))
+    assert policy.pop("limits") == limits
+    assert policy == (tomllib.loads(TOOLCHAIN) if "microbox" in files else {})
+
+
+@pytest.mark.parametrize(
+    ("limit_ms", "files"),
+    [
+        pytest.param(1_800_000, {}, id="microboxs-own-is-enough"),
+        # Both limits hold, and the shorter one ends the run.
+        pytest.param(3_600_000, {"microbox": '[limits]\nwall_clock = "10m"\n'}, id="the-policys"),
+    ],
+)
+def test_microbox_starts_from_the_start_commit_when_its_time_needs_no_change(
+    tmp_path: Path,
+    configured: Configured,
+    microbox: Path,
+    forwarder: tuple[str, int],
+    limit_ms: int,
+    files: dict[str, str],
+) -> None:
+    bundle = configured(**files)
+
+    make_runner(tmp_path, bundle, microbox, forwarder, wall_clock_limit_ms=limit_ms).execute()
+
+    [call] = calls(tmp_path)
+    assert call[call.index("--base") + 1] == bundle[1]
+
+
+@pytest.mark.parametrize(
+    ("policy", "said"),
+    [
+        pytest.param(
+            'limits = { idle = "2m" }\n', "write its limits as a [limits] table", id="inline"
+        ),
+        pytest.param('[limits]\nidle = "2m"\n[hooks]\n', "`hooks` is refused", id="hooks"),
+        # Its own wall clock needs no line of AMP's; the file is refused all the same.
+        pytest.param(
+            '[limits]\nwall_clock = "10m"\n[egress]\nallow = []\n',
+            "`egress.allow` is refused",
+            id="hosts",
+        ),
+        pytest.param("[limits\n", "not TOML", id="malformed"),
+    ],
+)
+def test_a_longer_time_with_a_policy_that_is_refused_ends_the_run_before_microbox(
+    tmp_path: Path,
+    configured: Configured,
+    microbox: Path,
+    forwarder: tuple[str, int],
+    policy: str,
+    said: str,
+) -> None:
+    bundle = configured(microbox=policy)
+    runner = make_runner(tmp_path, bundle, microbox, forwarder, wall_clock_limit_ms=3_600_000)
+
+    summary = summary_of(runner.execute().document())
+
+    assert calls(tmp_path) == []
+    assert (summary["status"], summary["exit_code"]) == ("policy_rejected", 4)
+    assert str(summary["error"]).startswith(".microbox.toml: ")
+    assert said in str(summary["error"])
+
+
 def test_a_patch_of_the_policy_amp_added_is_rejected(
     tmp_path: Path, configured: Configured, microbox: Path, forwarder: tuple[str, int]
 ) -> None:
@@ -511,6 +611,38 @@ def test_the_wall_clock_limit_stops_the_box_and_is_recorded(
     assert (finished["status"], finished["exit_code"]) == ("limit_reached", 5)
     assert {e["run_id"] for e in events} == {"contract-run"}
     assert document["patch"] == ""
+
+
+def test_a_run_that_is_stopped_ends_its_box_and_keeps_its_events(
+    tmp_path: Path, bundle: tuple[Path, str], microbox: Path, forwarder: tuple[str, int]
+) -> None:
+    runner = make_runner(tmp_path, bundle, microbox, forwarder, task="sleep")
+    # The backend puts it next to the workspace.
+    threading.Timer(2, (bundle[0].parent / "stop").touch).start()
+    started = time.monotonic()
+
+    document = runner.execute().document()
+
+    assert time.monotonic() - started < 15
+    assert [call[:2] for call in calls(tmp_path)] == [["run", "--task"], ["stop", "--all"]]
+    events = [json.loads(line) for line in str(document["events"]).splitlines()]
+    assert [e["type"] for e in events] == ["run_started", "run_finished"]
+    assert (events[1]["status"], events[1]["exit_code"]) == ("internal_error", 1)
+    assert "stopped" in events[1]["error"]
+    assert document["patch"] == ""
+
+
+def test_a_run_that_is_stopped_before_its_box_starts_none(
+    tmp_path: Path, bundle: tuple[Path, str], microbox: Path, forwarder: tuple[str, int]
+) -> None:
+    runner = make_runner(tmp_path, bundle, microbox, forwarder)
+    (bundle[0].parent / "stop").touch()
+
+    summary = summary_of(runner.execute().document())
+
+    assert calls(tmp_path) == []
+    assert summary["status"] == "internal_error"
+    assert "stopped" in str(summary["error"])
 
 
 def test_without_the_forwarder_the_run_does_not_start(

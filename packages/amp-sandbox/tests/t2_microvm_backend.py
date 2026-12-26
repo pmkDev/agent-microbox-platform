@@ -33,6 +33,9 @@ fails; nothing is skipped.
 - ``TestChecks``: a repository's checks through the deployed service, with an agent whose
   own box has the model: they pass and fail as they should, their box has neither the model
   nor a host, and the agent's changes to ``.amp.toml`` and ``.microbox.toml`` decide nothing.
+- ``TestTimeLimitAndStop``: microbox gives both boxes of a run the longer time that was asked
+  for, also with ``amp run --time-limit``, and ``amp stop`` leaves nothing of a run in the
+  cluster but its log and events in the service.
 - ``TestRunLog``: a run followed live with ``amp follow`` through the deployed service: the
   scripted conversation, streamed and not, and nothing that only the box printed; the
   programs a tool call started, as a real box's process recorder reports them, while the
@@ -81,17 +84,15 @@ from amp_sandbox.backend import (
     RunOutputs,
     RunRequest,
     RunStatus,
-    SandboxBackend,
     SandboxId,
 )
 from amp_sandbox.kubernetes import KubernetesApi
 from amp_sandbox.microvm import MicroVMBackend, MicroVMConfig, RunnerReport
-from amp_sandbox.microvm_runner import BUNDLE_NAME, PATCH_NAME
+from amp_sandbox.microvm_runner import BUNDLE_NAME, PATCH_NAME, STOP_NAME
 from amp_sandbox.repository_config import CONFIG_NAME
-from amp_sandbox.run import open_sandbox
+from amp_sandbox.run import execute_run, open_sandbox
 from amp_sandbox.scenario_workspace import build as build_scenario_workspace
 from amp_sandbox.testing.contract import (
-    PLANTED_CREDENTIAL,
     BackendConfig,
     MakeBackend,
     RepositoryConfigContract,
@@ -228,6 +229,9 @@ class ServicesStorage:
             file.write_bytes(patch)
             self._python(self._PLACE, f"{self.DIRECTORY}/{sandbox}/{PATCH_NAME}", file)
 
+    def stop(self, sandbox: SandboxId) -> None:
+        self._python(self._PLACE, f"{self.DIRECTORY}/{sandbox}/{STOP_NAME}")
+
     def remove(self, sandbox: SandboxId) -> None:
         self._python(self._REMOVE, f"{self.DIRECTORY}/{sandbox}")
 
@@ -243,6 +247,9 @@ def backend_for(api: KubernetesApi, config: MicroVMConfig, limit_s: float) -> Mi
 
 class TestMicroVMBackend(RepositoryConfigContract):
     agent = CONTRACT_AGENT
+    run_limit_s = RUN_LIMIT_S
+    #: Two boxes at once, each with its own image pull.
+    begun_after_s = 90.0
 
     @pytest.fixture
     def make_backend(self, api: KubernetesApi, config: MicroVMConfig) -> MakeBackend:
@@ -251,10 +258,6 @@ class TestMicroVMBackend(RepositoryConfigContract):
             return backend_for(api, config, backend_config.wall_clock_limit_s)
 
         return make
-
-    @pytest.fixture
-    def backend(self, make_backend: MakeBackend) -> SandboxBackend:
-        return make_backend(BackendConfig(PLANTED_CREDENTIAL, wall_clock_limit_s=RUN_LIMIT_S))
 
 
 # --- the repository config ------------------------------------------------------------
@@ -808,11 +811,11 @@ def repository_with_a_bug(directory: Path) -> Path:
 
 @pytest.mark.usefixtures("config")  # which fails it without T2
 class TestChecks:
-    def run(self, repository: Path, task: str) -> tuple[int, dict[str, Any], str]:
+    def run(self, repository: Path, task: str, *options: str) -> tuple[int, dict[str, Any], str]:
         out, err = io.StringIO(), io.StringIO()
         with sandbox_service() as url:
             command = ["--url", url, "run", "--agent", "scripted", "--repository", str(repository)]
-            code = amp([*command, "--task", task], out=out, err=err)
+            code = amp([*command, "--task", task, *options], out=out, err=err)
         assert ServicesStorage().names() == []
         return code, cast(dict[str, Any], json.loads(out.getvalue())), err.getvalue()
 
@@ -820,9 +823,12 @@ class TestChecks:
         code, run, said = self.run(
             repository_with_a_bug(tmp_path / "repo"),
             f"{model_call([QUESTION])} > answer.json && sed -i 's/a - b/a + b/' add.py",
+            # The longest there is: neither box may mind.
+            *("--time-limit", "60"),
         )
 
         assert (code, run["status"]) == (0, "succeeded"), (run, said)
+        assert run["time_limit_seconds"] == 3600
         assert {check["name"]: check["result"] for check in run["checks"]} == dict.fromkeys(
             ("tests", "no-key", "no-model", "no-host"), "passed"
         ), said
@@ -1034,6 +1040,83 @@ def small_repository(tmp_path: Path) -> MakeRepository:
         return repository
 
     return make
+
+
+#: An agent's patch, for a check box.
+NEW_FILE = b"""\
+diff --git a/new.txt b/new.txt
+new file mode 100644
+--- /dev/null
++++ b/new.txt
+@@ -0,0 +1 @@
++new
+"""
+
+
+@pytest.mark.usefixtures("config")  # which fails it without T2
+class TestTimeLimitAndStop:
+    @pytest.mark.parametrize("patch", [None, NEW_FILE], ids=["agent", "checks"])
+    def test_microbox_gives_a_box_more_than_its_own_30_minutes_when_the_run_has_them(
+        self, api: KubernetesApi, config: MicroVMConfig, tmp_path: Path, patch: bytes | None
+    ) -> None:
+        commit = configured_repository(tmp_path / "repo", '[checks]\nquick = "true"\n')
+        request = RunRequest(
+            run_id=new_run_id(),
+            agent=SCRIPTED,
+            workspace_repository=(tmp_path / "repo").as_uri(),
+            base_commit=commit,
+            task="echo done > done.txt",
+            patch=patch,
+            time_limit_s=3600,
+        )
+
+        outputs = execute_run(backend_for(api, config, RUN_LIMIT_S), request)
+
+        assert outputs.summary.status is RunStatus.SUCCEEDED, outputs.summary
+        policy = cast(dict[str, Any], parse_events(outputs.events)[0]["policy"])
+        limits = {limit["limit"]: limit["value"] for limit in policy["limits"]}
+        assert limits["wall_clock"] == 3600 * 1000, policy
+
+    def test_a_run_stopped_through_the_service_leaves_its_log_and_events_and_nothing_else(
+        self,
+        api: KubernetesApi,
+        config: MicroVMConfig,
+        small_repository: Callable[[str], Path],
+    ) -> None:
+        deployed = backend_for(api, config.with_owner("amp-sandbox-service"), RUN_LIMIT_S)
+        task = f"{model_call([QUESTION])} >/dev/null; sleep 900"
+        with sandbox_service() as url:
+            run, _ = run_repository(url, small_repository(""), task, "--no-wait")
+            path = f"{url}/v1/runs/{run['run_id']}"
+
+            def log(of: str) -> list[dict[str, Any]]:
+                text = httpx2.get(f"{path}/{of}").text
+                return [json.loads(line) for line in text.split("\n") if line]
+
+            def works(entries: list[dict[str, Any]]) -> bool:
+                asked = any(entry["type"] == "tool_call" for entry in entries)
+                return asked and any(entry.get("argv") == ["sleep", "900"] for entry in entries)
+
+            until(lambda: works(log("log")), "the agent works")
+            assert len(deployed.live()) == 1
+            began = time.monotonic()
+            out = io.StringIO()
+
+            code = amp(["--url", url, "stop", str(run["run_id"])], out=out, err=io.StringIO())
+
+            assert (code, out.getvalue()) == (0, f"{run['run_id']}: stopped by request\n")
+            assert time.monotonic() - began < 60
+            assert deployed.live() == frozenset()
+            assert ServicesStorage().names() == []
+            assert httpx2.get(path).json()["status"] == "stopped"
+            kept = log("outputs/log")
+            events = parse_events(httpx2.get(f"{path}/outputs/events").content)
+        assert works(kept)
+        # Its box was destroyed with the process recorder in it, and the log says so.
+        assert (kept[-1]["type"], kept[-1]["source"]) == ("gap", "process_starts"), kept[-1]
+        types = [event["type"] for event in events]
+        # The second is microbox's own record, from before the stop.
+        assert (types[0], types[1], types[-1]) == ("run_started", "image_verified", "run_finished")
 
 
 @pytest.mark.usefixtures("config")  # which fails it without T2

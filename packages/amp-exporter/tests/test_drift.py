@@ -236,6 +236,36 @@ def test_scenarios_beyond_the_label_limit_get_no_baseline(tmp_path: Path) -> Non
     assert labels(scenario="scenario-50") not in scenarios
 
 
+def test_a_run_counts_under_the_status_amp_gives_it_and_joins_a_baseline_if_it_ended_by_itself(
+    tmp_path: Path,
+) -> None:
+    # In the event file of each the agent succeeded. 1 has metadata without a status; 7 has
+    # one that is no text, which is rejected like any other field of the wrong shape.
+    statuses = (None, "succeeded", "stopped", "killed", "running", "limit_reached", True)
+    for n, status in enumerate(statuses, start=1):
+        rid = store_run(tmp_path, n, "coding-task", denied=[f"{n}.example"])
+        if status is not None:
+            record = {**json.loads(metadata(rid, "coding-task")), "status": status}
+            (tmp_path / f"{rid}.run.json").write_text(json.dumps(record))
+
+    samples = exported(tmp_path)
+
+    runs = series(samples, "amp_microbox_runs_total")
+    assert {key: count for key, count in runs.items() if count} == {
+        labels(status="succeeded"): 2,
+        labels(status="stopped"): 1,
+        labels(status="killed"): 1,
+        labels(status="limit_reached"): 1,
+    }
+    # The newest of 1, 2 and 6, and the two before it.
+    assert series(samples, "amp_drift_baseline_runs") == {labels(scenario="coding-task"): 2}
+    # What a run tried is known before it has ended.
+    denials = series(samples, "amp_microbox_denials_total")
+    assert denials[labels(destination="5.example", kind="dns")] == 1
+    errors = series(samples, "amp_exporter_parse_errors_total")
+    assert errors[labels(reason="invalid_record")] == 1
+
+
 def test_the_sandbox_service_layout_is_read_with_its_run_metadata(tmp_path: Path) -> None:
     # What amp-sandbox-service's FilesystemObjectStore writes: runs/<run id>/<object>.
     for n, seconds in ((0, 10.0), (1, 20.0)):

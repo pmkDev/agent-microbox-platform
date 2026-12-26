@@ -30,6 +30,7 @@ from amp_pii_service.testing import (
 )
 from amp_pii_service.testing.run_log import Agent, bash, model, result, text
 from amp_sandbox.fake import FakeBackend
+from amp_sandbox.testing.contract import commit_all
 from amp_sandbox_service.app import create_app
 from amp_sandbox_service.run_log import ModelTraffic, Page, PiiServiceRunLog, SourceError
 from amp_sandbox_service.storage import FilesystemObjectStore
@@ -49,10 +50,10 @@ class Platform:
     def __init__(self, client: TestClient, pii: str, body: dict[str, object], gate: Path) -> None:
         self.client, self.pii, self._body, self._gate = client, pii, body, gate
 
-    def start(self, *, recorded: bool = True) -> str:
+    def start(self, *, recorded: bool = True, then: str = "true") -> str:
         """Without a word of its programs in the log: ``recorded``, because the process
-        recorder has nothing to report but its end."""
-        task = f"while [ ! -e {self._gate} ]; do sleep 0.05; done"
+        recorder has nothing to report but its end. What the task does at its end: ``then``."""
+        task = f"while [ ! -e {self._gate} ]; do sleep 0.05; done; {then}"
         answer = self.client.post("/v1/runs", json={**self._body, "task": task})
         run_id = str(answer.json()["run_id"])
         if recorded:
@@ -68,8 +69,11 @@ class Platform:
         )
         assert answer.status_code == 204, answer.text
 
-    def end(self, run_id: str) -> dict[str, Any]:
+    def go_on(self) -> None:
         self._gate.touch()
+
+    def end(self, run_id: str) -> dict[str, Any]:
+        self.go_on()
         return self.ended(run_id)
 
     def ended(self, run_id: str) -> dict[str, Any]:
@@ -225,6 +229,57 @@ SETPRIV = {
     **{"type": "start", "time_ms": 0, "parent": 0, "replaced": False},
     **{"exe": "/usr/bin/setpriv", "argv": ["setpriv"], "argv_truncated": False},
 }
+
+
+def test_a_stopped_run_keeps_its_log_which_says_that_its_recording_was_cut_off(
+    platform: Serve,
+) -> None:
+    waiting = InMemoryRunLogStore()
+    with platform([bash("toolu_1", "make")], waiting=waiting) as p:
+        run_id = p.start(recorded=False)
+        p.report(run_id, {**SETPRIV, "seq": 1})
+        Agent(p.pii, run=run_id).call(text("Fix it."))
+        # Not in the log yet, perhaps: what was reported before the stop is in it all the same.
+        assert p.client.post(f"/v1/runs/{run_id}/stop").status_code == 202
+        run = p.ended(run_id)
+        log = p.log(run_id)
+        left = asyncio.run(waiting.read(run_id, None, 0))
+
+    assert (run["status"], run["error"]) == ("stopped", "stopped by request")
+    assert run["outputs"]["log"] is not None
+    assert [entry["type"] for entry in log] == [
+        "process_start",
+        "system_prompt",
+        "user_message",
+        "tool_call",
+        "gap",
+    ]
+    assert log[-1]["source"] == "process_starts"
+    assert "did not report its end" in log[-1]["text"]
+    assert left.stream is None
+
+
+def test_the_log_of_a_run_stopped_during_its_checks_is_complete(
+    platform: Serve, workspace: tuple[str, str], body: dict[str, object]
+) -> None:
+    repository = Path(workspace[0].removeprefix("file://"))
+    (repository / ".amp.toml").write_text('[checks]\nslow = "sleep 60"\n')
+    body["base_commit"] = commit_all(repository, "with checks")
+    with platform([text("Done.")]) as p:
+        run_id = p.start(then="echo done > done.txt")
+        Agent(p.pii, run=run_id).call(text("Fix it."))
+        p.go_on()
+        assert wait_until(lambda: p.run(run_id)["outputs"]["patch"] is not None)
+        p.client.post(f"/v1/runs/{run_id}/stop")
+        run = p.ended(run_id)
+
+        assert run["status"] == "stopped"
+        # The box of its checks has no process recorder: nothing is missing from the agent's.
+        assert [e["type"] for e in p.log(run_id)] == [
+            "system_prompt",
+            "user_message",
+            "model_message",
+        ]
 
 
 def test_the_log_says_so_when_the_process_recorder_lost_a_start_or_ended_early(

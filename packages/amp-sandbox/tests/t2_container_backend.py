@@ -155,6 +155,9 @@ def backend_for(worker_url: str, wall_clock_limit_s: float) -> ContainerBackend:
 
 
 class TestContainerBackend(BackendContract):
+    run_limit_s = 60.0
+    begun_after_s = 15.0
+
     @pytest.fixture
     def make_backend(self, worker_url: str) -> MakeBackend:
         def make(config: BackendConfig) -> ContainerBackend:
@@ -175,6 +178,21 @@ class TestContainerBackend(BackendContract):
 
         assert refused.value.status is RunStatus.POLICY_REJECTED
         assert backend.live() == frozenset()
+
+    def test_a_stopped_run_keeps_the_denials_it_had(
+        self, backend: SandboxBackend, workspace: Workspace
+    ) -> None:
+        request = self.request(
+            workspace, f"curl -s --max-time 10 https://{FORBIDDEN_HOST}/; sleep 600"
+        )
+        threading.Timer(10, request.stopped.set).start()
+
+        outputs = execute_run(backend, request)
+
+        assert "stopped" in (outputs.summary.error or "")
+        assert outputs.summary.denials.dns == 1
+        denials = [e for e in parse_events(outputs.events) if e["type"] == "denial"]
+        assert [e["destination"] for e in denials] == [FORBIDDEN_HOST]
 
 
 # --- Egress -------------------------------------------------------------------------------

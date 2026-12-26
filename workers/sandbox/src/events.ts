@@ -24,6 +24,8 @@ export interface ExecOutcome {
   /** The agent's exit code, null when it did not exit on its own. */
   exitCode: number | null;
   limitReached: boolean;
+  /** The run was stopped while the task ran. */
+  stopped?: boolean;
 }
 
 export interface RunSummary {
@@ -84,7 +86,11 @@ export function summarize(
 ): RunSummary {
   let status: StatusName;
   let error: string | null;
-  if (outcome.limitReached) {
+  if (outcome.stopped) {
+    // As agent-microbox ends a run whose box is stopped.
+    status = "internal_error";
+    error = "stopped before the task had ended";
+  } else if (outcome.limitReached) {
     status = "limit_reached";
     error = `wall-clock limit of ${wallClockLimitMs} ms reached`;
   } else if (outcome.exitCode !== 0) {

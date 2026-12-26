@@ -7,6 +7,7 @@ the real one keeps the box offline is T2's to show (``t2_microvm_backend.py``).
 """
 
 import json
+import shlex
 import subprocess
 import sys
 import time
@@ -249,6 +250,25 @@ def test_a_box_is_as_the_start_commits_microbox_policy_sizes_the_agents(
     assert checked.option("--toolchain") == ["node@24.18.0"]
     limits = tomllib.loads(checked.base_file(".microbox.toml"))["limits"]
     assert limits["memory_mib"]["value"] == 5120
+
+
+@pytest.mark.parametrize("policy", [None, '[limits]\nwall_clock = "10m"\nvcpus = 1\n'])
+def test_microbox_lets_the_checks_run_for_as_long_as_a_longer_time_limit_says(
+    run_checks: RunChecks, policy: str | None
+) -> None:
+    """By itself it ends them after 30 minutes, before they have reported."""
+    start = {".amp.toml": '[checks]\ntest = "true"\n'}
+    if policy is not None:
+        start[".microbox.toml"] = policy
+
+    checked = run_checks(start, {"new.txt": "new\n"}, wall_clock_limit_ms=3_600_000)
+
+    assert checked.outcomes == [("test", "passed")]
+    limits = tomllib.loads(checked.base_file(".microbox.toml"))["limits"]
+    assert limits["wall_clock"]["value"] == "3600s"
+    # The script ends them before that, and what they came to is reported.
+    [task] = checked.option("--task")
+    assert 3300 < int(shlex.split(task)[-2]) <= 3420
 
 
 def test_what_the_checks_leave_does_not_cost_their_results(run_checks: RunChecks) -> None:

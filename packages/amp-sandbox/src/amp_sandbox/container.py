@@ -11,6 +11,7 @@ Worker; this class only speaks the Worker's HTTP API (docs/container-backend.md)
 - ``exec`` blocks until the agent exits or the wall-clock limit ends it.
 - ``collect`` returns the patch, the event file the Worker wrote (its outbound handlers
   record every denial) and the run summary.
+- ``stop`` ends the task; the outputs of a stopped sandbox are there until ``destroy``.
 - ``destroy`` is idempotent; ``live`` lists the Worker's sandboxes.
 
 Locally the Worker passes every model call to the PII service with a token of its own
@@ -67,7 +68,9 @@ class ContainerBackend:
             raise ValueError("worker_url must be an http(s) URL")
         self._url = worker_url.rstrip("/")
         self._token = api_token
-        self._wall_clock_limit_ms = max(1, int(wall_clock_limit_s * 1000))
+        self.wall_clock_limit_s = wall_clock_limit_s
+        #: Of the sandboxes whose request named a time limit of its own.
+        self._limits_s: dict[SandboxId, float] = {}
         self._timeout_s = request_timeout_s
 
     def start(self, request: RunRequest) -> SandboxId:
@@ -89,15 +92,18 @@ class ContainerBackend:
             raise RunRefusedError(RunStatus.POLICY_REJECTED, _message(status, data))
         if status != 201:
             raise BackendError(f"the Worker did not start a sandbox: {_message(status, data)}")
-        sandbox = _field(data, "sandbox", str)
-        return SandboxId(sandbox)
+        sandbox = SandboxId(_field(data, "sandbox", str))
+        if request.time_limit_s is not None:
+            self._limits_s[sandbox] = request.time_limit_s
+        return sandbox
 
     def exec(self, sandbox: SandboxId) -> ExecResult:
+        limit_s = self._limits_s.get(sandbox, self.wall_clock_limit_s)
         status, data = self._call(
             "POST",
             f"/v1/sandboxes/{sandbox}/exec",
-            {"wall_clock_limit_ms": self._wall_clock_limit_ms},
-            timeout_s=self._wall_clock_limit_ms / 1000 + _EXEC_GRACE_S,
+            {"wall_clock_limit_ms": max(1, int(limit_s * 1000))},
+            timeout_s=limit_s + _EXEC_GRACE_S,
         )
         self._raise_for(status, data, sandbox)
         exit_code = cast(dict[str, object], data).get("exit_code")
@@ -116,7 +122,13 @@ class ContainerBackend:
         events = _field(data, "events", str).encode()
         return RunOutputs(patch=patch, events=events, summary=summary, pii=_pii(data))
 
+    def stop(self, sandbox: SandboxId) -> None:
+        status, data = self._call("POST", f"/v1/sandboxes/{sandbox}/stop")
+        if status != 204:
+            self._raise_for(status, data, sandbox)
+
     def destroy(self, sandbox: SandboxId) -> None:
+        self._limits_s.pop(sandbox, None)
         status, data = self._call("DELETE", f"/v1/sandboxes/{sandbox}")
         if status not in (204, 404, 410):
             raise BackendError(f"the Worker did not destroy {sandbox}: {_message(status, data)}")

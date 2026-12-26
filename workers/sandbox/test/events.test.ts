@@ -55,6 +55,14 @@ describe("the summary", () => {
     assert.equal(summary.exit_code, 5);
   });
 
+  it("is internal_error when the run was stopped, with the denials until then", () => {
+    const summary = summarize(runId, events, { exitCode: null, limitReached: false, stopped: true }, 1, 1000);
+    assert.equal(summary.status, "internal_error");
+    assert.equal(summary.exit_code, 1);
+    assert.match(summary.error ?? "", /stopped/);
+    assert.deepEqual(summary.denials, { dns: 1, tcp: 1, secret_violation: 0 });
+  });
+
   it("becomes a run_finished record without the envelope's fields twice and without a null error", () => {
     const summary = summarize(runId, events, { exitCode: 0, limitReached: false }, 1, 1000);
     const record = runFinished(summary, now);

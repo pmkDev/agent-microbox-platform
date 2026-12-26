@@ -40,7 +40,7 @@ Rejected:
 ## Consequences
 
 - A repository with a config that AMP cannot honour does not run at all. That is meant: the message names the key.
-- The derived commit shows in the box: an agent finds an `.microbox.toml` with AMP's lines there when its repository raises limits. A patch that changes AMP's lines or the ones next to them, or creates or deletes the file, does not apply to the start commit and is refused as a whole. A change further up in a longer `.microbox.toml` applies and is kept, to be reviewed like the rest of the patch. An option for limits on microbox's command line would make the derived commit unnecessary.
+- The derived commit shows in the box: an agent finds an `.microbox.toml` with AMP's lines there when its repository raises limits, or when whoever started the run gave it more than 30 minutes. A patch that changes AMP's lines or the ones next to them, or creates or deletes the file, does not apply to the start commit and is refused as a whole. A change further up in a longer `.microbox.toml` applies and is kept, to be reviewed like the rest of the patch. An option for limits on microbox's command line would make the derived commit unnecessary.
 - A new toolchain version needs an agent-microbox release and a raised pin in AMP.
 - Two files can now say something about a run. `[limits]` in both is an error, so it is never unclear which one holds.
 
