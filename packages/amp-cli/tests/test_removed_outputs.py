@@ -40,15 +40,20 @@ def store() -> InMemoryObjectStore:
 
 
 @pytest.fixture
-def client(tmp_path: Path, store: InMemoryObjectStore) -> Iterator[TestClient]:
-    """The service with one run, whose outputs were removed."""
+def task() -> str:
+    return "echo x > x.txt"
+
+
+@pytest.fixture
+def client(tmp_path: Path, store: InMemoryObjectStore, task: str) -> Iterator[TestClient]:
+    """The service with one run of ``task``, whose outputs were removed."""
     build(tmp_path / "workspace")
     with service(tmp_path, store) as client:
         body = {
             "agent": "scripted",
             "workspace_repository": (tmp_path / "workspace").as_uri(),
             "base_commit": SCENARIO_BASE_COMMIT,
-            "task": "echo x > x.txt",
+            "task": task,
         }
         assert client.post("/v1/runs", json=body).status_code == 202
         deadline = time.monotonic() + 20
@@ -89,6 +94,16 @@ def test_a_command_that_needs_a_removed_output_says_when_it_went(
         code, out, err = amp(later, command, RUN_ID)
         assert (code, out) == (2, "")
         assert f"removed on {removed_at}" in err
+
+
+@pytest.mark.parametrize(("task", "status"), [("exit 1", "agent_failed"), ("true", "succeeded")])
+def test_amp_branch_says_of_an_old_run_too_that_it_never_had_a_patch(
+    client: TestClient, status: str
+) -> None:
+    code, out, err = amp(client, "branch", RUN_ID)
+
+    assert (code, out) == (2, "")
+    assert f"run {RUN_ID} has no patch (status: {status})" in err
 
 
 def test_amp_state_still_shows_what_the_run_ran_with(client: TestClient) -> None:
