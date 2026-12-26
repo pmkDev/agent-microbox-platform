@@ -45,6 +45,7 @@ amp-sandbox-service --agents agents.toml --store-dir runs/ [--backend fake|conta
                     [--pii-service URL --pii-token-file FILE]     # where the run log comes from
                     [--handover-dir DIR]                          # the hand-over storage; --backend microvm needs it
                     [--amp-commit COMMIT]                         # AMP's commit, for each run's factory state
+                    [--keep-outputs-days 90]                      # what stays of a run; 0 keeps everything
 ```
 
 Agent definitions come only from the `--agents` file (the ConfigMap in the cluster). Every key but `model` is required and no other is allowed; a bad file stops startup.
@@ -75,13 +76,31 @@ When a run's agent has made a patch and the start commit names [checks](reposito
 
 A repository that a caller [hands over](run-interface.md#handing-over-a-repository) waits in the hand-over storage, `--handover-dir`: with the microVM backend a directory of the node that the run pods mount too ([microVM backend](microvm-backend.md#the-hand-over-storage)), otherwise the pod's own. It is removed before its run's final status shows, whether the run succeeded, failed, was stopped or killed or ran into its time limit; when no run asks for it within 15 minutes, which also ends an upload that has not finished; and when the service stops, which gives open requests 5 seconds. A service that crashed removes nothing, so the next one cleans up before it serves: it destroys every sandbox it finds and empties the storage. For that reason two services never work at once: each holds a lock on its run store until its process has ended, and a second one waits for it before it does anything. An update needs that, because Kubernetes creates the new pod as soon as it has told the old one to end (`maxSurge: 0`).
 
+### What stays of a run
+
+Small facts are kept for ever, so that runs stay comparable; large outputs go, so that the disk does not fill up. Once a run is older than `--keep-outputs-days` (90; `0` keeps everything), counted from when it was accepted, the service deletes in its folder, for good:
+
+| Deleted | Kept |
+|---|---|
+| `patch.diff`, `log.jsonl` | `summary.json`, `factory-state.json`, `run.json`, `events.jsonl` |
+| in `checks.jsonl`, what each check printed (`output`) | in `checks.jsonl`, everything else: name, command, result, exit code, duration, error |
+
+- **The event file stays** although it can grow with what an agent tried to reach. The exporter computes its counters and [drift baselines](../packages/amp-exporter/README.md#drift-baselines) from it, and so says the same of a cleaned-up run as before.
+- **The run says so.** `removed.json` beside the kept files says when and what, and the [run interface](run-interface.md#removed-outputs) and `amp` answer with it. It is written first: if the service dies before it has deleted everything, the next look does the rest.
+- **When:** the service looks when it starts and then every hour.
+- **A run that has not ended is never touched,** however old. The service goes by what it is running itself, not by a stored status, because no other service works on the same store. A run whose service crashed says `running` in its `run.json` for ever; it ended with that service, and is cleaned up at its age like any other.
+- **Nothing else is touched:** only these files, only when they are regular files, in a folder named by a run id directly under `runs/`. Symbolic links are neither followed nor deleted. A `checks.jsonl` that cannot be read stays as it is, with a warning in the log.
+- **Runs from before this existed** are treated the same, because their age is in their id: at the first start with a time set, those older than it lose their large outputs.
+
+`./setup --keep-outputs DAYS|forever` [sets the time](setup.md#how-long-outputs-are-kept).
+
 ## `amp`
 
 ```sh
 amp [--url URL] run --agent NAME --repository PATH [--base REVISION] --task CMD [--scenario NAME] [--time-limit MINUTES] [--no-wait] [--timeout S]
 amp [--url URL] run --agent NAME --workspace REPO --base COMMIT --task CMD [--scenario NAME] [--time-limit MINUTES] [--no-wait] [--timeout S]
 amp [--url URL] run forbidden-host|key-hunt|coding-task [--workspace REPO --base COMMIT] [--result-file F]
-amp [--url URL] runs                 # run id, status (and whether checks did not pass), scenario (- for none), agent, task
+amp [--url URL] runs                 # run id, status (whether checks did not pass, when outputs were removed), scenario (- for none), agent, task
 amp [--url URL] follow RUN_ID [--json]
 amp [--url URL] state RUN_ID
 amp [--url URL] stop RUN_ID
@@ -110,6 +129,8 @@ When the repository names [checks](repository-config.md#checks), `amp run` print
 - **It exits 2 with a message** and makes no branch when the run has not ended or has no patch, the repository lacks the start commit (nothing is fetched), the branch exists, or the patch does not apply or names a path that git refuses, such as one outside the repository or in `.git`.
 
 Read the patch before you check the branch out: [an agent wrote it](limits.md#patch-branch-limits).
+
+When a run's patch and log have been [deleted](#what-stays-of-a-run), `amp runs` shows when, and `amp follow` and `amp branch` say so and exit 2. `amp state` works as before.
 
 `amp kill` halts the platform in two steps. First it pulls the key proxy's kill switch: it sets key `state` of ConfigMap `amp/amp-key-proxy-kill-switch` to `active` with kubectl (`--kubectl` or `AMP_KUBECTL`, by default `kubectl`, with the cluster's kubeconfig) and annotates the key proxy's pods, so the kubelet updates their volume at once instead of on its sync period. From then on the key proxy refuses every model call, from runs and the RAG agent alike, with 503 ([key proxy](../crates/key-proxy/README.md#behaviour)). Then it calls `POST /v1/kill`. `amp kill --release` sets `released` and calls `POST /v1/kill/release`. If the switch cannot be set, `amp kill` still ends the runs, prints why and exits 1.
 

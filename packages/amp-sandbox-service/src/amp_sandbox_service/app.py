@@ -28,6 +28,9 @@ A run can be stopped by itself: its package fetch ends, or whichever sandbox it 
 log and the events up to there (:func:`amp_sandbox.run.open_sandbox`). The kill switch destroys
 every sandbox.
 
+A run's large outputs are deleted once it is old, and never while it goes on
+(:mod:`amp_sandbox_service.retention`).
+
 A run's workspace is a repository the backend can clone, or one the caller handed over
 (:mod:`amp_sandbox_service.repositories`). That one is removed before the run's final status
 shows. A service that starts destroys the sandboxes and removes the repositories that one

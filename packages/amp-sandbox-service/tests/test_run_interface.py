@@ -459,10 +459,11 @@ def test_every_documented_error_is_answered_with_its_status_and_code(
     answer = response.json()
     assert answer["code"] == error
     assert answer["error"]
-    more: dict[str, object] = {
+    documented: dict[str, dict[str, object]] = {
         "unknown_version": {"versions": ["v1"]},
         "output_removed": {"removed_at": REMOVED_AT},
-    }.get(error, {})
+    }
+    more = documented.get(error, {})
     assert {name: answer[name] for name in set(answer) - {"error", "code"}} == more
 
 

@@ -6,6 +6,7 @@
 ./setup                                   # asks for the mode
 ./setup --non-interactive --mode lite     # asks nothing; CI
 ./setup --upstream ollama                 # Ollama on the GPU as the model upstream
+./setup --keep-outputs forever            # never delete old runs' patches and logs (default: after 90 days)
 ./setup --no-monitoring                   # without Langfuse, Prometheus, Grafana, Alertmanager
 AMP_SLACK_WEBHOOK_URL=https://hooks.slack.com/services/... ./setup   # alerts to Slack
 ./teardown
@@ -97,6 +98,7 @@ Every step checks its target state first. It ends with `[already done]` when the
 | 4 | Mode | `--mode`, else the last run's mode, else asked (full when KVM and AppArmor work). Full mode without them stops with the fix. |
 | 4b | Model upstream | `--upstream mock\|ollama`, else the last run's, else asked when `nvidia-smi` finds an NVIDIA GPU, else `mock`. `ollama` without a GPU stops. |
 | 4c | Monitoring | On, unless `--no-monitoring` (small machines); `--monitoring` turns it on again; else the last run's choice. |
+| 4d | Old runs | How long a run's patch, log and check output are kept: `--keep-outputs`, else the last run's choice, else 90 days. See [How long outputs are kept](#how-long-outputs-are-kept). |
 | 5 | Pinned tools | helm, helmfile and the helm-diff plugin at the versions and SHA-256 in [`deploy/pins.env`](../deploy/pins.env), into the state directory. |
 | 6 | k3s | k3s at the pinned version, with its install script checked against its pinned SHA-256; no Traefik and no ServiceLB, because AMP exposes nothing. A k3s that was already there is used and left in place by teardown. Then a private copy of the kubeconfig, and the node Ready. |
 | 6b | Ollama | Only with `--upstream ollama`: Ollama installed (only if missing) and at least 0.14.0, configured to listen only on k3s's pod-network bridge, answering there and not at the node address, with the pinned model pulled. With `mock`, setup's Ollama configuration is removed if an earlier run made it. See [The Ollama option](#the-ollama-option). |
@@ -121,6 +123,8 @@ Namespaces and the dummy secrets come before `helmfile apply`, not after it as t
 ### Updating an installation
 
 Run `./setup` again from the newer checkout, in the same mode. It builds the images that changed and upgrades the releases in place; volumes and secrets stay. A run that is going on is lost when the sandbox service is replaced: the old service ends its runs, and the new one does nothing until the old one has ended ([sandbox service](sandbox-service.md#sandbox-service)). The old one has to know this too: in the first update from a version before ticket [#52](https://github.com/pmkDev/agent-microbox-platform/issues/52), and when going back to one, the two can overlap for up to 30 seconds. So update while no run is going on.
+
+An installation from before old runs were cleaned up (ticket [#60](https://github.com/pmkDev/agent-microbox-platform/issues/60)) starts to delete the large outputs of runs older than 90 days with its first update; [how to keep them](#how-long-outputs-are-kept).
 
 An installation from before repositories could be handed over (ticket [#52](https://github.com/pmkDev/agent-microbox-platform/issues/52)) gets, in full mode, the directory `/var/lib/amp-handover` on the machine, made with `sudo`, and two volumes with their claims in the cluster (`amp-handover-amp` and `amp-handover-amp-runs`); in lite mode nothing on the machine changes. `./setup` of an older checkout goes back the same way. After that, wait until `k3s kubectl get pv` no longer shows the two volumes before you update again: one that is still being deleted leaves the new sandbox service `Pending`, and another `./setup` repairs it. An older `./teardown` does not know the directory: use the newer one, or remove it with `sudo rm -r /var/lib/amp-handover`.
 
@@ -243,6 +247,17 @@ Metrics and traces survive a restart of the pods, the cluster or the machine, an
 The first `./setup` over an installation from before these volumes creates them empty: what the pods held is gone, and setup restarts Langfuse so that it sets up the new stores.
 
 The volumes open only with the credentials they were written with, in Secrets that `./setup` never overwrites; with a Secret gone and its volume still there, it stops. What this does not bound is in the [limits](limits.md#monitoring-limits).
+
+### How long outputs are kept
+
+The sandbox service deletes a run's patch, its log and what its checks printed 90 days after the run was accepted. That is final; [what stays of a run](sandbox-service.md#what-stays-of-a-run) is its summary, check results, factory state and events. This holds with and without monitoring.
+
+```sh
+./setup --keep-outputs 30        # days, 1 to 36500
+./setup --keep-outputs forever   # switched off: nothing is deleted
+```
+
+`./setup` remembers the choice, so a later run without the option keeps it. `./teardown` forgets it, together with all runs. A shorter time takes effect as soon as `./setup` has restarted the service: older runs lose their large outputs then. **When you [update](#updating-an-installation) an AMP from before this existed,** the first `./setup` sets 90 days, says so, and the service deletes the large outputs of the runs that are older by then. To keep them, pass `--keep-outputs forever` to that `./setup`. Without `./setup`, the setting is the value `runStore.keepOutputsDays` of the chart `amp-sandbox-service` (0: for ever).
 
 ### Alerts to Slack
 

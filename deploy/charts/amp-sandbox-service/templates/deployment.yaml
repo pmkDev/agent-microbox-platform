@@ -41,6 +41,8 @@ spec:
             - --wall-clock-limit={{ .Values.wallClockLimitSeconds }}
             - --agents=/etc/amp-sandbox/agents.toml
             - --store-dir=/var/lib/amp-sandbox/runs
+            {{- /* required, not default: default would turn 0, for ever, into 90. */}}
+            - --keep-outputs-days={{ required "runStore.keepOutputsDays: 0 keeps everything" .Values.runStore.keepOutputsDays }}
             - --upstream-dir=/etc/amp-upstream
             - {{ printf "--amp-commit=%s" (default "" .Values.ampCommit) | quote }}
             - --handover-dir=/var/lib/amp-sandbox/handover

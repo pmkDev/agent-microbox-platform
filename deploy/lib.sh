@@ -121,6 +121,25 @@ amp_upstream_field() {
     --output "jsonpath={.data.$1}"
 }
 
+# How long a run's patch, its log and what its checks printed are kept, in days or "forever"
+# (docs/sandbox-service.md, What stays of a run): what is asked for, else the last run's
+# choice, else 90. Remembered, because what a forgotten option deletes does not come back.
+amp_keep_outputs() {
+  local asked=$1 saved="" choice
+  [ ! -e "$AMP_STATE_DIR/keep-outputs" ] || saved=$(<"$AMP_STATE_DIR/keep-outputs")
+  choice=${asked:-${saved:-90}}
+  amp_is_time_to_keep "$choice" ||
+    amp_die "not a time to keep outputs: '$choice'" \
+      "Name it: ./setup --keep-outputs <days from 1 to 36500>|forever"
+  mkdir -p "$AMP_STATE_DIR"
+  [ "$saved" = "$choice" ] || printf '%s\n' "$choice" >"$AMP_STATE_DIR/keep-outputs"
+  printf '%s\n' "$choice"
+}
+
+amp_is_time_to_keep() {
+  [ "$1" = forever ] || { [[ $1 =~ ^[1-9][0-9]{0,4}$ ]] && [ "$1" -le 36500 ]; }
+}
+
 # The commit of this checkout, which each run records as AMP's configuration (docs/run-interface.md,
 # Factory state): with "+changes" when what AMP is built and installed from differs from it,
 # empty when git does not say, as outside a git checkout.

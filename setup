@@ -38,7 +38,7 @@ usage() {
   cat <<'EOF'
 Usage: ./setup [--mode full|lite] [--upstream mock|ollama] [--non-interactive]
                [--allow-undersized] [--rerun-smoke] [--no-monitoring | --monitoring]
-               [--corpus job-radar=<snapshot.json>]
+               [--keep-outputs DAYS|forever] [--corpus job-radar=<snapshot.json>]
 
   --mode full|lite     Full mode needs KVM (microVMs) and AppArmor; lite mode runs without them.
                        Default: the mode of the last run, else asked (full when both work).
@@ -53,6 +53,10 @@ Usage: ./setup [--mode full|lite] [--upstream mock|ollama] [--non-interactive]
                        deployment.
   --no-monitoring      Skip Langfuse, Prometheus, Grafana and Alertmanager (small machines).
   --monitoring         Deploy them again. Default: the choice of the last run, else deploy.
+  --keep-outputs DAYS|forever
+                       How old a run gets before its patch, its log and what its checks
+                       printed are deleted, for good; its results stay. Default: the choice
+                       of the last run, else 90.
   --corpus job-radar=<snapshot.json>
                        Let the RAG agent answer from real postings: a snapshot made with
                        job-radar's CLI, imported into the ignored folder local/corpus/ and
@@ -69,6 +73,7 @@ rerun_smoke=0
 monitoring_request=""
 upstream=""
 corpus=""
+keep_outputs=""
 while [ $# -gt 0 ]; do
   case $1 in
     --mode) mode=${2:-}; shift 2 ;;
@@ -80,6 +85,8 @@ while [ $# -gt 0 ]; do
     --rerun-smoke) rerun_smoke=1; shift ;;
     --no-monitoring) monitoring_request=off; shift ;;
     --monitoring) monitoring_request=on; shift ;;
+    --keep-outputs) keep_outputs=${2:-invalid}; shift 2 ;;
+    --keep-outputs=*) keep_outputs=${1#--keep-outputs=}; keep_outputs=${keep_outputs:-invalid}; shift ;;
     --corpus) corpus=${2:-}; shift 2 ;;
     --corpus=*) corpus=${1#--corpus=}; shift ;;
     -h | --help) usage; exit 0 ;;
@@ -88,6 +95,8 @@ while [ $# -gt 0 ]; do
 done
 case $mode in "" | full | lite) ;; *) usage >&2; exit 2 ;; esac
 case $upstream in "" | mock | ollama) ;; *) usage >&2; exit 2 ;; esac
+
+[ -z "$keep_outputs" ] || amp_is_time_to_keep "$keep_outputs" || { usage >&2; exit 2; }
 
 # Proposed minimums (spec, Modes, platforms and machine); block 1 measures and corrects them.
 FULL_CORES=8 FULL_RAM_GB=32 FULL_RAM_GB_WSL=24 FULL_DISK_GB=150
@@ -272,6 +281,24 @@ else
   amp_did "monitoring $monitoring"
 fi
 [ "$monitoring" = on ] || amp_monitoring_off
+
+# --- 4d. How long runs' large outputs are kept ---------------------------------------------
+amp_step "Old runs: their patch, log and check output"
+saved_keep_outputs=$(cat "$AMP_STATE_DIR/keep-outputs" 2>/dev/null || true)
+keep_outputs=$(amp_keep_outputs "$keep_outputs")
+if [ "$keep_outputs" = forever ]; then
+  keep_outputs_days=0
+  kept="kept for ever"
+else
+  keep_outputs_days=$keep_outputs
+  kept="deleted $keep_outputs days after a run was accepted"
+fi
+if [ "$saved_keep_outputs" = "$keep_outputs" ]; then
+  amp_already "$kept"
+else
+  amp_did "$kept"
+fi
+[ "$keep_outputs" = forever ] || amp_info "To keep them all: ./setup --keep-outputs forever"
 
 # --- 5. Pinned tools --------------------------------------------------------------------
 amp_step "Pinned tools: helm, helmfile, helm-diff"
@@ -472,6 +499,7 @@ helmfile_args=(--file "$AMP_HELMFILE" --state-values-set "images.tag=$image_tag"
   --state-values-file "$AMP_UPSTREAM_VALUES" --state-values-file "$AMP_CORPUS_VALUES"
   --state-values-set "monitoring.enabled=$([ "$monitoring" = on ] && echo true || echo false)"
   --state-values-set "sandbox.backend=$sandbox_backend,sandbox.workerAddress=$worker_address,sandbox.workerTokenDigest=$worker_token_digest"
+  --state-values-set "runStore.keepOutputsDays=$keep_outputs_days"
   --state-values-set "microvm.enabled=$microvm_enabled,microvm.kvmGroup=$kvm_group")
 [ "$monitoring" = on ] && amp_monitoring_crds_marker
 # A release whose last upgrade failed has no diff, but is not deployed: sync it.

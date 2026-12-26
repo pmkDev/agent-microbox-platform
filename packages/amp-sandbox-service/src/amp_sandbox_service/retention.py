@@ -58,9 +58,7 @@ def find_removal(store: ObjectStore, run_id: str) -> Removal | None:
         return None
 
 
-def remove_large_outputs(
-    store: ObjectStore, run_id: str, say: Callable[[Removal], None] = lambda _: None
-) -> None:
+def remove_large_outputs(store: ObjectStore, run_id: str, say: Callable[[Removal], None]) -> None:
     """Delete the large outputs of the run ``run_id``, which has ended. ``say`` is told what
     goes before the first of it does, and only when there is something.
 
