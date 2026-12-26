@@ -91,6 +91,14 @@ def test_what_was_fetched_besides_stays_out(fetched: Path, tmp_path: Path) -> No
         ),
         (b"failed\n\n\nno space", "a package could not be installed offline in the box: no space"),
         (
+            b"late\n\n\n900\n",
+            "the packages could not be installed within the 900 seconds there were for it",
+        ),
+        (
+            b"late\n\n\nthe agent's words",
+            "the packages could not be installed within the time there was for it",
+        ),
+        (
             b"needed\nleft-pad\n\nto align.\n",
             "the agent needs the package left-pad, which the lockfiles do not name: to align."
             " To allow it, add it to the lockfile and start again",

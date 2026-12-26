@@ -1,7 +1,9 @@
 """The SandboxBackend contract suite against the fake backend (T1)."""
 
 import contextlib
+import dataclasses
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -21,9 +23,10 @@ from amp_sandbox.backend import (
     SandboxBackend,
     SandboxGoneError,
 )
+from amp_sandbox.checks import run_checks
 from amp_sandbox.fake import FakeBackend
 from amp_sandbox.repository_config import CONFIG_NAME, Toolchain
-from amp_sandbox.run import with_packages
+from amp_sandbox.run import execute_run, with_packages
 from amp_sandbox.testing.contract import (
     BackendConfig,
     MakeBackend,
@@ -168,6 +171,21 @@ class TestFakeBackendPackages(PackagesContract):
         assert outputs.summary.status is RunStatus.SUCCEEDED
         assert [result.status for result in results] == [CheckStatus.ERROR] * 2
         assert all("could not be installed" in (result.error or "") for result in results)
+
+    def test_checks_whose_time_the_installation_uses_up_are_timed_out(
+        self, backend: SandboxBackend, tmp_path: Path
+    ) -> None:
+        workspace = self.slowly_installed(tmp_path / "repo", at_once=False)
+        request = self.request(workspace, "echo > web/slow")
+        with with_packages(backend, request) as with_them:
+            outputs = execute_run(backend, with_them)
+            assert outputs.patch, outputs.summary
+
+            short = dataclasses.replace(with_them, time_limit_s=12.0)
+            [result] = run_checks(backend, short, outputs.patch, outputs.checks)
+
+        assert (result.status, result.exit_code) == (CheckStatus.TIMED_OUT, None), result
+        assert re.search(r"not started: .* installed within the \d+ seconds", result.error or "")
 
     def test_a_crate_whose_build_script_fails_offline_is_named(
         self, backend: SandboxBackend, registry: Registry, tmp_path: Path
