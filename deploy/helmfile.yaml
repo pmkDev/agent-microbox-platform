@@ -103,7 +103,7 @@ releases:
   - name: amp-pii-redis
     namespace: amp
     chart: cloudpirates/redis
-    version: 0.42.6
+    version: 0.42.11
     needs: [amp/amp-base]
     values:
       - values/pii-redis.yaml
@@ -211,7 +211,7 @@ releases:
   - name: amp-langfuse-redis
     namespace: amp-monitoring
     chart: cloudpirates/redis
-    version: 0.42.6
+    version: 0.42.11
     condition: monitoring.enabled
     needs: [amp-monitoring/amp-monitoring-base]
     values:
