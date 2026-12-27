@@ -65,14 +65,17 @@ def test_a_reviewed_pin_never_automerges(path: str, pattern: str, update_type: s
     assert settings(image, update_type) == {"automerge": False, "prConcurrentLimit": 2}
 
 
-def test_only_the_playwright_image_may_come_without_a_release_date() -> None:
+def test_only_a_new_version_of_the_playwright_image_may_come_without_a_release_date() -> None:
     """Its registry gives none, and the npm package of the same version keeps the release age."""
-    rules = json.loads((ROOT / "renovate.json").read_text())["packageRules"]
-    names = [
-        name
-        for rule in rules
-        if rule.get("minimumReleaseAgeBehaviour") == "timestamp-optional"
-        for name in rule["matchPackageNames"]
+    config = json.loads((ROOT / "renovate.json").read_text())
+    key = "minimumReleaseAgeBehaviour"
+    exceptions = [
+        (rule.get("matchPackageNames"), rule.get("matchUpdateTypes"))
+        for rule in config["packageRules"]
+        if rule.get(key) == "timestamp-optional"
     ]
 
-    assert names == [evidence.PLAYWRIGHT_IMAGE.partition(":")[0]]
+    assert key not in config
+    assert exceptions == [
+        ([evidence.PLAYWRIGHT_IMAGE.partition(":")[0]], ["major", "minor", "patch"])
+    ]

@@ -145,8 +145,9 @@
       "groupName": "Playwright"
     },
     {
-      "description": "Microsoft's registry gives no release date, so with the minimum release age the image would stay pending forever and the npm package would come alone, which never gets green. The age is still kept: the npm package waits its 3 days, and the same T1 test lets the image in only at that version.",
+      "description": "Microsoft's registry gives no release date, so with the minimum release age a new version of the image would stay pending forever and the npm package would come alone, which never gets green. The npm package keeps the 3 days for that version: the same T1 test lets the image in only beside it. A new digest behind the same version has nothing that vouches for its age, so it stays pending until somebody ticks it in the dependency dashboard.",
       "matchPackageNames": ["mcr.microsoft.com/playwright"],
+      "matchUpdateTypes": ["major", "minor", "patch"],
       "minimumReleaseAgeBehaviour": "timestamp-optional"
     },
     {
