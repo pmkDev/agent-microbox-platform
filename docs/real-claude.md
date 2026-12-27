@@ -111,7 +111,7 @@ The rule, the service account, the workspace and the IDs stay. Two clusters at t
 - `amp run pii-round-trip` needs the mock model's echo and does not pass with Claude, but its call costs money.
 - `amp kill` stops real Claude like any upstream.
 - To change from one way to the other, switch back to the mock model first.
-- Before `./teardown` switch back too. It removes the Secret with your API key along with everything else, but only if the cluster answers: a k3s that was there before `./setup` and is stopped keeps it. And it does not remind you that the key stays valid at Anthropic.
+- Before `./teardown` switch back too. It removes the Secret with your API key along with everything else, but only if the cluster answers: with a k3s that was there before `./setup` and is stopped it ends with an error, and the Secret stays until you start k3s and run it again. And it does not remind you that the key stays valid at Anthropic.
 - To end the access for good, disable the rule or delete the API key in the Console.
 
 ### If a switch is cut off

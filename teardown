@@ -3,7 +3,8 @@
 #
 # k3s is uninstalled when setup installed it (which also removes every release, image and
 # volume in it). A k3s that was there before setup stays; then only AMP's releases,
-# namespaces and images are removed from it. Before that, setup's changes to Ollama (its
+# namespaces and images are removed from it, and when it does not answer, teardown stops
+# before it removes anything. Before the cluster, setup's changes to Ollama are undone (its
 # drop-in; Ollama and the model only if setup installed or pulled them). Then the images
 # setup built with docker, and the state directory (pinned tools, kubeconfig, markers).
 # Evidence in docs/evidence/ is part of the repository and stays. Idempotent: a second run
@@ -35,15 +36,39 @@ ours=0
 left=()
 k3s_uninstall=/usr/local/bin/k3s-uninstall.sh
 
-# --- 0. Ollama on the host --------------------------------------------------------------
-# First: the markers in the state directory say what setup installed or pulled, and the
-# model can only be removed while Ollama still listens on k3s's pod-network bridge.
+# --- 0. The k3s that was here before setup ----------------------------------------------
+# Before anything is removed: what is in a k3s that does not answer cannot be removed, and
+# comes back when it starts. The state directory stays for the run that can.
+if [ "$ours" = 0 ] && command -v k3s >/dev/null 2>&1; then
+  amp_step "The k3s that was here before setup"
+  # A kubeconfig of teardown's own, outside the state directory, so a second run that
+  # finds nothing to do creates nothing either.
+  kubeconfig=$(mktemp)
+  trap 'rm -f "$kubeconfig"' EXIT
+  found=0
+  amp_find_kubeconfig "$kubeconfig" || found=$?
+  [ "$found" != 2 ] ||
+    amp_die "cannot tell whether AMP is still installed in k3s: sudo refuses to read k3s's kubeconfig" \
+      "Run ./teardown without --non-interactive, or as root. Nothing was removed."
+  [ "$found" = 0 ] ||
+    amp_die "k3s does not answer, so AMP may still be installed in it; nothing was removed" \
+      "Start it (sudo systemctl start k3s), then run ./teardown again." \
+      "Look: sudo k3s kubectl get --raw /readyz; sudo journalctl -u k3s" \
+      "If you do not need this k3s any more, uninstall it instead (k3s-uninstall.sh), then run" \
+      "./teardown again."
+  export KUBECONFIG=$kubeconfig
+  amp_ok "k3s answers"
+fi
+
+# --- 0a. Ollama on the host -------------------------------------------------------------
+# Before the cluster: the markers in the state directory say what setup installed or pulled,
+# and the model can only be removed while Ollama still listens on k3s's pod-network bridge.
 amp_step "Ollama (the optional model upstream)"
 amp_ollama_teardown
 
 # --- 0b. Lite mode's Worker -------------------------------------------------------------
-# First: wrangler dev, its sandbox containers and the mock model it forwards to run outside
-# k3s, and their pid file is in the state directory.
+# Before the cluster: wrangler dev, its sandbox containers and the mock model it forwards to
+# run outside k3s, and their pid file is in the state directory.
 amp_step "Container backend: the Worker under wrangler dev, its sandboxes, its model upstream"
 if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
   amp_lite_down
@@ -65,18 +90,8 @@ if [ "$ours" = 1 ]; then
   rm -f "$AMP_K3S_MARKER"
 else
   amp_step "AMP in the k3s that was here before setup"
-  # A kubeconfig of teardown's own, outside the state directory, so a second run that
-  # finds nothing to do creates nothing either.
-  kubeconfig=$(mktemp)
-  trap 'rm -f "$kubeconfig"' EXIT
-  if [ -s "$AMP_KUBECONFIG" ]; then
-    cat "$AMP_KUBECONFIG" >"$kubeconfig"
-  elif command -v k3s >/dev/null 2>&1; then
-    amp_sudo cat "$AMP_K3S_KUBECONFIG" >"$kubeconfig" 2>/dev/null || true
-  fi
-  export KUBECONFIG=$kubeconfig
-  if ! command -v k3s >/dev/null 2>&1 || ! amp_kubectl get --raw /readyz >/dev/null 2>&1; then
-    amp_already "no k3s to clean (not installed, or its API does not answer)"
+  if ! command -v k3s >/dev/null 2>&1; then
+    amp_already "k3s is not installed"
   else
     # Helm's release records carry the release name as a label.
     releases=$(amp_kubectl get secrets --all-namespaces --selector owner=helm \
@@ -133,6 +148,10 @@ else
     if grep -q '^localhost/amp/' < <(amp_sudo k3s ctr --namespace k8s.io images list --quiet); then
       left+=("AMP images in k3s")
     fi
+    # The checks above take no answer for "gone".
+    amp_k3s_answers ||
+      amp_die "k3s stopped answering, so AMP may still be installed in it" \
+        "Start it (sudo systemctl start k3s), then run ./teardown again."
   fi
 fi
 

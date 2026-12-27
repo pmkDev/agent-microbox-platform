@@ -134,6 +134,8 @@ Everything setup creates outside the cluster and this checkout is under `${XDG_S
 
 ### What `./teardown` does
 
+A k3s that was there before setup must answer: AMP cannot be removed from one that is stopped, and comes back when it starts. Then `./teardown` says so and ends with an error before it removes anything, so its state directory stays too. Start k3s (`sudo systemctl start k3s`) and run it again, or uninstall that k3s if nothing else needs it.
+
 0. Lite mode: `wrangler dev` (which removes its containers), any sandbox container it left, an `amp-lite-model` container an older lite mode left, and the `INPUT` and `DOCKER-USER` rules tagged `amp-lite`.
 1. If setup installed k3s, `k3s-uninstall.sh`, which removes every release, image and volume with it. If k3s was there before, `helmfile destroy`, the three namespaces (with the secrets setup created), the Prometheus operator's CRDs if setup installed them (Helm never deletes CRDs), and AMP's images in k3s; k3s stays. Either way the data on volumes goes: monitoring's and the sandbox service's run store. So does full mode's hand-over storage, `/var/lib/amp-handover`, with any repository a crash left there; setup's `sudo` made it, so removing it needs `sudo` too.
 2. The images setup built with docker. Docker's build cache is docker's own (`docker builder prune`).

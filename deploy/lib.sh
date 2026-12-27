@@ -92,7 +92,22 @@ amp_kubectl() { k3s kubectl "$@"; }
 # True when the k3s API answers with the state kubeconfig.
 amp_cluster_reachable() {
   command -v k3s >/dev/null 2>&1 && [ -s "$AMP_KUBECONFIG" ] &&
-    amp_kubectl get --raw /readyz >/dev/null 2>&1
+    amp_k3s_answers
+}
+
+amp_k3s_answers() { amp_kubectl get --raw /readyz >/dev/null 2>&1; }
+
+# amp_find_kubeconfig <file>: into that file the kubeconfig by which the k3s here answers:
+# the state directory's copy, else the one k3s wrote (root-only), as when the copy is lost or
+# of an earlier k3s. Returns 1 when k3s answers by neither, 2 when the second cannot be tried
+# because sudo refuses.
+amp_find_kubeconfig() {
+  if [ -s "$AMP_KUBECONFIG" ] && cat "$AMP_KUBECONFIG" >"$1" &&
+    KUBECONFIG=$1 amp_k3s_answers; then
+    return 0
+  fi
+  amp_sudo true || return 2
+  amp_sudo cat "$AMP_K3S_KUBECONFIG" >"$1" 2>/dev/null && KUBECONFIG=$1 amp_k3s_answers
 }
 
 # amp_secret_apply <namespace> <secret> <key> <value> [<key> <value>...]: create or
