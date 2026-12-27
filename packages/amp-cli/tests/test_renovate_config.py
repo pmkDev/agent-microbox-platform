@@ -2,6 +2,7 @@
 
 import json
 import re
+from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import Any
 
@@ -17,6 +18,14 @@ def detected_image(path: str, pattern: str) -> str:
     return names.pop()
 
 
+def matches(package: str, pattern: str) -> bool:
+    """Exact name, glob or /regex/, as Renovate's matchPackageNames; its negation is not in use."""
+    assert not pattern.startswith("!"), f"teach this test the negated pattern {pattern}"
+    if pattern.startswith("/"):
+        return re.search(pattern[1:-1], package) is not None
+    return fnmatchcase(package, pattern)
+
+
 def settings(package: str, update_type: str) -> dict[str, Any]:
     """What the rules by name and update type say; as in Renovate, the last match wins."""
     config = json.loads((ROOT / "renovate.json").read_text())
@@ -25,7 +34,7 @@ def settings(package: str, update_type: str) -> dict[str, Any]:
         matchers = {key for key in rule if key.startswith("match")}
         if not matchers <= {"matchPackageNames", "matchUpdateTypes"}:
             continue
-        if package not in rule.get("matchPackageNames", [package]):
+        if not any(matches(package, name) for name in rule.get("matchPackageNames", ["*"])):
             continue
         if update_type not in rule.get("matchUpdateTypes", [update_type]):
             continue
@@ -44,7 +53,7 @@ def settings(package: str, update_type: str) -> dict[str, Any]:
         ),
         pytest.param(
             "deploy/charts/amp-kvm-device-plugin/values.yaml",
-            r"^  repository: (\S+)$",
+            r"^(?:  repository: |.*depName=)(\S+)$",
             id="KVM device plugin (ADR-0011)",
         ),
     ],
