@@ -243,10 +243,14 @@ amp_k3s_version() { k3s --version 2>/dev/null | awk 'NR == 1 { print $3 }'; }
 
 # --- Pinned tools -----------------------------------------------------------------------
 
-# amp_fetch <url> <file> <sha256>: download and refuse anything but the pinned bytes.
+# amp_fetch <url> <file> <sha256>: download and refuse anything but the pinned bytes. A host
+# that is out for a moment is asked again for about two minutes (curl waits 1, 2, 4, ...
+# seconds). One that does not answer or stops sending counts as out, and takes up to four; a
+# missing file fails at once.
 amp_fetch() {
   local url=$1 file=$2 sha256=$3
-  curl --fail --silent --show-error --location --retry 3 --output "$file" "$url" ||
+  curl --fail --silent --show-error --location --connect-timeout 10 --speed-limit 1 --speed-time 15 \
+    --retry 7 --retry-connrefused --retry-max-time 150 --output "$file" "$url" ||
     amp_die "cannot download $url"
   if ! printf '%s  %s\n' "$sha256" "$file" | sha256sum --check --status; then
     rm -f "$file"
