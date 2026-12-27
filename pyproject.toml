@@ -11,7 +11,7 @@ dev = [
     "pytest==9.2.0",
     # amp-eval's tests read .github/workflows/evals.yml; already in uv.lock (amp-charts').
     "pyyaml==6.0.5",
-    "ruff==0.17.7",
+    "ruff==0.17.8",
 ]
 
 [tool.uv.sources]
