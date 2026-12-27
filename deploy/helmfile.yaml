@@ -151,7 +151,7 @@ releases:
   - name: amp-rag-postgres
     namespace: amp
     chart: cloudpirates/postgres
-    version: 0.24.1
+    version: 0.24.2
     needs: [amp/amp-base]
     values:
       - values/rag-postgres.yaml
@@ -202,7 +202,7 @@ releases:
   - name: amp-langfuse-postgres
     namespace: amp-monitoring
     chart: cloudpirates/postgres
-    version: 0.24.1
+    version: 0.24.2
     condition: monitoring.enabled
     needs: [amp-monitoring/amp-monitoring-base]
     values:
