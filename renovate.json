@@ -145,6 +145,11 @@
       "groupName": "Playwright"
     },
     {
+      "description": "Microsoft's registry gives no release date, so with the minimum release age the image would stay pending forever and the npm package would come alone, which never gets green. The age is still kept: the npm package waits its 3 days, and the same T1 test lets the image in only at that version.",
+      "matchPackageNames": ["mcr.microsoft.com/playwright"],
+      "minimumReleaseAgeBehaviour": "timestamp-optional"
+    },
+    {
       "description": "VHS moves as one: ci-evidence.yml and amp_cli/evidence.py pin the same image (a T1 test checks it).",
       "matchPackageNames": ["ghcr.io/charmbracelet/vhs"],
       "groupName": "VHS"
