@@ -352,6 +352,9 @@ amp_kubectl wait --for=condition=Ready node --all --timeout=180s >/dev/null ||
   amp_die "the k3s node did not become Ready" "Look: sudo journalctl -u k3s"
 amp_look "KUBECONFIG=$AMP_KUBECONFIG k3s kubectl get nodes"
 
+# Before the images, which take long: helm would refuse to change such a release in step 10.
+amp_no_stuck_release
+
 # --- 6a. How long runs' large outputs are kept -------------------------------------------
 # Not before k3s answers: when nothing is remembered, the deployed release says what was chosen.
 amp_step "Old runs: their patch, log and check output"

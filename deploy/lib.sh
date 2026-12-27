@@ -288,6 +288,31 @@ amp_install_tools() {
   amp_did "helm $HELM_VERSION, helmfile $HELMFILE_VERSION, helm-diff $HELM_DIFF_VERSION in $AMP_TOOLS_DIR"
 }
 
+# --- Releases ---------------------------------------------------------------------------
+
+# Stops when a release of AMP is stuck: helm killed in the middle of a change leaves it
+# "pending-…" and refuses every later one. Its user frees it, not ./setup: the same state means
+# that another helm is at work right now.
+amp_no_stuck_release() {
+  local pending name namespace revision _ helm="KUBECONFIG=$AMP_KUBECONFIG $AMP_TOOLS_DIR/bin/helm"
+  local commands=()
+  pending=$(helm list --all-namespaces --filter '^amp-' --pending --no-headers) ||
+    amp_die "helm cannot list AMP's releases" "Look: $helm list --all-namespaces"
+  while read -r name namespace revision _; do
+    [ -n "$name" ] || continue
+    if [ "$revision" = 1 ]; then
+      # Its first installation: there is nothing to go back to.
+      commands+=("  $helm uninstall $name --namespace $namespace")
+    else
+      commands+=("  $helm rollback $name --namespace $namespace")
+    fi
+  done <<<"$pending"
+  [ ${#commands[@]} = 0 ] ||
+    amp_die "helm was interrupted in the middle of a change and refuses the next one" \
+      "If no other ./setup or helm is running, free what it left, then run ./setup again:" \
+      "${commands[@]}"
+}
+
 # --- Volumes ----------------------------------------------------------------------------
 
 # For ./teardown: the persistent volumes of AMP's namespaces that are still there, one per

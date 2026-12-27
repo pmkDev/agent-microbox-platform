@@ -121,6 +121,10 @@ Every step checks its target state first. It ends with `[already done]` when the
 
 Namespaces and the dummy secrets come before `helmfile apply`, not after it as the spec lists them: the key proxy and Postgres cannot start without them, and a secret value must not pass through Helm, whose release records store every value they render.
 
+### After an interrupted `./setup`
+
+Run it again. One case needs a command first: when helm itself was killed in the middle of a change (`kill -9`, `wsl --shutdown`, a power cut), it leaves the release `pending-upgrade`, `pending-install` or `pending-rollback` and refuses every later change with "another operation is in progress". `./setup` then stops after step 6, names each such release and prints the command that frees it: `helm rollback`, or `helm uninstall` for a release that was never fully installed. It does not run it itself, because a release looks the same while another helm is at work on it.
+
 ### Updating an installation
 
 Run `./setup` again from the newer checkout, in the same mode. It builds the images that changed and upgrades the releases in place; volumes and secrets stay. A run that is going on is lost when the sandbox service is replaced: the old service ends its runs, and the new one does nothing until the old one has ended ([sandbox service](sandbox-service.md#sandbox-service)). The old one has to know this too: in the first update from a version before ticket [#52](https://github.com/pmkDev/agent-microbox-platform/issues/52), and when going back to one, the two can overlap for up to 30 seconds. So update while no run is going on.
