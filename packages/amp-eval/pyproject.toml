@@ -11,7 +11,7 @@ dependencies = [
     "amp-pii-service",
     "amp-rag-agent",
     # Already in the workspace through amp-rag-agent; the real-model eval uses them itself.
-    "anthropic==2.21.0",
+    "anthropic==2.25.0",
     "httpx2>=2.18,<3",
     "langfuse==5.3.0",
 ]

@@ -7,7 +7,7 @@ requires-python = ">=3.13"
 dependencies = [
     "amp-common",
     "amp-corpus",
-    "anthropic==2.21.0",
+    "anthropic==2.25.0",
     "httpx2>=2.18,<3",
     "langfuse==5.3.0",
     "opentelemetry-sdk>=1.45,<2",
