@@ -36,6 +36,11 @@ async function open({ video } = {}) {
   return { browser, context };
 }
 
+/** Waits until the page has made no request for half a second. */
+async function settled(page, ms = 30_000) {
+  await page.waitForLoadState("networkidle", { timeout: ms });
+}
+
 /** A screenshot of the page (or of one element, `of`) into `dir/name`, printed as written. */
 async function shot(page, dir, name, { fullPage = true, of } = {}) {
   fs.mkdirSync(dir, { recursive: true });
@@ -58,4 +63,4 @@ async function keepVideo(page, context, dir, name) {
   return file;
 }
 
-module.exports = { VIEWPORT, options, open, shot, keepVideo };
+module.exports = { VIEWPORT, options, open, settled, shot, keepVideo };

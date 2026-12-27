@@ -22,7 +22,7 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
-const { options, open, shot, keepVideo } = require("./lib.cjs");
+const { options, open, settled, shot, keepVideo } = require("./lib.cjs");
 
 const PROJECT = "amp-local";
 const LANGFUSE_USER = "admin@amp.localhost";
@@ -64,7 +64,7 @@ async function grafana(context, base, out) {
   // The dashboard, logged in: a panel title of amp-platform.json, never the login page.
   await page.getByText("Model call latency").first().waitFor({ timeout: 60_000 });
   if (page.url().includes("/login")) throw new Error("Grafana shows its login page");
-  await page.waitForLoadState("networkidle");
+  await settled(page);
   await page.waitForTimeout(5000);
   await shot(page, path.join(out, "monitoring"), "grafana-dashboard.png");
   await page.close();
@@ -174,7 +174,7 @@ async function langfuse(base, rag, out) {
   await page.getByText(/\[\[PERSON_/).first().waitFor({ timeout: 30_000 }).catch(() => {
     console.log("the trace view shows no pseudonym without a click; the API check above stands");
   });
-  await page.waitForLoadState("networkidle");
+  await settled(page);
   await page.waitForTimeout(2000);
   await shot(page, path.join(out, "rag-agent"), "langfuse-trace.png");
   await keepVideo(page, clip.context, path.join(out, "rag-agent"), "langfuse-trace.webm");
