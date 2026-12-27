@@ -56,7 +56,8 @@ Usage: ./setup [--mode full|lite] [--upstream mock|ollama] [--non-interactive]
   --keep-outputs DAYS|forever
                        How old a run gets before its patch, its log and what its checks
                        printed are deleted, for good; its results stay. Default: the choice
-                       of the last run, else 90.
+                       of the last run, else 90; setup stops when it knows no choice
+                       and the installed AMP has another time.
   --corpus job-radar=<snapshot.json>
                        Let the RAG agent answer from real postings: a snapshot made with
                        job-radar's CLI, imported into the ignored folder local/corpus/ and
@@ -107,21 +108,40 @@ LITE_CORES=6 LITE_RAM_GB=24 LITE_DISK_GB=60
 
 is_wsl() { grep -qi microsoft /proc/sys/kernel/osrelease 2>/dev/null; }
 
-# --- 0. Not while real Claude is on ------------------------------------------------------
-# Real Claude is switched on and off by deploy/upstream.sh only. This setup would switch it
-# off without a word. When the cluster answers but does not say which upstream it has,
-# setup stops too: its smoke tests must never cost money.
-if amp_cluster_reachable; then
-  { deployed_upstream=$(amp_upstream_field name) && leaving_upstream=$(amp_upstream_field leaving); } ||
-    amp_die "cannot tell which model upstream the platform has" \
-      "Look: KUBECONFIG=$AMP_KUBECONFIG k3s kubectl get configmap --namespace amp amp-key-proxy-upstream"
-  [ "$deployed_upstream" != anthropic ] ||
-    amp_die "real Claude is the active upstream" \
-      "Switch back first (deploy/upstream.sh mock), then run ./setup, then switch on again."
-  [ -z "$leaving_upstream" ] ||
-    amp_die "a switch back to the mock model is not complete: real Claude may still answer" \
-      "Finish it first (deploy/upstream.sh mock), then run ./setup."
-fi
+# --- 0. What the installed AMP has, before anything changes --------------------------------
+# With a kubeconfig of its own, because the state directory's may be lost, as another user's is.
+# In a subshell, so that the kubeconfig is gone when it ends; a failure in it ends setup.
+(
+  if command -v k3s >/dev/null 2>&1; then
+    kubeconfig=$(mktemp)
+    trap 'rm -f "$kubeconfig"' EXIT
+    amp_step "What is installed here"
+    found=0
+    amp_find_kubeconfig "$kubeconfig" || found=$?
+    [ "$found" != 2 ] ||
+      amp_die "sudo refuses to read k3s's kubeconfig, so setup cannot tell what is installed" \
+        "Run ./setup without --non-interactive, or as root."
+    if [ "$found" != 0 ]; then
+      amp_ok "k3s does not answer yet; how long outputs are kept is checked when it does"
+      exit 0
+    fi
+    export KUBECONFIG=$kubeconfig
+    # Real Claude is switched on and off by deploy/upstream.sh only. This setup would switch it
+    # off without a word. When the cluster answers but does not say which upstream it has,
+    # setup stops too: its smoke tests must never cost money.
+    { deployed_upstream=$(amp_upstream_field name) && leaving_upstream=$(amp_upstream_field leaving); } ||
+      amp_die "cannot tell which model upstream the platform has" \
+        "Look: sudo k3s kubectl get configmap --namespace amp amp-key-proxy-upstream"
+    [ "$deployed_upstream" != anthropic ] ||
+      amp_die "real Claude is the active upstream" \
+        "Switch back first (deploy/upstream.sh mock), then run ./setup, then switch on again."
+    [ -z "$leaving_upstream" ] ||
+      amp_die "a switch back to the mock model is not complete: real Claude may still answer" \
+        "Finish it first (deploy/upstream.sh mock), then run ./setup."
+  fi
+  amp_choose_keep_outputs "$keep_outputs" >/dev/null
+  ! command -v k3s >/dev/null 2>&1 || amp_ok "nothing in it stands in the way of this setup"
+)
 
 # --- 1. KVM and AppArmor ----------------------------------------------------------------
 amp_step "KVM and AppArmor (full mode runs coding agents in microVMs)"
@@ -285,24 +305,6 @@ else
 fi
 [ "$monitoring" = on ] || amp_monitoring_off
 
-# --- 4d. How long runs' large outputs are kept ---------------------------------------------
-amp_step "Old runs: their patch, log and check output"
-saved_keep_outputs=$(cat "$AMP_STATE_DIR/keep-outputs" 2>/dev/null || true)
-keep_outputs=$(amp_keep_outputs "$keep_outputs")
-if [ "$keep_outputs" = forever ]; then
-  keep_outputs_days=0
-  kept="kept for ever"
-else
-  keep_outputs_days=$keep_outputs
-  kept="deleted $keep_outputs days after a run was accepted"
-fi
-if [ "$saved_keep_outputs" = "$keep_outputs" ]; then
-  amp_already "$kept"
-else
-  amp_did "$kept"
-fi
-[ "$keep_outputs" = forever ] || amp_info "To keep them all: ./setup --keep-outputs forever"
-
 # --- 5. Pinned tools --------------------------------------------------------------------
 amp_step "Pinned tools: helm, helmfile, helm-diff"
 amp_install_tools
@@ -349,6 +351,25 @@ done
 amp_kubectl wait --for=condition=Ready node --all --timeout=180s >/dev/null ||
   amp_die "the k3s node did not become Ready" "Look: sudo journalctl -u k3s"
 amp_look "KUBECONFIG=$AMP_KUBECONFIG k3s kubectl get nodes"
+
+# --- 6a. How long runs' large outputs are kept -------------------------------------------
+# Not before k3s answers: when nothing is remembered, the deployed release says what was chosen.
+amp_step "Old runs: their patch, log and check output"
+saved_keep_outputs=$(cat "$AMP_STATE_DIR/keep-outputs" 2>/dev/null || true)
+keep_outputs=$(amp_keep_outputs "$keep_outputs")
+if [ "$keep_outputs" = forever ]; then
+  keep_outputs_days=0
+  kept="kept for ever"
+else
+  keep_outputs_days=$keep_outputs
+  kept="deleted $keep_outputs days after a run was accepted"
+fi
+if [ "$saved_keep_outputs" = "$keep_outputs" ]; then
+  amp_already "$kept"
+else
+  amp_did "$kept"
+fi
+[ "$keep_outputs" = forever ] || amp_info "To keep them all: ./setup --keep-outputs forever"
 
 # --- 6b. The upstream on the host -------------------------------------------------------
 # Ollama runs on the host, outside k3s, listening only on k3s's pod-network bridge, which

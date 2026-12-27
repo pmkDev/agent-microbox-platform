@@ -68,7 +68,7 @@ Before the run, found while the way to it was built, tested and reviewed:
 
 - **The agent cannot read the image's own settings**, so without a permission mode on the command line Claude Code denies itself every edit and still ends with 0 ([agent-microbox#65](https://github.com/pmkDev/agent-microbox/issues/65), open). The command below passes the mode.
 - **`./setup` stays stuck after helm was killed in the middle of an upgrade** ([#126](https://github.com/pmkDev/agent-microbox-platform/issues/126), open).
-- **A lost state directory puts the time for keeping outputs back to 90 days** ([#127](https://github.com/pmkDev/agent-microbox-platform/issues/127), open).
+- **A lost state directory put the time for keeping outputs back to 90 days** ([#127](https://github.com/pmkDev/agent-microbox-platform/issues/127), fixed since: `./setup` stops instead).
 
 In the run:
 

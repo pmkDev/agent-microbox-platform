@@ -138,9 +138,22 @@ amp_upstream_field() {
 
 # How long a run's patch, its log and what its checks printed are kept, in days or "forever"
 # (docs/sandbox-service.md, What stays of a run): what is asked for, else the last run's
-# choice, else 90. Remembered, because what a forgotten option deletes does not come back.
+# choice, else 90, and remembered, because what a forgotten option deletes does not come back.
 amp_keep_outputs() {
-  local asked=$1 file="$AMP_STATE_DIR/keep-outputs" saved="" choice
+  local file="$AMP_STATE_DIR/keep-outputs" choice
+  choice=$(amp_choose_keep_outputs "$1") || exit 1
+  # Renamed only when it is whole, so that a full disk leaves the last choice.
+  [ "$(cat "$file" 2>/dev/null)" = "$choice" ] ||
+    { mkdir -p "$AMP_STATE_DIR" && printf '%s\n' "$choice" >"$file.new" && mv -fT "$file.new" "$file"; } ||
+    amp_die "cannot remember how long to keep outputs in $file" \
+      "Free some space or repair the directory, then run ./setup again with the same options."
+  printf '%s\n' "$choice"
+}
+
+# The choice alone; changes nothing. Stops when nothing is remembered and none is asked for, but
+# the deployed release has another time than 90 days. When there is a k3s, it must answer.
+amp_choose_keep_outputs() {
+  local asked=$1 file="$AMP_STATE_DIR/keep-outputs" saved="" deployed choice
   # Every failure is handled here: called in $(...), this function runs without set -e. A
   # choice that is there but lost is not the same as none.
   if [ -e "$file" ] || [ -L "$file" ]; then
@@ -152,12 +165,27 @@ amp_keep_outputs() {
   amp_is_time_to_keep "$choice" ||
     amp_die "not a time to keep outputs: '$choice'" \
       "Name it: ./setup --keep-outputs <days from 1 to 36500>|forever"
-  # Renamed only when it is whole, so that a full disk leaves the last choice.
-  [ "$saved" = "$choice" ] ||
-    { mkdir -p "$AMP_STATE_DIR" && printf '%s\n' "$choice" >"$file.new" && mv -fT "$file.new" "$file"; } ||
-    amp_die "cannot remember how long to keep outputs in $file" \
-      "Free some space or repair the directory, then run ./setup again with the same options."
+  if [ -z "$asked$saved" ] && command -v k3s >/dev/null 2>&1; then
+    deployed=$(amp_deployed_keep_outputs) ||
+      amp_die "cannot tell how long the installed AMP keeps outputs, and $file does not say" \
+        "Name it: ./setup --keep-outputs <days from 1 to 36500>|forever"
+    [ "${deployed:-90}" = 90 ] ||
+      amp_die "the installed AMP does not delete outputs after 90 days, and $file does not say how long to keep them" \
+        "To keep them as before: ./setup --keep-outputs $deployed" \
+        "With a shorter time, the older ones are deleted for good."
+  fi
   printf '%s\n' "$choice"
+}
+
+# The time the deployed sandbox service has, in days or "forever". Empty when there is none, no
+# platform yet, or one from before the option. Fails when the cluster cannot say.
+amp_deployed_keep_outputs() {
+  local args days
+  args=$(amp_kubectl get deployment --namespace amp amp-sandbox-service --ignore-not-found \
+    --output 'jsonpath={.spec.template.spec.containers[?(@.name=="sandbox-service")].args}') || return 1
+  [[ $args =~ --keep-outputs-days=([0-9]+) ]] || return 0
+  days=${BASH_REMATCH[1]}
+  if [ "$days" = 0 ]; then echo forever; else printf '%s\n' "$days"; fi
 }
 
 amp_is_time_to_keep() {
