@@ -32,7 +32,7 @@ run_id="t2-lite-model-path-$(date +%s)"
 model=amp-lite-path-probe
 name="Erika Mustermann"
 scratch=$(mktemp -d)
-trap 'rm -rf "$scratch"' EXIT
+trap '[ $? = 0 ] || deploy/lite-guard-log.sh; rm -rf "$scratch"' EXIT
 
 cluster_ip() { kubectl get service --namespace "$1" "$2" --output jsonpath='{.spec.clusterIP}'; }
 pod_ip() {
@@ -126,7 +126,7 @@ EOF
 echo "--- the log of a run that makes the same call"
 kubectl port-forward --namespace amp svc/amp-sandbox-service :8080 >"$scratch/forward.log" 2>&1 &
 forward=$!
-trap 'kill "$forward" 2>/dev/null; rm -rf "$scratch"' EXIT
+trap '[ $? = 0 ] || deploy/lite-guard-log.sh; kill "$forward" 2>/dev/null; rm -rf "$scratch"' EXIT
 for _ in $(seq 30); do
   grep -q 'Forwarding from 127' "$scratch/forward.log" && break
   sleep 1

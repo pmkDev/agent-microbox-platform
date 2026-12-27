@@ -43,6 +43,7 @@ from pathlib import Path
 from typing import ClassVar, cast
 
 import pytest
+from _pytest.capture import CaptureManager
 from amp_exporter.events import parse_event_file, parse_run_summary
 from amp_sandbox.backend import (
     DUMMY_MODEL_KEY,
@@ -69,12 +70,18 @@ from amp_sandbox.testing.contract import (
     git,
     parse_events,
 )
-from amp_sandbox.testing.worker import WORKER_DIR, WorkerUnavailableError, local_worker
+from amp_sandbox.testing.worker import (
+    SIDECAR_GUARD,
+    WORKER_DIR,
+    WorkerUnavailableError,
+    local_worker,
+)
 
 API_TOKEN = "dummy-worker-token-0000"  # noqa: S105 - a dummy
 #: The egress sidecar's control port (deploy/lite-firewall.sh, AMP_LITE_FW_SIDECAR_PORT).
 SIDECAR_CONTROL_PORT = 39001
 MODEL_HOST = "api.anthropic.com"
+GUARD_LOG = SIDECAR_GUARD.with_name("lite-guard-log.sh")
 #: The agent image the Worker maps to its sandbox image (wrangler.jsonc, AGENT_IMAGES).
 SANDBOX_IMAGE_DOCKERFILE = WORKER_DIR / "container" / "Dockerfile"
 
@@ -135,17 +142,31 @@ def upstream() -> Generator[Upstream]:
 
 
 @pytest.fixture(scope="session")
-def worker_url(upstream: Upstream, tmp_path_factory: pytest.TempPathFactory) -> Generator[str]:
+def worker_url(
+    upstream: Upstream, tmp_path_factory: pytest.TempPathFactory, request: pytest.FixtureRequest
+) -> Generator[str]:
+    state_dir = tmp_path_factory.mktemp("wrangler")
     try:
         with local_worker(
             api_token=API_TOKEN,
             pii_service_token=PLANTED_CREDENTIAL,
             model_upstream=upstream.url,
-            state_dir=tmp_path_factory.mktemp("wrangler"),
+            state_dir=state_dir,
         ) as url:
             yield url
+            if request.session.testsfailed:
+                _show_guard_log(state_dir / "wrangler-dev.log", request.config)
     except WorkerUnavailableError as error:
         pytest.fail(f"T2 cannot run: {error}")
+
+
+def _show_guard_log(log: Path, config: pytest.Config) -> None:
+    """Which sidecars the guard sealed, and why not the others, in the job's log: a refused
+    sandbox does not say it, and this output belongs to no failed test."""
+    capture = config.pluginmanager.getplugin("capturemanager")
+    assert isinstance(capture, CaptureManager)
+    with capture.global_and_fixture_disabled():
+        subprocess.run([str(GUARD_LOG), str(log)], check=False)  # noqa: S603 - our own script
 
 
 def backend_for(worker_url: str, wall_clock_limit_s: float) -> ContainerBackend:

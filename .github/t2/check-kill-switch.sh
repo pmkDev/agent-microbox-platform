@@ -19,7 +19,7 @@ workspace=/tmp/t2-kill-workspace
 
 kubectl port-forward --namespace amp svc/amp-sandbox-service 18081:8080 >/dev/null 2>&1 &
 kubectl port-forward --namespace amp svc/amp-key-proxy 18082:8080 >/dev/null 2>&1 &
-trap 'kill $(jobs -p) 2>/dev/null' EXIT
+trap '[ $? = 0 ] || deploy/lite-guard-log.sh; kill $(jobs -p) 2>/dev/null' EXIT
 sleep 5
 
 diagnose() {

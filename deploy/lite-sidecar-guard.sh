@@ -6,7 +6,8 @@
 # on this machine can tell them apart: the sidecar's control port (over the namespace's own
 # loopback), and the egress ports workerd opened for other sandboxes on the bridge's gateway.
 # So the rules go into the namespace itself. The guard waits for each sidecar to start and
-# runs the sidecar image's own iptables in it, once, for connections opened inside:
+# runs the sidecar image's own iptables in it, again if that fails, for connections opened
+# inside:
 #
 #   - TCP to the control port (39001) over loopback is refused, over IPv4 and IPv6: the
 #     sidecar listens on both, and with IPv6 on this machine the namespace has ::1. workerd
@@ -34,6 +35,11 @@ set -euo pipefail
 CONTROL_PORT=39001
 # Every egress sidecar of the Worker in workers/sandbox, as workerd names them.
 SIDECAR_NAME='-amp-sandbox-RunSandbox-.*-proxy$'
+# How long the guard tries to seal one sidecar: longer than a sandbox waits for it
+# (amp-sandbox-prepare: 30 seconds, from a little after its sidecar's start).
+SEAL_FOR_S=60
+# How long one try may take, so that a command that hangs leaves time for another.
+TRY_FOR_S=8
 
 guard_log() { printf '[amp-lite-guard] %s\n' "$*"; }
 
@@ -64,11 +70,11 @@ guard_rules() {
     'COMMIT'
 }
 
-# Seal one sidecar. Its control port answers only after it wrote its own rules (mangle
-# table), so nothing here gets in their way.
+# Try once to seal one sidecar. Its control port answers only after it wrote its own rules
+# (mangle table), so nothing here gets in their way.
 guard_seal() {
-  local id=$1 gateway args port="" subnet="" i
-  mapfile -t args < <(docker inspect --type container \
+  local id=$1 gateway args port="" subnet="" i status=0
+  mapfile -t args < <(timeout "$TRY_FOR_S" docker inspect --type container \
     --format '{{.NetworkSettings.Networks.bridge.Gateway}}{{range .Args}}{{"\n"}}{{.}}{{end}}' "$id")
   gateway=${args[0]:-}
   for ((i = 1; i < ${#args[@]} - 1; i++)); do
@@ -82,7 +88,7 @@ guard_seal() {
     return 1
   fi
   # shellcheck disable=SC2016 # expanded in the sidecar
-  if docker exec "$id" sh -c '
+  timeout "$TRY_FOR_S" docker exec "$id" sh -c '
     tries=0
     until wget -q -T 2 -O /dev/null "http://127.0.0.1:$1/ca" 2>/dev/null; do
       iptables-save -t filter 2>/dev/null | grep -q -- "--dport $1 " && exit 0
@@ -92,31 +98,54 @@ guard_seal() {
     done
     if [ -e /proc/net/if_inet6 ]; then printf "%s\n" "$3" | ip6tables-restore || exit 1; fi
     printf "%s\n" "$2" | iptables-restore' \
-    sh "$CONTROL_PORT" "$(guard_rules "$gateway" "$subnet" "$port")" "$(guard_rules6)"; then
+    sh "$CONTROL_PORT" "$(guard_rules "$gateway" "$subnet" "$port")" "$(guard_rules6)" || status=$?
+  if [ "$status" = 0 ]; then
     guard_log "sealed: ${id:0:12}, egress port $port"
   else
+    [ "$status" != 124 ] || port+=", nothing after $TRY_FOR_S seconds"
     guard_log "NOT sealed: ${id:0:12}, egress port $port"
     return 1
   fi
 }
 
+# Seal one sidecar, again after a failure, which can be Docker's for a moment: its sandbox
+# still waits, and does not start before a try succeeds.
+guard_keep_sealing() {
+  local id=$1 until=$((SECONDS + SEAL_FOR_S)) left
+  until guard_seal "$id"; do
+    if left=$(timeout "$TRY_FOR_S" docker ps --quiet --no-trunc --filter "id=$id") && [ -z "$left" ]; then
+      guard_log "gave up: ${id:0:12} is gone"
+      return 1
+    elif [ "$SECONDS" -ge "$until" ]; then
+      guard_log "gave up: ${id:0:12} after $SEAL_FOR_S seconds"
+      return 1
+    fi
+    sleep 0.5
+  done
+}
+
 # Seal every sidecar that runs and every one that starts, while process $1 lives.
 guard_watch() {
-  local parent=$1 id name since events status
+  local parent=$1 id name since events status part line
   while kill -0 "$parent" 2>/dev/null; do
     since=$(date +%s)
     exec 3< <(exec docker events --since "$since" --filter type=container --filter event=start \
       --format '{{.Actor.ID}} {{.Actor.Attributes.name}}')
     events=$!
     # What started before the events do; sealing twice changes nothing.
-    for id in $(docker ps --quiet --no-trunc --filter "name=$SIDECAR_NAME"); do
-      guard_seal "$id" &
+    for id in $(timeout "$TRY_FOR_S" docker ps --quiet --no-trunc --filter "name=$SIDECAR_NAME"); do
+      guard_keep_sealing "$id" &
     done
+    line=""
     while kill -0 "$parent" 2>/dev/null; do
       status=0
-      read -r -t 2 -u 3 id name || status=$?
+      IFS= read -r -t 2 -u 3 part || status=$?
+      # At the time limit `read` has taken what there was of a line, and the next one gives
+      # only the rest.
+      line+=$part
       if [ "$status" = 0 ]; then
-        if [[ $name =~ $SIDECAR_NAME ]]; then guard_seal "$id" & fi
+        id=${line%% *} name=${line#* } line=""
+        if [[ $name =~ $SIDECAR_NAME ]]; then guard_keep_sealing "$id" & fi
       elif [ "$status" -le 128 ]; then
         guard_log "docker events ended; connecting again"
         break

@@ -675,6 +675,7 @@ if [ "$mode" = lite ] || [ "$mode" = full ]; then
       scenario_status=$?
       set -e
       if [ "$scenario_status" != 0 ] || [ -z "$result" ]; then
+        [ "$mode" != lite ] || "$AMP_ROOT/deploy/lite-guard-log.sh" "$AMP_LITE_DIR/wrangler.log" >&2 || true
         amp_die "scenario $scenario failed" ${result:+"result: $result"} \
           "Look: $AMP_STATE_DIR/smoke-$scenario.log" \
           "and: $([ "$mode" = lite ] && echo "$AMP_LITE_DIR/wrangler.log" ||

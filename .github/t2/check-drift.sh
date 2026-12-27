@@ -32,7 +32,7 @@ diagnose() {
 kubectl port-forward --namespace amp svc/amp-sandbox-service 18080:8080 >/dev/null 2>&1 &
 kubectl port-forward --namespace amp svc/amp-exporter 19464:9464 >/dev/null 2>&1 &
 kubectl port-forward --namespace amp-monitoring svc/amp-prom-prometheus 19090:9090 >/dev/null 2>&1 &
-trap 'kill $(jobs -p) 2>/dev/null' EXIT
+trap '[ $? = 0 ] || deploy/lite-guard-log.sh; kill $(jobs -p) 2>/dev/null' EXIT
 sleep 5
 
 # The workspace the backend bundles for the sandbox, made inside the sandbox service's pod.

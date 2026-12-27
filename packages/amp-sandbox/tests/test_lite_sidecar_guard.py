@@ -15,13 +15,15 @@ from pathlib import Path
 import pytest
 
 GUARD = Path(__file__).resolve().parents[3] / "deploy" / "lite-sidecar-guard.sh"
+GUARD_LOG = GUARD.with_name("lite-guard-log.sh")
 SIDECAR = "5" * 64
 NAME = "workerd-amp-sandbox-RunSandbox-1-proxy"
 #: amp-sandbox-prepare gives up after this long (workers/sandbox/container).
 SANDBOX_WAITS_S = 30
 
 # One sidecar, which starts when the guard listens for events. $FAKE holds what the test asks
-# for: `<command>-fails` is how often that command fails; `gone` is there once it is removed.
+# for: `<command>-fails` is how often that command fails; `<command>-hangs` makes the next one
+# about the sidecar hang; `gone` is there once the sidecar is removed.
 _DOCKER = r"""#!/usr/bin/env bash
 set -eu
 command=$1
@@ -31,6 +33,10 @@ if [ "$left" -gt 0 ]; then
   echo $((left - 1)) >"$FAKE/$command-fails"
   echo "Error response from daemon: not now" >&2
   exit 1
+fi
+if [ -e "$FAKE/$command-hangs" ] && [[ "$*" = *"$SIDECAR"* ]]; then
+  rm "$FAKE/$command-hangs"
+  exec sleep 60
 fi
 case $command in
   events)
@@ -125,6 +131,17 @@ def test_a_sidecar_whose_first_attempt_fails_is_sealed_while_its_sandbox_waits(
     assert "NOT sealed: 555555555555" in guard.log
 
 
+def test_an_attempt_that_hangs_leaves_time_for_another(start: Start, tmp_path: Path) -> None:
+    (tmp_path / "exec-hangs").touch()
+    (tmp_path / "ps-hangs").touch()
+
+    guard = start()
+
+    assert guard.says("] sealed: 555555555555, egress port 40001"), guard.log
+    assert "NOT sealed: 555555555555, egress port 40001, nothing after 8 seconds" in guard.log
+    assert not (tmp_path / "ps-hangs").exists()
+
+
 def test_a_sidecar_is_sealed_when_its_start_event_arrives_in_two_parts(start: Start) -> None:
     """The guard stops waiting for events every 2 seconds to look whether wrangler dev still
     runs. What it had read of an event by then is not lost."""
@@ -146,3 +163,37 @@ def test_a_sidecar_that_cannot_be_sealed_is_never_called_sealed_and_is_left_once
     time.sleep(1.5)
     assert guard.calls("exec") == tried
     assert "] sealed:" not in guard.log
+
+
+def test_the_guard_s_lines_are_shown_with_what_went_wrong(start: Start) -> None:
+    guard = start(exec=1)
+    assert guard.says("] sealed: 555555555555"), guard.log
+
+    shown = subprocess.run(  # noqa: S603 - the repository's own script
+        [str(GUARD_LOG), str(guard.folder / "guard.log")],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+
+    assert "Error response from daemon: not now\n[amp-lite-guard] NOT sealed: 5555" in shown
+    assert "[amp-lite-guard] sealed: 555555555555" in shown
+
+
+def test_an_early_failure_is_shown_however_many_sidecars_follow(tmp_path: Path) -> None:
+    log = tmp_path / "wrangler.log"
+    later = "[wrangler:info] POST /v1/sandboxes 201\n[amp-lite-guard] sealed: 1, egress port 2\n"
+    log.write_text("why\n[amp-lite-guard] NOT sealed: 5, egress port 6\n" + later * 200)
+
+    shown = subprocess.run(  # noqa: S603 - the repository's own script
+        [str(GUARD_LOG), str(log)], capture_output=True, text=True, check=True
+    ).stdout
+
+    assert "why\n[amp-lite-guard] NOT sealed: 5" in shown
+
+
+def test_a_missing_log_hides_no_failure_before_it(tmp_path: Path) -> None:
+    shown = subprocess.run(  # noqa: S603 - the repository's own script
+        [str(GUARD_LOG), str(tmp_path / "none.log")], capture_output=True, text=True, check=True
+    )
+    assert "no line of the guard" in shown.stdout
