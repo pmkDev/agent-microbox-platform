@@ -6,7 +6,7 @@
 #
 # It needs nothing mounted.
 
-FROM docker.io/astral/uv:0.13.15@sha256:9e1afff0fa28872489c48436636abdb8b81f1a7cb4ad2052e73cb28b834f0027 AS uv
+FROM docker.io/astral/uv:0.14.0@sha256:63f073253f2826c7776cfd6072c08003422c4ada0ed87c7edc734ad2358f2c7f AS uv
 
 # Python base, both stages: the 2026-12-19 build, pinned 2026-12-20, younger than 3 days
 # because it fixes the image scan's HIGH findings (AGENTS.md, Pins): openssl
