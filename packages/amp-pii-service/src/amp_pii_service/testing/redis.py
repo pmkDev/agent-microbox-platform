@@ -21,11 +21,11 @@ from redis.exceptions import ConnectionError as RedisConnectionError
 from redis.exceptions import OutOfMemoryError
 
 DEPLOY = Path(__file__).resolve().parents[5] / "deploy"
-#: What version 0.42.6 of the chart cloudpirates/redis runs by default (its values.yaml).
-CHART_VERSION = "0.42.6"
+#: What version 0.42.11 of the chart cloudpirates/redis runs by default (its values.yaml).
+CHART_VERSION = "0.42.11"
 IMAGE = (
     "docker.io/library/redis:8.12.2"
-    "@sha256:e490f9a6ba3361161b216cfd6f2fc4126c6e41d63b4c3611fb36dd3f14757030"
+    "@sha256:f0f308ce3b9a22a57e11df9e8d7fdfc48daf4351c3ca3d2c017a2fb0e9df071a"
 )
 _RELEASE = re.compile(r"- name: amp-pii-redis\n(?:    .*\n)*?    version: (\S+)\n")
 _CONTENT = re.compile(r"^  content: \|\n((?:    .*\n|\n)+)", re.MULTILINE)

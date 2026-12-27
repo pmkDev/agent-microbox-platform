@@ -152,7 +152,7 @@ One chart per AMP service under [`deploy/charts/`](../deploy/charts/) and one he
 | `amp-base` | `amp-base` | Default deny (ingress and egress) and cluster DNS for both namespaces, the `forwarder` service account in `amp-runs`, and run pods' egress to the PII service. |
 | `amp-mock-model` | `amp-mock-model` | The mock model, the key proxy's upstream. As a service it echoes messages that start with `Echo: `. |
 | `amp-key-proxy` | `amp-key-proxy` | The key proxy, its configuration, and the credential mounted from `amp-model-credential`; with [real Claude](real-claude.md) the token refresher beside it and no Secret, or the Secret with your own API key instead. |
-| `amp-pii-redis` | `cloudpirates/redis` 0.42.6 | Redis for the pseudonym mapping and the run logs that are not fetched yet: one instance, nothing written to disk, at most 384 MB, no password. |
+| `amp-pii-redis` | `cloudpirates/redis` 0.42.11 | Redis for the pseudonym mapping and the run logs that are not fetched yet: one instance, nothing written to disk, at most 384 MB, no password. |
 | `amp-pii-service` | `amp-pii-service` | The PII service, a cluster role that can only create TokenReviews, and the policy that closes its Redis to everyone else. With monitoring it also has the Langfuse project keys, for the runs' traces. |
 | `amp-rag-postgres` | `cloudpirates/postgres` 0.24.1 | Postgres with pgvector (the image CI pins), no persistence: the RAG agent ingests the corpus at every start. |
 | `amp-rag-agent` | `amp-rag-agent` | The RAG agent with its own service account (the PII service's `--rag-agent-account`) and a projected token; its DSN is put together in the pod from the dummy password, and the policy that closes Postgres to everyone else. |
@@ -168,7 +168,7 @@ With monitoring, in namespace `amp-monitoring` (helmfile `condition: monitoring.
 |---|---|---|
 | `amp-monitoring-base` | `amp-monitoring-base` | The namespace's default deny and each component's traffic, and the Grafana dashboard ConfigMap (JSON under [`dashboards/`](../deploy/charts/amp-monitoring-base/dashboards/)). |
 | `amp-prometheus-stack` | `prometheus-community/kube-prometheus-stack` 96.2.2 | The Prometheus operator and its CRDs, Prometheus, Alertmanager with the Slack receiver, Grafana. No node exporter, kube-state-metrics, cluster scraping or default rules and dashboards. |
-| `amp-langfuse-postgres`, `amp-langfuse-redis`, `amp-langfuse-minio` | `cloudpirates/postgres` 0.24.1, `cloudpirates/redis` 0.42.6, `cloudpirates/minio` 0.14.0 | Langfuse's stores; Postgres and MinIO on volumes, Redis without. |
+| `amp-langfuse-postgres`, `amp-langfuse-redis`, `amp-langfuse-minio` | `cloudpirates/postgres` 0.24.1, `cloudpirates/redis` 0.42.11, `cloudpirates/minio` 0.14.0 | Langfuse's stores; Postgres and MinIO on volumes, Redis without. |
 | `amp-langfuse-clickhouse` | `amp-clickhouse` | Single-node ClickHouse for Langfuse (the official chart deploys ClickHouse only through the ClickHouse operator, which needs cert-manager). |
 | `amp-langfuse` | `langfuse/langfuse` 2.4.1 (Langfuse 4.98.0) | Langfuse web and worker, its bundled stores off, initialized headless with the project `amp-local` and its keys. |
 | `amp-monitoring` | `amp-monitoring` | ServiceMonitors for the PII service, the exporter and the RAG agent, AMP's alert rules, and `amp alert test` as a Helm test. |
