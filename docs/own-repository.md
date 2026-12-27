@@ -17,7 +17,7 @@ They run without a model, a network or Docker: `python-lint`, `python-types`, `w
 | Tests with the spaCy models: most of the PII service's and the RAG agent's, the RAG evals, the `pii-round-trip` scenario and the forwarder's conformance suite | No lockfile names the models; they are downloaded from GitHub | `--leave-out=detector` |
 | Tests that render the Helm charts | The pinned helm is downloaded from get.helm.sh | `--leave-out=helm`, `--leave-out=clickhouse` |
 | Tests with a real Postgres or Redis | Docker | `--leave-out=pgvector`, `--leave-out=deployed`, two `--deselect` |
-| The web pages' tests | A browser | `--ignore` |
+| The web pages' tests and the evidence shots' | A browser | `--ignore` |
 | The drift rules' tests | promtool in Docker | `--ignore` |
 | One test of `./setup` | It expects the `sudo` command | `--deselect` |
 | One test of lite mode's Worker | It calls `pgrep`, which `microbox-base` does not have | `--deselect` |

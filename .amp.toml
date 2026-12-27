@@ -35,6 +35,7 @@ python-tests = '''
 PYTHONPATH=$(printf '%s\n' "$PWD"/packages/*/src | paste -sd:) pytest \
   --leave-out=detector --leave-out=helm --leave-out=clickhouse \
   --leave-out=pgvector --leave-out=deployed \
+  --ignore=packages/amp-cli/tests/test_evidence_shots.py \
   --ignore=packages/amp-exporter/tests/test_drift_rules.py \
   --ignore=packages/amp-rag-agent/tests/test_web_page.py \
   --ignore=packages/amp-sandbox-service/tests/test_web_page.py \

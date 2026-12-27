@@ -36,9 +36,18 @@ async function open({ video } = {}) {
   return { browser, context };
 }
 
-/** Waits until the page has made no request for half a second. */
-async function settled(page, ms = 30_000) {
-  await page.waitForLoadState("networkidle", { timeout: ms });
+/**
+ * Waits until the page has made no request for half a second, for at most `ms`. Some pages
+ * never stop (Langfuse, now and then), and that is no fault of what they show: wait for the
+ * shot's content first, with a `waitFor` that fails without it.
+ */
+async function settled(page, ms = 15_000) {
+  try {
+    await page.waitForLoadState("networkidle", { timeout: ms });
+  } catch (error) {
+    if (error.name !== "TimeoutError") throw error;
+    console.log(`${new URL(page.url()).pathname} is not quiet after ${ms / 1000} s; going on`);
+  }
 }
 
 /** A screenshot of the page (or of one element, `of`) into `dir/name`, printed as written. */
