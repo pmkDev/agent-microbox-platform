@@ -351,7 +351,9 @@ def test_the_log_says_so_when_entries_were_lost(platform: Serve) -> None:
         run_id = p.start()
         agent = Agent(p.pii, run=run_id)
         agent.call(text("Fix it."))
-        assert wait_until(lambda: len(p.log(run_id)) == 4)
+        # Fetched and acknowledged: with the answer to that, the collector also knows that the
+        # process recorder has reported everything.
+        assert wait_until(lambda: cast(Any, waiting)._runs[run_id].base == 4)
         # As when the PII service's Redis restarts: it knows nothing any more.
         cast(Any, waiting)._runs.clear()
         agent.messages.clear()
@@ -502,6 +504,25 @@ def test_the_log_says_so_when_the_last_programs_could_not_be_read(
     assert (traffic["type"], traffic["source"]) == ("gap", "model_traffic")
     assert (processes["type"], processes["source"]) == ("gap", "process_starts")
     assert "could not be read" in processes["text"]
+
+
+def test_the_log_says_so_when_the_record_was_lost_before_the_last_programs_were_read(
+    run_with: Callable[..., tuple[dict[str, Any], list[Entry]]],
+) -> None:
+    """The recorder has reported its end, and the PII service loses its record of the run
+    before it says that no report is left: nobody knows then whether one was."""
+    source = _Source(
+        Page("s", 0, [ENTRY], 0, "ended"), Page("t", 0, [ENTRY], 0), *[Page("t", 1, [], 0)] * 1000
+    )
+    _, whole = run_with(source)
+
+    assert [(e["type"], e.get("source")) for e in whole] == [
+        ("model_message", None),
+        ("gap", "model_traffic"),
+        ("model_message", None),
+        ("gap", "process_starts"),
+    ]
+    assert "could not be read" in whole[-1]["text"]
 
 
 def test_a_run_whose_log_cannot_be_stored_ends_and_says_so(
