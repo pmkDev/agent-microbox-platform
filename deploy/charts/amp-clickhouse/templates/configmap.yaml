@@ -4,14 +4,18 @@ metadata:
   name: {{ .Release.Name }}
   labels: {{- include "amp-clickhouse.labels" . | nindent 4 }}
 data:
-  # Added to the image's config.xml (which, with the image's docker_related_config.xml,
-  # listens on every address): logs to the console only, small caches, and of the system
-  # log tables only query_log, which Langfuse's worker reads, with a TTL: the data is on a
-  # volume, where a log without one grows without bound. Below minFreeDiskRatio of the disk
-  # free, inserts into all but the system tables are refused, while merges and TTL deletes,
-  # which free space, go on.
+  # Added to the image's config.xml. Listens on every address, on a node without IPv6 too:
+  # config.xml itself listens on localhost only, and since 26.12 the image changes that only
+  # in its entrypoint, which does not run here. Logs to the console only, small caches, and
+  # of the system log tables only query_log, which Langfuse's worker reads, with a TTL: the
+  # data is on a volume, where a log without one grows without bound. Below minFreeDiskRatio
+  # of the disk free, inserts into all but the system tables are refused, while merges and
+  # TTL deletes, which free space, go on.
   amp.xml: |
     <clickhouse>
+      <listen_host>::</listen_host>
+      <listen_host>0.0.0.0</listen_host>
+      <listen_try>1</listen_try>
       <logger>
         <level>warning</level>
         <console>1</console>
