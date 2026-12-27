@@ -43,8 +43,8 @@ VHS_IMAGE = (
 #: Playwright's image (browsers and their system libraries), the same version as the
 #: package in docs/evidence/playwright/package-lock.json. Pushed 2026-09-04.
 PLAYWRIGHT_IMAGE = (
-    "mcr.microsoft.com/playwright:v1.63.0-noble"
-    "@sha256:eff16c30e6f3f4af0a03fa4b706120d5e9b0891c344a27d64559aff5900a4a27"
+    "mcr.microsoft.com/playwright:v1.66.1-noble"
+    "@sha256:6e51ecafc37cbc4a35e851b5610767561f89e7f0de7d2e91032b74a24f854199"
 )
 
 Need = Literal[
