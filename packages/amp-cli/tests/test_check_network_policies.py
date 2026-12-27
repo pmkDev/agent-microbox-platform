@@ -138,6 +138,24 @@ def test_a_wrong_network_or_a_failed_pod_fails_the_script_by_name(
     assert sorted(cluster.calls("delete")) == sorted(cluster.calls("start"))
 
 
+def test_a_failed_pod_fails_the_script_whatever_it_said(cluster: Cluster, right: Network) -> None:
+    [_, expected] = right["probe-run-pod"]
+
+    code, _, err = cluster.check({**right, "probe-run-pod": ["Failed", expected]})
+
+    assert code == 1
+    assert f"got      {expected} (pod Failed)" in err
+
+
+def test_a_script_that_stops_early_leaves_no_probe_behind(cluster: Cluster, right: Network) -> None:
+    # The stand-in cannot read this entry and exits with an error, on the first pod.
+    code, out, _ = cluster.check({**right, "probe-run-pod": []})
+
+    assert code != 0
+    assert "ok " not in out
+    assert sorted(cluster.calls("delete")) == sorted(cluster.calls("start"))
+
+
 def test_a_pod_that_never_ends_fails_the_script_by_name(cluster: Cluster, right: Network) -> None:
     script = SCRIPT.read_text(encoding="utf-8")
     assert "SECONDS + 180" in script
