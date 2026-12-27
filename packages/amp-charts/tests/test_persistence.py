@@ -74,6 +74,18 @@ def test_clickhouse_refuses_rows_on_a_nearly_full_disk(clickhouse: list[Manifest
     assert config.findtext("merge_tree/min_free_disk_ratio_to_perform_insert") == "0.1"
 
 
+def test_clickhouse_listens_outside_its_pod(clickhouse: list[Manifest]) -> None:
+    config = ElementTree.fromstring(  # noqa: S314 - the chart's own file
+        kind(clickhouse, "ConfigMap")["data"]["amp.xml"]
+    )
+
+    # Without it the server answers on localhost only: config.xml says so, and since 26.12
+    # the image lifts that in its entrypoint, which the chart does not run.
+    assert [host.text for host in config.findall("listen_host")] == ["::", "0.0.0.0"]  # noqa: S104
+    # A node without IPv6 is no reason to stop.
+    assert config.findtext("listen_try") == "1"
+
+
 def test_minios_quota_is_the_size_of_its_claim() -> None:
     script = (VALUES.parent / "monitoring.sh").read_text(encoding="utf-8")
 
