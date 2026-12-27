@@ -1,0 +1,55 @@
+"""Renovate's rules name a pin as Renovate detects it, or they never match (#167)."""
+
+import json
+import re
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[3]
+
+
+def detected_image(path: str, pattern: str) -> str:
+    """The image name as it stands in the file, which is the name Renovate matches."""
+    names = set(re.findall(pattern, (ROOT / path).read_text(), re.MULTILINE))
+    assert len(names) == 1, f"{path}: {names}"
+    return names.pop()
+
+
+def settings(package: str, update_type: str) -> dict[str, Any]:
+    """What the rules by name and update type say; as in Renovate, the last match wins."""
+    config = json.loads((ROOT / "renovate.json").read_text())
+    result = {key: config[key] for key in ("automerge", "prConcurrentLimit")}
+    for rule in config["packageRules"]:
+        matchers = {key for key in rule if key.startswith("match")}
+        if not matchers <= {"matchPackageNames", "matchUpdateTypes"}:
+            continue
+        if package not in rule.get("matchPackageNames", [package]):
+            continue
+        if update_type not in rule.get("matchUpdateTypes", [update_type]):
+            continue
+        result |= {key: rule[key] for key in result if key in rule}
+    return result
+
+
+@pytest.mark.parametrize("update_type", ["major", "minor", "patch", "digest"])
+@pytest.mark.parametrize(
+    ("path", "pattern"),
+    [
+        pytest.param(
+            "packages/amp-sandbox/Dockerfile.microvm-runner",
+            r"^COPY --from=(\S*microbox\S*?):v",
+            id="microbox (ADR-0001)",
+        ),
+        pytest.param(
+            "deploy/charts/amp-kvm-device-plugin/values.yaml",
+            r"^  repository: (\S+)$",
+            id="KVM device plugin (ADR-0011)",
+        ),
+    ],
+)
+def test_a_reviewed_pin_never_automerges(path: str, pattern: str, update_type: str) -> None:
+    image = detected_image(path, pattern)
+
+    assert settings(image, update_type) == {"automerge": False, "prConcurrentLimit": 2}
