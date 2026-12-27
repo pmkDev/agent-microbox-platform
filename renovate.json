@@ -1,6 +1,6 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "description": "Renovate for AMP (spec, Supply chain). Every update waits 3 days, except a fix for a known vulnerability (AGENTS.md, Pins); minor and patch updates automerge with green CI; the credential path, crates, Rust, Python, Ollama, the microbox and msb pins and vulnerability fixes never do. Few of its pull requests are open at a time, because each one takes more than a full set of CI runners: one that is merged by hand opens only while fewer than two are open, one that automerges while fewer than three are. Renovate compares a limit with all its open pull requests, so the higher one keeps a place for automerge. A pull request is rebased only when it conflicts: by default Renovate rebases every automerge one whenever main moves, and its CI, which can take longer than the time between two merges, starts again. So one can merge tested against a slightly older main, as any other pull request here; the run on main tests both together. Every rule that sets automerge sets prConcurrentLimit with it.",
+  "description": "Renovate for AMP (spec, Supply chain). Every update waits 3 days, except a fix for a known vulnerability (AGENTS.md, Pins); minor and patch updates automerge with green CI; the credential path, crates, Rust, Python, Ollama, the microbox and msb pins, the KVM device plugin and vulnerability fixes never do. Few of its pull requests are open at a time, because each one takes more than a full set of CI runners: one that is merged by hand opens only while fewer than two are open, one that automerges while fewer than three are. Renovate compares a limit with all its open pull requests, so the higher one keeps a place for automerge. A pull request is rebased only when it conflicts: by default Renovate rebases every automerge one whenever main moves, and its CI, which can take longer than the time between two merges, starts again. So one can merge tested against a slightly older main, as any other pull request here; the run on main tests both together. Every rule that sets automerge sets prConcurrentLimit with it.",
   "extends": ["config:recommended", "helpers:pinGitHubActionDigests"],
   "labels": ["dependencies"],
   "minimumReleaseAge": "3 days",
@@ -118,7 +118,7 @@
     },
     {
       "description": "The microbox and msb pins never automerge. msb must equal the runtime version the pinned microbox release requires (agent-microbox INV-03), so raise both together.",
-      "matchPackageNames": ["pmkDev/agent-microbox", "superradcompany/microsandbox"],
+      "matchPackageNames": ["ghcr.io/pmkdev/microbox-cli", "superradcompany/microsandbox"],
       "automerge": false,
       "prConcurrentLimit": 2
     },
@@ -126,6 +126,12 @@
       "description": "An msb version alone never gets green (it needs the microbox release that requires it), so Renovate opens it only when somebody ticks it in the dependency dashboard.",
       "matchPackageNames": ["superradcompany/microsandbox"],
       "dependencyDashboardApproval": true
+    },
+    {
+      "description": "The KVM device plugin never automerges: it runs privileged, so it moves only through a reviewed pin (ADR-0011).",
+      "matchPackageNames": ["ghcr.io/squat/generic-device-plugin"],
+      "automerge": false,
+      "prConcurrentLimit": 2
     },
     {
       "description": "Ollama never automerges: CI does not run it, only the reference machine does (docs/limits.md).",
