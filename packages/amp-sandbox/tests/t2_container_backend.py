@@ -8,7 +8,7 @@ Not collected by the T1 run (its name does not match ``test_*.py``); invoke it b
 Without Docker, Node, the Worker's packages or lite mode's host firewall
 (``deploy/lite-firewall.sh install``) every test here fails; nothing is skipped.
 
-Two suites run against one Worker:
+Two suites run against one Worker, and a third against one of its own:
 
 - ``TestContainerBackend``: the SandboxBackend contract suite (seam 2), unchanged, and the
   refusal of a repository with a repository config, which lite mode cannot honour.
@@ -17,14 +17,18 @@ Two suites run against one Worker:
   same target answers a plain Docker container on this host (on a network of its own, which
   the firewall does not cover), so a block is the backend's doing, not a host that was
   never reachable.
+- ``TestClaudeCode``: the real Claude Code of the sandbox image, driven through the run
+  interface as in ``./setup --mode lite``: the sandbox service, this backend, the Worker and
+  the PII service, with a scripted model behind them. It costs nothing.
 
-The model upstream is a stub in the PII service's place: the Worker's model handler plays
-a run's forwarder (ADR-0014), so the stub records the Worker's token and the run id it
-receives. The PII service and key proxy behind it are proven in ``t2-setup``
+The model upstream of the first two is a stub in the PII service's place: the Worker's
+model handler plays a run's forwarder (ADR-0014), so the stub records the Worker's token and
+the run id it receives. The PII service and key proxy behind it are proven in ``t2-setup``
 (``.github/t2/check-lite-model-path.sh``).
 """
 
 import base64
+import dataclasses
 import ipaddress
 import json
 import os
@@ -36,15 +40,24 @@ import sys
 import threading
 import time
 import urllib.request
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import ClassVar, cast
+from typing import Any, ClassVar, cast
 
+import httpx2
 import pytest
 from _pytest.capture import CaptureManager
+from amp_cli.sandbox_scenarios import CLAUDE_CODE_AGENT, run_sandbox_scenario
+from amp_conformance import serve_asgi
 from amp_exporter.events import parse_event_file, parse_run_summary
+from amp_mock_model import create_app as create_mock_model
+from amp_pii_service.app import create_app as create_pii_service
+from amp_pii_service.auth import AnyOfVerifier, SharedTokenVerifier
+from amp_pii_service.detection import Detector, Finding
+from amp_pii_service.mapping import InMemoryMappingStore
+from amp_pii_service.testing import SANDBOX_SERVICE_TOKEN, static_verifier
 from amp_sandbox.backend import (
     DUMMY_MODEL_KEY,
     BackendError,
@@ -56,8 +69,10 @@ from amp_sandbox.backend import (
     SandboxBackend,
 )
 from amp_sandbox.container import ContainerBackend
+from amp_sandbox.microvm_runner import MODEL_VARIABLES
 from amp_sandbox.repository_config import EXAMPLE
 from amp_sandbox.run import execute_run, open_sandbox
+from amp_sandbox.scenario_workspace import build as build_scenario_workspace
 from amp_sandbox.testing.contract import (
     AGENT,
     FORBIDDEN_HOST,
@@ -76,6 +91,9 @@ from amp_sandbox.testing.worker import (
     WorkerUnavailableError,
     local_worker,
 )
+from amp_sandbox_service.app import create_app as create_sandbox_service
+from amp_sandbox_service.run_log import PiiServiceRunLog
+from amp_sandbox_service.storage import InMemoryObjectStore
 
 API_TOKEN = "dummy-worker-token-0000"  # noqa: S105 - a dummy
 #: The egress sidecar's control port (deploy/lite-firewall.sh, AMP_LITE_FW_SIDECAR_PORT).
@@ -930,6 +948,210 @@ const os = require("node:os");
 const release = os.release();
 os.release = () => release + "-microsoft-standard-WSL2";
 """
+
+
+# --- Claude Code ----------------------------------------------------------------------------
+
+#: The definitions AMP deploys.
+AGENTS_FILE = WORKER_DIR.parents[1] / "deploy/charts/amp-sandbox-service/agents.toml"
+#: The Worker's token for the PII service, which wants 32 characters.
+PII_TOKEN = "dummy-secret-0000-of-the-t2-worker-0000"  # noqa: S105 - a dummy
+#: What the scripted model has Claude Code do, by a word in the prompt: its tool calls, one
+#: after the other.
+TOOL_CALLS: dict[str, list[tuple[str, dict[str, object]]]] = {
+    "slugify": [
+        ("Read", {"file_path": "/workspace/text.py"}),
+        (
+            "Edit",
+            {
+                "file_path": "/workspace/text.py",
+                "old_string": "    return text.split()\n",
+                "new_string": "    return text.split()\n\n\ndef slugify(text: str) -> str:\n"
+                '    return "-".join("".join(c if c.isalnum() else " " for c in'
+                " text.lower()).split())\n",
+            },
+        ),
+    ],
+    "greeting": [
+        ("Bash", {"command": "echo hello > greeting.txt", "description": "Write a greeting"})
+    ],
+    "patience": [("Bash", {"command": "sleep 600", "description": "Wait", "timeout": 600000})],
+}
+
+
+def _scripted_claude(body: dict[str, Any]) -> list[dict[str, Any]]:
+    """The next of a task's tool calls, or a closing sentence."""
+    messages = json.dumps(body["messages"])
+    done = sum(
+        block.get("type") == "tool_result"
+        for message in body["messages"]
+        if isinstance(message["content"], list)
+        for block in message["content"]
+    )
+    for word, calls in TOOL_CALLS.items():
+        if body.get("tools") and word in messages and done < len(calls):
+            name, arguments = calls[done]
+            return [
+                {"type": "tool_use", "id": f"toolu_t2_{done}", "name": name, "input": arguments}
+            ]
+    return [{"type": "text", "text": "Done."}]
+
+
+class _NothingPersonal(Detector):
+    def detect(self, text: str) -> list[Finding]:
+        return []
+
+
+@pytest.fixture(scope="class")
+def lite_platform(tmp_path_factory: pytest.TempPathFactory) -> Generator[httpx2.Client]:
+    """The run interface of a sandbox service in lite mode, with a scripted model."""
+    scratch = tmp_path_factory.mktemp("lite-platform")
+    token = scratch / "token"
+    token.write_text(SANDBOX_SERVICE_TOKEN)
+    with (
+        serve_asgi(create_mock_model([], reply=_scripted_claude)) as model,
+        serve_asgi(
+            create_pii_service(
+                upstream_url=model,
+                detector=_NothingPersonal(),
+                store=InMemoryMappingStore(ttl_seconds=600),
+                verifier=AnyOfVerifier(
+                    [SharedTokenVerifier(PII_TOKEN, kind="forwarder"), static_verifier()]
+                ),
+            )
+        ) as pii,
+        local_worker(
+            api_token=API_TOKEN,
+            pii_service_token=PII_TOKEN,
+            model_upstream=pii,
+            state_dir=scratch / "wrangler",
+        ) as worker,
+        serve_asgi(
+            create_sandbox_service(
+                agents_file=AGENTS_FILE,
+                backend=backend_for(worker, 120.0),
+                store=InMemoryObjectStore(),
+                run_log=PiiServiceRunLog(pii, token),
+            )
+        ) as service,
+        httpx2.Client(base_url=service, timeout=60) as http,
+    ):
+        yield http
+
+
+def _start(http: httpx2.Client, workspace: Workspace, task: str, agent: str) -> str:
+    answer = http.post(
+        "/v1/runs",
+        json={
+            "agent": agent,
+            "workspace_repository": workspace.repository,
+            "base_commit": workspace.base_commit,
+            "task": task,
+        },
+    )
+    assert answer.status_code == 202, answer.text
+    return str(answer.json()["run_id"])
+
+
+def _log(http: httpx2.Client, run_id: str) -> list[dict[str, Any]]:
+    answer = http.get(f"/v1/runs/{run_id}/log")
+    assert answer.status_code == 200, answer.text
+    return [json.loads(line) for line in answer.text.split("\n") if line]
+
+
+def _run_until(
+    http: httpx2.Client, run_id: str, until: Callable[[dict[str, Any]], bool], seconds: float = 120
+) -> dict[str, Any]:
+    deadline = time.monotonic() + seconds
+    while not until(run := http.get(f"/v1/runs/{run_id}").json()):
+        assert time.monotonic() < deadline, (run, _log(http, run_id))
+        time.sleep(0.5)
+    return run
+
+
+def _ended(run: dict[str, Any]) -> bool:
+    return run["status"] != "running"
+
+
+class TestClaudeCode:
+    @pytest.fixture
+    def workspace(self, tmp_path: Path) -> Workspace:
+        return make_workspace(tmp_path)
+
+    def test_the_coding_scenario_passes(self, lite_platform: httpx2.Client, tmp_path: Path) -> None:
+        base = build_scenario_workspace(tmp_path / "scenario")
+
+        result = run_sandbox_scenario(
+            lite_platform,
+            "coding-task",
+            workspace=(tmp_path / "scenario").as_uri(),
+            base=base,
+            agent=CLAUDE_CODE_AGENT,
+        )
+
+        assert result["passed"], json.dumps(result, indent=2)
+
+    def test_a_run_without_options_works_with_the_definitions_model_and_leaves_its_log(
+        self, lite_platform: httpx2.Client, workspace: Workspace
+    ) -> None:
+        run_id = _start(
+            lite_platform, workspace, 'claude -p "Write a greeting." </dev/null', "claude-judging"
+        )
+        run = _run_until(lite_platform, run_id, _ended)
+        log = _log(lite_platform, run_id)
+        outputs = f"/v1/runs/{run_id}/outputs"
+
+        assert run["status"] == "succeeded", (run, log)
+        patch = lite_platform.get(f"{outputs}/patch").content
+        assert _added(patch, "greeting.txt") == ["hello"]
+        # Nobody asks for a permission, and nothing but the model was called.
+        events = parse_events(lite_platform.get(f"{outputs}/events").content)
+        assert not [e for e in events if e["type"] == "denial"], events
+        [call] = [e for e in log if e["type"] == "tool_call"]
+        assert (call["tool"], call["input"]["command"]) == ("Bash", "echo hello > greeting.txt")
+        [told] = [e for e in log if e["type"] == "tool_result"]
+        assert told["tool_call_id"] == call["tool_call_id"], (call, told)
+        assert {e["model"] for e in log if e["type"] == "model_message"} == {"claude-opus-5-5"}
+        [gap] = [e for e in log if e["type"] == "gap"]
+        assert gap is log[-1]
+        assert gap["source"] == "process_starts"
+        assert "process starts are not recorded in lite mode" in gap["text"]
+
+    def test_a_run_is_followed_while_it_works_and_stopped(
+        self, lite_platform: httpx2.Client, workspace: Workspace
+    ) -> None:
+        run_id = _start(
+            lite_platform, workspace, 'claude -p "Show patience." </dev/null', "claude-code"
+        )
+
+        def works(run: dict[str, Any]) -> bool:
+            assert not _ended(run), (run, _log(lite_platform, run_id))
+            return any(e["type"] == "tool_call" for e in _log(lite_platform, run_id))
+
+        _run_until(lite_platform, run_id, works)
+        assert lite_platform.post(f"/v1/runs/{run_id}/stop", json={}).status_code < 300
+        run = _run_until(lite_platform, run_id, _ended, seconds=45)
+
+        assert run["status"] == "stopped", run
+        assert run["outputs"]["patch"] is None
+        assert run["outputs"]["events"] is not None
+        assert "sleep 600" in json.dumps(_log(lite_platform, run_id))
+
+    def test_every_name_claude_code_takes_a_model_from_has_the_definitions(
+        self, worker_url: str, workspace: Workspace
+    ) -> None:
+        request = RunRequest(
+            run_id="model-run",
+            agent=dataclasses.replace(AGENT, model="claude-sonnet-5-5"),
+            workspace_repository=workspace.repository,
+            base_commit=workspace.base_commit,
+            task="env | grep MODEL | sort > models.txt",
+        )
+        outputs = execute_run(backend_for(worker_url, 60.0), request)
+
+        assert _added(outputs.patch, "models.txt") == [
+            f"{name}=claude-sonnet-5-5" for name in sorted(MODEL_VARIABLES)
+        ]
 
 
 def _privileges_under_wsl2(tmp_path: Path, extra: dict[str, str]) -> dict[str, object]:

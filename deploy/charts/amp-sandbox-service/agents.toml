@@ -2,6 +2,8 @@
 # secret source. The sandbox service reads them only from this file, mounted from the
 # ConfigMap the chart renders, never from a request.
 
+# image: in lite mode the Worker runs microbox-claude in its own sandbox image, which has Claude
+# Code too (workers/sandbox, AGENT_IMAGES).
 # profiles are agent-microbox profiles of the pinned release: amp-forwarder opens only the
 # host service on the pod's loopback, the forwarder (its configuration.md).
 # model fixes the one Claude model the agent works with, its helpers and subagents included

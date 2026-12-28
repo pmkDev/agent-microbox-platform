@@ -1,0 +1,6 @@
+# What CodeQL reads (.github/workflows/code-scanning.yml). Tests are left out: they use dummy
+# credentials, plain HTTP and loose URL checks on purpose, and nothing runs them outside CI.
+paths-ignore:
+  - "**/test/**"
+  - "**/tests/**"
+  - "**/testing/**"

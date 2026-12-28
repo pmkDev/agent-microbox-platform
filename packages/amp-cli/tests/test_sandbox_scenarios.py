@@ -233,7 +233,7 @@ def test_the_claude_coding_task_asks_claude_code_with_a_fixed_prompt_model_and_l
 def test_claude_code_may_edit_files_without_a_prompt_but_runs_no_command() -> None:
     # Headless Claude Code denies every edit unless a permission mode allows it: the first
     # real run (2026-12-21) reported success with text.py unchanged. Edits are accepted;
-    # Bash stays out, as the prompt says Python is not installed.
+    # Bash stays out, as the prompt asks for no test run.
     task = CLAUDE_CODING_TASK
 
     assert "--permission-mode acceptEdits" in task

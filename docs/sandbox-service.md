@@ -58,7 +58,7 @@ secret_source = "key-proxy"
 model = "claude-haiku-5-5"      # optional
 ```
 
-`model` is the one Claude model the agent works with. In full mode the box gets it in each variable that Claude Code takes a model from: its main model, its small one, and what `opus`, `sonnet`, `haiku` and `fable` stand for, so that helpers and subagents use it too. It is a default, not a barrier ([limits](limits.md#microvm-backend-limits)).
+`model` is the one Claude model the agent works with. The box, in lite mode the container, gets it in each variable that Claude Code takes a model from: its main model, its small one, and what `opus`, `sonnet`, `haiku` and `fable` stand for, so that helpers and subagents use it too. It is a default, not a barrier ([limits](limits.md#microvm-backend-limits)).
 
 AMP deploys these definitions ([`agents.toml`](../deploy/charts/amp-sandbox-service/agents.toml)). A caller chooses the model by naming the definition, as `agent` in the [run interface](run-interface.md#starting-a-run) or with `amp run --agent`:
 
@@ -69,7 +69,7 @@ AMP deploys these definitions ([`agents.toml`](../deploy/charts/amp-sandbox-serv
 | `claude-implementing` | `claude-sonnet-5-5` | Claude Code for writing code and tests. |
 | `scripted` | none | A shell script as the task, without a model of its own: scenarios (a), (b) and, by default, (d), and a task that needs no agent. |
 
-The three Claude Code definitions differ only in the model. A later version of AMP can give a definition a newer model. The mock model answers to every model name; [Ollama does not](limits.md#ollama-limits). With [real Claude](real-claude.md), Opus and Sonnet cost many times what Haiku does ([prices](https://platform.claude.com/docs/en/about-claude/pricing)). They need full mode: the container of lite mode has no Claude Code yet ([#65](https://github.com/pmkDev/agent-microbox-platform/issues/65)), and gets no model from its definition. What a run's definition asked for and which model answered are both in its [factory state](run-interface.md#factory-state); the run log names the model of each answer.
+The three Claude Code definitions differ only in the model. A later version of AMP can give a definition a newer model. The mock model answers to every model name; [Ollama does not](limits.md#ollama-limits). With [real Claude](real-claude.md), Opus and Sonnet cost many times what Haiku does ([prices](https://platform.claude.com/docs/en/about-claude/pricing)). They work in both modes. What a run's definition asked for and which model answered are both in its [factory state](run-interface.md#factory-state); the run log names the model of each answer.
 
 It serves the [run interface](run-interface.md): its operations, statuses and errors are described there. The interface has a version (`/v1`), and it is the boundary to every caller ([ADR-0015](adr/0015-versioned-run-interface.md)).
 

@@ -151,7 +151,7 @@ _EXIT_LIMIT_REACHED = 5
 
 #: The names under which Claude Code asks for a model (its docs, model configuration): the
 #: session's, what each alias means, and the one for its helpers, new and deprecated.
-_MODEL_VARIABLES = (
+MODEL_VARIABLES = (
     "ANTHROPIC_MODEL",
     "ANTHROPIC_DEFAULT_FABLE_MODEL",
     "ANTHROPIC_DEFAULT_OPUS_MODEL",
@@ -423,7 +423,7 @@ def agent_command(
     models = (
         ""
         if model is None
-        else "".join(f" {name}={shlex.quote(model)}" for name in _MODEL_VARIABLES)
+        else "".join(f" {name}={shlex.quote(model)}" for name in MODEL_VARIABLES)
     )
     start = (
         f"ANTHROPIC_API_KEY={MODEL_KEY} ANTHROPIC_BASE_URL={MODEL_BASE_URL}{models}"
@@ -649,6 +649,7 @@ class Runner:
         context: ssl.SSLContext | None = None
         if self.forwarder_ca.exists():
             context = ssl.create_default_context(cafile=str(self.forwarder_ca))
+            context.minimum_version = ssl.TLSVersion.TLSv1_2
             context.set_alpn_protocols(["http/1.1"])
         deadline = time.monotonic() + self.forwarder_wait_s
         while True:

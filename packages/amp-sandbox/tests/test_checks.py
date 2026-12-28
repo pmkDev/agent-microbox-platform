@@ -90,6 +90,7 @@ class Box:
     """A backend whose check box ends as told."""
 
     max_bundle_bytes = 1
+    why_no_process_recorder = None
     wall_clock_limit_s = 60.0
 
     def __init__(self, ends: RunOutputs | Exception) -> None:

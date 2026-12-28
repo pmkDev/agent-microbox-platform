@@ -12,7 +12,10 @@ dev = [
     # amp-eval's tests read .github/workflows/evals.yml; already in uv.lock (amp-charts').
     "pyyaml==6.0.5",
     "ruff==0.17.8",
+    { include-group = "workflows" },
 ]
+# Alone, so that CI checks the workflows without installing the workspace.
+workflows = ["zizmor==1.33.1"]
 
 [tool.uv.sources]
 amp-common = { workspace = true }
