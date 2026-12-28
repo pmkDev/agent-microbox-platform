@@ -154,7 +154,9 @@ def _store(
             f"{package} from {source} does not have the hash that the lockfile names"
             f" ({package.algorithm} {package.digest}, not {found.hexdigest()})"
         )
-    partial.chmod(0o640)
+    # For others too: the sandbox service, which takes it over into the package cache, has another
+    # UID and group. Who else may enter the directory is the hand-over storage's group only.
+    partial.chmod(0o644)
     partial.rename(directory / package.stored_name)
     return size
 
