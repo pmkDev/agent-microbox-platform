@@ -213,8 +213,8 @@ For the packages that a repository's [lockfiles](repository-config.md#lockfiles)
 - **What a tool says about a missing package is read from its messages.** After a new version of pip, npm or cargo with other words, the run still fails, without naming the package. `amp-need-package` does not depend on them.
 - **The agent can end its run for a package it does not need,** or name a wrong one. The message is the agent's word.
 - **A run needs the packages on disk several times:** in the hand-over storage, in the run pod's work volume as a folder and as microbox's archive, in the box, and once more installed. All but the first count towards the work volume (26 GiB) or the box's disk (5 GiB unless the repository raises it).
-- **The package cache saves the download only.** A package that an earlier run fetched is copied from the node's disk ([ADR-0020](adr/0020-package-fetch.md#amendment-2026-12-28-packages-are-kept-for-later-runs)); the fetch's pod still has to start, and the box installs everything again. The first fetch after `./teardown`, or for a package that 5 GiB of newer ones pushed out, downloads it.
-- **The package cache takes up to 5 GiB of the node's disk,** under `/var/lib/amp-handover/package-cache`, until `./teardown`. It may be emptied by hand while no run is active.
+- **The package cache saves the download only.** A package that an earlier run fetched is copied from the node's disk ([ADR-0020](adr/0020-package-fetch.md#amendment-2026-12-28-packages-are-kept-for-later-runs)); the fetch's pod still has to start, and the box installs everything again. The first fetch after `./teardown`, or for a package that newer ones pushed out, downloads it.
+- **The package cache takes up to 5 GiB of the node's disk,** for at most 50,000 packages, under `/var/lib/amp-handover/package-cache`, until `./teardown`. It may be emptied by hand while no run is active.
 - **A run with many packages ends a little later,** because the service copies the new ones into the cache and compares the others with their hash before the run counts as ended.
 
 ## Own repository limits

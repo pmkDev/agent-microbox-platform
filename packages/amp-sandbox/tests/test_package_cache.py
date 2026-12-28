@@ -1,7 +1,10 @@
 """The package cache (T1): what it takes over from a fetch, and what it drops."""
 
+import errno
 import hashlib
+import itertools
 import os
+import shutil
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -79,24 +82,44 @@ def test_it_replaces_an_entry_that_was_changed(fetched: Path, directory: Path) -
     assert (directory / file.name).read_bytes() == b"content"
 
 
-def test_what_no_run_used_for_the_longest_time_makes_room(tmp_path: Path, directory: Path) -> None:
+@pytest.mark.parametrize("order", list(itertools.permutations([b"a" * 10, b"b" * 10, b"c" * 10])))
+def test_what_no_run_used_for_the_longest_time_makes_room(
+    tmp_path: Path, directory: Path, order: tuple[bytes, ...]
+) -> None:
     cache = PackageCache(directory, max_bytes=30)
-    first, second, third, fourth = (bytes([letter]) * 10 for letter in b"abcd")
 
-    def run(number: int, *contents: bytes) -> None:
-        fetched = tmp_path / str(number)
+    def run(name: str, *contents: bytes) -> None:
+        fetched = tmp_path / name
         fetched.mkdir()
         for content in contents:
             put(fetched, content)
         cache.keep(fetched)
 
-    run(1, first, second, third)
-    for age, content in enumerate((third, second, first)):
+    run("first", *order)
+    for age, content in enumerate(order):
         os.utime(directory / name_of(content), (age, age))
-    run(2, third)  # used again, so no longer the oldest
-    run(3, fourth, b"larger than the whole cache may be")
+    oldest, second, youngest = order
+    new = b"d" * 10
+    # The oldest is used again, so it is no longer the one to go.
+    run("second", oldest, new, b"larger than the whole cache may be")
 
-    assert names(directory) == {name_of(content) for content in (first, third, fourth)}
+    assert names(directory) == {name_of(content) for content in (oldest, youngest, new)}, second
+
+
+def test_a_small_file_with_the_name_of_a_large_entry_does_not_count_as_its_use(
+    tmp_path: Path, fetched: Path, directory: Path
+) -> None:
+    before = tmp_path / "before"
+    before.mkdir()
+    entry = directory / put(before, b"large" * 1000).name
+    cache = PackageCache(directory)
+    cache.keep(before)
+    os.utime(entry, (1, 1))
+    (fetched / entry.name).write_bytes(b"x")
+
+    cache.keep(fetched)
+
+    assert entry.stat().st_mtime == 1
 
 
 def test_a_fetch_that_was_taken_over_costs_little_time_and_pushes_nothing_out(
@@ -127,6 +150,26 @@ def test_a_fetch_that_was_taken_over_costs_little_time_and_pushes_nothing_out(
 
     assert len(read) == 5
     assert names(directory) == {kept.name}
+
+
+def test_what_cannot_be_written_counts_towards_the_limit(
+    fetched: Path, directory: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for number in range(20):
+        put(fetched, bytes([number]) * 100)
+    tried: list[object] = []
+
+    def disk_full(source: object, target: object) -> None:
+        tried.append(target)
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(shutil, "copyfileobj", disk_full)
+    monkeypatch.setattr(package_cache, "MAX_BYTES", 500)
+
+    PackageCache(directory).keep(fetched)
+
+    assert len(tried) == 5
+    assert names(directory) == set()
 
 
 def test_many_small_packages_are_bounded_too(

@@ -58,7 +58,11 @@ class PackageCache:
                 entries = self._entries()
                 for name in filter(_NAME.fullmatch, names):
                     try:
-                        left -= self._keep(fetched / name, entries, left)
+                        size = (fetched / name).lstat().st_size
+                        if size > left:
+                            continue
+                        left -= size  # also when it is not kept: it is read either way
+                        self._keep(fetched / name, entries)
                     except OSError as error:
                         _LOG.warning("the package cache did not take %s: %s", name, error)
         except OSError as error:
@@ -70,22 +74,21 @@ class PackageCache:
         found.sort(key=lambda entry: entry[0].st_mtime_ns)
         return {name: stats.st_size for stats, name in found}
 
-    def _keep(self, source: Path, entries: dict[str, int], left: int) -> int:
-        """Keep one file, if it has at most ``left`` bytes; how many it has."""
+    def _keep(self, source: Path, entries: dict[str, int]) -> None:
         name, entry = source.name, self._directory / source.name
         # No link is followed, and no FIFO waits.
         with open(os.open(source, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as file:
             found = os.fstat(file.fileno())
             size = found.st_size
-            if not stat.S_ISREG(found.st_mode) or size > min(left, self._max_bytes):
-                return 0
+            if not stat.S_ISREG(found.st_mode) or size > self._max_bytes:
+                return
             if entries.get(name) == size and _has_the_hash_of_its_name(entry, name):
                 os.utime(entry)
                 entries[name] = entries.pop(name)
-                return size
+                return
             # Before anything makes room for it.
             if not _has_the_hash_of_its_name(source, name):
-                return size
+                return
             entry.unlink(missing_ok=True)
             entries.pop(name, None)
             self._make_room(size, entries)
@@ -99,7 +102,6 @@ class PackageCache:
                     entries[name] = size
             finally:
                 partial.unlink(missing_ok=True)
-            return size
 
     def _make_room(self, size: int, entries: dict[str, int]) -> None:
         total = size + sum(entries.values())
