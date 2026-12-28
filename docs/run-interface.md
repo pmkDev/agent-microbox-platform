@@ -349,7 +349,7 @@ A program is `uncertain` for one of these reasons. What it starts has the same o
 | `several_tool_calls` | Two or more tool calls were open when it started. Each counts as open from 5 ms before its `tool_call`, because AMP allows for that much difference between the clocks. |
 | `other_program` | More than one program can have asked (such as an agent with an MCP server or another helper running, or one started by a script of its own or by `npx`), or another one asked than the one that started it (such as a shell script that calls the model with `curl` and then acts on the answer itself). |
 | `near_tool_call` | It started within a second before or after a tool call. The box's clock can be some milliseconds behind the platform's, so a program that a tool call starts at once can seem to start before it ([limits](limits.md#run-log-limits)). |
-| `clocks_differ` | The box's clock and the platform's differ, or no report has arrived within a second yet, so that nobody can tell. |
+| `clocks_differ` | The box's clock and the platform's differ, for example because the machine's own clock [jumps](limits.md#run-log-limits), or no report has arrived within a second yet, so that nobody can tell. |
 | `entries_missing` | A `gap` stands before it, the time of an entry could not be read, or more than 100 tool calls were open. |
 | `reported_late` | It was reported more than a minute after the tool calls of its time. |
 | `unknown_parent` | The program that started it is not known. |

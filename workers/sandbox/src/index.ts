@@ -76,9 +76,20 @@ const MAX_PATCH_BYTES = 16 * 1024 * 1024;
 const INACTIVITY_MS = 40 * 60 * 1000;
 const INACTIVITY_MARGIN_MS = 10 * 60 * 1000;
 
+const MODEL_VARIABLES = [
+  "ANTHROPIC_MODEL",
+  "ANTHROPIC_DEFAULT_FABLE_MODEL",
+  "ANTHROPIC_DEFAULT_OPUS_MODEL",
+  "ANTHROPIC_DEFAULT_SONNET_MODEL",
+  "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+  "ANTHROPIC_SMALL_FAST_MODEL",
+];
+
 // The environment of every agent command. exec() inherits nothing from start(). The image
-// trusts the Cloudflare CA system-wide once amp-sandbox-prepare ran; Node reads only this.
-function agentEnvironment(env: Env): Record<string, string> {
+// trusts the Cloudflare CA system-wide once amp-sandbox-prepare ran; Node and Claude Code
+// read only this. `model` stands under every name Claude Code asks for a model by, so that
+// its helpers and subagents use it too, as in full mode (amp_sandbox.microvm_runner).
+function agentEnvironment(env: Env, model: string | null): Record<string, string> {
   return {
     HOME: "/home/agent",
     PATH: "/usr/local/bin:/usr/bin:/bin",
@@ -86,6 +97,7 @@ function agentEnvironment(env: Env): Record<string, string> {
     ANTHROPIC_API_KEY: DUMMY_MODEL_KEY,
     ANTHROPIC_BASE_URL: `https://${env.MODEL_HOST}`,
     NODE_EXTRA_CA_CERTS: CA_PATH,
+    ...(model === null ? {} : Object.fromEntries(MODEL_VARIABLES.map((name) => [name, model]))),
   };
 }
 
@@ -136,6 +148,7 @@ interface Meta {
   runId: string;
   baseCommit: string;
   task: string;
+  model: string | null;
   containerImage: string;
   startedAt: number;
 }
@@ -194,6 +207,7 @@ export class RunSandbox extends DurableObject<Env> {
       runId: request.runId,
       baseCommit: request.baseCommit,
       task: request.task,
+      model: request.agent.model,
       containerImage,
       startedAt: Date.now(),
     };
@@ -266,7 +280,7 @@ export class RunSandbox extends DurableObject<Env> {
       const process = await this.#container.exec(["/bin/sh", "-c", meta.task], {
         cwd: WORKSPACE,
         user: AGENT_USER,
-        env: agentEnvironment(this.env),
+        env: agentEnvironment(this.env, meta.model),
         stdout: "ignore",
         stderr: "ignore",
         signal: abort.signal,

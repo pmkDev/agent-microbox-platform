@@ -54,6 +54,11 @@ _ENCODED_PIECE = 3 * 256 * 1024
 class ContainerBackend:
     """A SandboxBackend whose sandboxes are the Worker's containers."""
 
+    #: Containers have no kernel of their own, whose audit subsystem a recorder could read.
+    why_no_process_recorder = (
+        "process starts are not recorded in lite mode, because its containers share this"
+        " machine's kernel: this log has the agent's tool calls, not the programs they started"
+    )
     #: The Worker's own limit (workers/sandbox/src/protocol.ts, MAX_BUNDLE_BYTES).
     max_bundle_bytes = 32 * 1024 * 1024
 
@@ -85,6 +90,7 @@ class ContainerBackend:
                 "name": request.agent.name,
                 "image": request.agent.image,
                 "profiles": list(request.agent.profiles),
+                "model": request.agent.model,
             },
         }
         with workspace_bundle(request, self.max_bundle_bytes) as bundle:

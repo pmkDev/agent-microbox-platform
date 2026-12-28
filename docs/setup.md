@@ -67,6 +67,18 @@ Full mode also needs AppArmor: the run pods ask for the container runtime's defa
 
 The option holds for every WSL2 distribution of this Windows user, and Docker then uses AppArmor too. To undo it, remove both lines and run `wsl --shutdown`.
 
+#### A clock that jumps in WSL2
+
+WSL2 sets its clock by Windows', and Ubuntu 24.04 also runs `systemd-timesyncd`, which sets it by a time server on the internet. When Windows' time is off, the two can work against each other: the clock drifts one way and jumps back about every half minute. The [run log](run-interface.md#programs-and-their-tool-calls) then marks programs with `clocks_differ` instead of naming their tool call ([limits](limits.md#run-log-limits)).
+
+In Ubuntu, `timedatectl timesync-status` shows how far the clock is from the time server's. `systemd-timesyncd` sets the clock in one jump from an `Offset` of 0.4 s on, and asks again after 32 s while it is more than 0.2 s. The command shows the last answer, so look a few times, more than half a minute apart. If `Offset` is 0.4 s or more again and again, leave the clock to Windows, as [Ubuntu suggests](https://ubuntu.com/wsl/docs/stable/explanation/time-sync/) (not tried here while a clock was jumping):
+
+```sh
+sudo systemctl disable --now systemd-timesyncd
+```
+
+All WSL2 distributions share one clock, so do this in each one that runs `systemd-timesyncd`. The clock is then as right as Windows', so let Windows synchronize its time (Settings, Time & language, Date & time). To undo it: `sudo systemctl enable --now systemd-timesyncd`.
+
 ### Linux, and Ubuntu in WSL2
 
 1. **Docker Engine** with a running daemon and your user in the `docker` group ([install](https://docs.docker.com/engine/install/)): `./setup` builds AMP's images with it. CI runs `./setup` with Docker Engine; Docker Desktop's WSL integration is untested.
@@ -103,7 +115,7 @@ Every step checks its target state first. It ends with `[already done]` when the
 | 6 | k3s | k3s at the pinned version, with its install script checked against its pinned SHA-256; no Traefik and no ServiceLB, because AMP exposes nothing. A k3s that was already there is used and left in place by teardown. Then a private copy of the kubeconfig, and the node Ready. |
 | 6a | Old runs | How long a run's patch, log and check output are kept: `--keep-outputs`, else the last run's choice, else 90 days, unless the installed release has another time: then setup stops. This is checked before anything changes, and here again for a k3s that only answers now. See [How long outputs are kept](#how-long-outputs-are-kept). |
 | 6b | Ollama | Only with `--upstream ollama`: Ollama installed (only if missing) and at least 0.14.0, configured to listen only on k3s's pod-network bridge, answering there and not at the node address, with the pinned model pulled. With `mock`, setup's Ollama configuration is removed if an earlier run made it. See [The Ollama option](#the-ollama-option). |
-| 7 | Images | Each AMP image, tagged `src-<digest of the sources it is built from>`, built with docker if needed, up to four at the same time, and imported into k3s ([`deploy/images.sh`](../deploy/images.sh)). A build that fails stops the others; setup names its image, shows the end of its log and keeps the whole log as `build-<image>.log` in its state directory. No registry, nothing pushed: setup builds from this checkout and does not pull the [published images](#published-images). Full mode adds the forwarder and the microVM run image (microbox v0.2.0, its signature checked with cosign while it is built; `msb` 0.8.4 checked against its SHA-256; cosign built from source with a pinned Go toolchain). |
+| 7 | Images | Each AMP image, tagged `src-<digest of the sources it is built from>`, built with docker if needed, up to four at the same time, and imported into k3s ([`deploy/images.sh`](../deploy/images.sh)). A build that fails stops the others; setup names its image, shows the end of its log and keeps the whole log as `build-<image>.log` in its state directory. No registry, nothing pushed: setup builds from this checkout and does not pull the [published images](#published-images). Full mode adds the forwarder and the microVM run image (microbox v0.3.0, its signature checked with cosign while it is built; `msb` 0.8.4 checked against its SHA-256; cosign built from source with a pinned Go toolchain). |
 | 8 | Namespaces | `amp`, `amp-runs` and `amp-monitoring` from [`deploy/namespaces.yaml`](../deploy/namespaces.yaml), enforcing the restricted Pod Security Standard. |
 | 9 | Dummy secrets | `amp/amp-model-credential` (the key proxy's credential) with `dummy-secret-0000` and `amp/amp-rag-postgres` (the RAG agent's Postgres password) with `dummy-postgres-0000`, never overwritten. In full mode the forwarder's TLS certificate for `host.microsandbox.internal` (Secret `amp-runs/amp-forwarder-tls`, type `kubernetes.io/tls`) and its CA (ConfigMap `amp-runs/amp-forwarder-ca`), made with openssl; the CA's key is deleted right after signing ([`deploy/microvm.sh`](../deploy/microvm.sh)). |
 | 9 | Hand-over storage (full mode) | The directory `/var/lib/amp-handover`, through which a run's repository gets into its run pod: written by the sandbox service's UID, readable by the run pods' group, closed to everyone else ([microVM backend](microvm-backend.md#the-hand-over-storage)). |
@@ -369,7 +381,7 @@ The registry, Sigstore and a download can fail for a moment (`docker push` endin
 | `ghcr.io/pmkdev/amp-rag-agent` | `packages/amp-rag-agent/Dockerfile` | the RAG agent |
 | `ghcr.io/pmkdev/amp-cli` | `packages/amp-cli/Dockerfile` | the scenario and alert test pods, `amp` from setup |
 | `ghcr.io/pmkdev/amp-microvm-runner` | `packages/amp-sandbox/Dockerfile.microvm-runner` | full mode's run pods |
-| `ghcr.io/pmkdev/amp-sandbox-image` | `workers/sandbox/container/Dockerfile` | lite mode's and the live demo's sandboxes (built by wrangler) |
+| `ghcr.io/pmkdev/amp-sandbox-image` | `workers/sandbox/container/Dockerfile` | the live demo's sandboxes, and lite mode's without [Claude Code](container-backend.md#claude-code) (both built by wrangler) |
 
 `./setup` keeps building these from the checkout (step 7): what runs is exactly the checkout, local changes included, and nothing is pulled from a registry for it. The published images make what `main` built traceable to this repository: verify one with [cosign](https://docs.sigstore.dev/cosign/system_config/installation/) and, for the attestations, the GitHub CLI:
 

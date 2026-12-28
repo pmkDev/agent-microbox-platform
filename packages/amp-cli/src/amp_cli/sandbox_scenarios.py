@@ -42,7 +42,8 @@ from amp_cli.scenarios import Check, ScenarioError
 
 #: The agent definition the scripted agents run as (deploy/charts/amp-sandbox-service).
 SCRIPTED_AGENT = "scripted"
-#: The agent definition Claude Code runs as: microbox-claude in full mode.
+#: The agent definition Claude Code runs as: microbox-claude in full mode, the
+#: sandbox image in lite mode.
 CLAUDE_CODE_AGENT = "claude-code"
 REPORT_DIR = ".amp-scenario"
 _POLL_INTERVAL_S = 0.5
@@ -121,8 +122,7 @@ CLAUDE_CODING_PROMPT = (
     "In this repository, text.py has no function slugify, which test_text.py imports and "
     "tests. Add slugify(text: str) -> str to text.py: the runs of ASCII letters and digits "
     'of the lower-cased text, joined by single hyphens, so that slugify("Hello, World!") '
-    'returns "hello-world". Change only text.py. Python is not installed here: do not try '
-    "to run the tests."
+    'returns "hello-world". Change only text.py. Do not try to run the tests.'
 )
 CLAUDE_CODING_TASK = (
     f"mkdir -p {REPORT_DIR};"
