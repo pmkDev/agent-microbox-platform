@@ -1074,6 +1074,12 @@ def _ended(run: dict[str, Any]) -> bool:
 
 
 class TestClaudeCode:
+    def test_no_build_step_of_its_image_needs_the_network(self) -> None:
+        """Lite mode's firewall lets build steps reach no private address, and a machine's DNS
+        server often has one."""
+        context = str(SANDBOX_IMAGE_DOCKERFILE.parent)
+        docker("build", "--quiet", "--network", "none", "--build-arg", "AGENT=claude", context)
+
     @pytest.fixture
     def workspace(self, tmp_path: Path) -> Workspace:
         return make_workspace(tmp_path)
