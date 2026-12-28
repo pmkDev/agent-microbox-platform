@@ -21,13 +21,13 @@ model = "claude-haiku-5-5"
 image = "microbox-claude"
 profiles = ["amp-forwarder"]
 secret_source = "key-proxy"
-model = "claude-opus-5-5"
+model = "claude-opus-5-6"
 
 [agents.claude-implementing]
 image = "microbox-claude"
 profiles = ["amp-forwarder"]
 secret_source = "key-proxy"
-model = "claude-sonnet-5-5"
+model = "claude-sonnet-5-6"
 
 # The scenarios' scripted agents (amp run forbidden-host | key-hunt | coding-task): shell
 # scripts as the task, no model credential of their own. In lite mode the Worker runs them
