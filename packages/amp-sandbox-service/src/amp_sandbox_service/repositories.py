@@ -26,6 +26,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import BinaryIO
 
+from amp_sandbox.microvm import PACKAGE_CACHE_NAME
 from amp_sandbox.workspace import BundleError, bundle_commit, remove_directory
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import ClientDisconnect
@@ -166,11 +167,12 @@ class Repositories:
         self._delete(self._directory / repository_id)
 
     def clear(self) -> None:
-        """Empty the hand-over storage."""
+        """Empty the hand-over storage, but for the package cache, which is for later runs."""
         with self._lock:
             self._waiting.clear()
         for left in self._directory.iterdir():
-            self._delete(left)
+            if left.name != PACKAGE_CACHE_NAME:
+                self._delete(left)
 
     def _delete(self, directory: Path) -> None:
         try:

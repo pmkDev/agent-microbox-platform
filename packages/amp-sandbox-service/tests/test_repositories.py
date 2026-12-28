@@ -466,11 +466,15 @@ def test_a_service_that_starts_after_a_crash_clears_what_the_last_one_left(
     backend.start(left)
     (handover / "repo-left").mkdir()
     (handover / "repo-left" / "workspace.bundle").write_bytes(b"left")
+    # This is for the next runs, whatever happened to the last ones.
+    (handover / "package-cache").mkdir()
+    (handover / "package-cache" / "package").write_bytes(b"cached")
 
     with serve(agents_file, backend, handover) as client:
         assert client.get("/v1/runs").json() == []
         assert backend.live() == frozenset()
-        assert not stored(handover)
+        assert not (handover / "repo-left").exists()
+    assert (handover / "package-cache" / "package").read_bytes() == b"cached"
 
 
 def test_a_backend_that_answers_a_little_later_is_asked_again(

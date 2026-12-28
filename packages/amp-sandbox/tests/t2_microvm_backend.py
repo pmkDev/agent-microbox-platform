@@ -20,7 +20,8 @@ fails; nothing is skipped.
   ``microbox-base``) and a run limit that covers box setup (the backend's limit includes it).
 - ``TestPackages``: a repository's locked packages for Python, Node and Rust, fetched from the
   public registries by a pod of their own and used offline by the agent and the checks; an
-  install script whose call is denied; a wrong hash; and a run that ends for a missing package.
+  install script whose call is denied; a wrong hash; a run that ends for a missing package; and
+  a second fetch that downloads nothing again.
 - ``TestRepositoryConfig``: several toolchains in one box, each building something, the
   raised limits as the box itself sees them, and the agent definition's model.
 - ``TestRunPod``: what only this backend has: microbox's UID differs from the guest agent
@@ -55,6 +56,7 @@ import dataclasses
 import hashlib
 import io
 import json
+import logging
 import os
 import random
 import re
@@ -99,7 +101,12 @@ from amp_sandbox.backend import (
     SandboxId,
 )
 from amp_sandbox.kubernetes import KubernetesApi
-from amp_sandbox.microvm import MicroVMBackend, MicroVMConfig, RunnerReport
+from amp_sandbox.microvm import (
+    PACKAGE_CACHE_NAME,
+    MicroVMBackend,
+    MicroVMConfig,
+    RunnerReport,
+)
 from amp_sandbox.microvm_runner import BUNDLE_NAME, PATCH_NAME, STOP_NAME
 from amp_sandbox.repository_config import CONFIG_NAME
 from amp_sandbox.run import execute_run, open_sandbox, with_packages
@@ -226,8 +233,16 @@ class ServicesStorage:
         "files = {name: text.encode() for name, text in sent['lockfiles'].items()}; "
         "HandoverDirectory(path.parent).place_lockfiles(path.name, files, sent['toolchains'])"
     )
+    _KEEP_PACKAGES = (
+        "import pathlib, sys; from amp_sandbox.microvm import HandoverDirectory; "
+        "path = pathlib.Path(sys.argv[1]); HandoverDirectory(path.parent).keep_packages(path.name)"
+    )
     _REMOVE = "import shutil, sys; shutil.rmtree(sys.argv[1], ignore_errors=True)"
     _LIST = "import os, sys; print(*sorted(os.listdir(sys.argv[1])))"
+    _DAMAGE_ONE = (
+        "import pathlib, sys; file = min(pathlib.Path(sys.argv[1]).iterdir()); "
+        "content = bytearray(file.read_bytes()); content[0] ^= 1; file.write_bytes(content)"
+    )
 
     def _python(self, script: str, path: str, stdin: Path | None = None) -> str:
         with open(stdin or os.devnull, "rb") as source:
@@ -259,6 +274,15 @@ class ServicesStorage:
             path = f"{self.DIRECTORY}/{packages}"
             self._python(self._PLACE_LOCKFILES, path, Path(request.name))
 
+    def keep_packages(self, packages: PackagesId) -> None:
+        self._python(self._KEEP_PACKAGES, f"{self.DIRECTORY}/{packages}")
+
+    def empty_package_cache(self) -> None:
+        self._python(self._REMOVE, f"{self.DIRECTORY}/{PACKAGE_CACHE_NAME}")
+
+    def damage_a_cached_package(self) -> None:
+        self._python(self._DAMAGE_ONE, f"{self.DIRECTORY}/{PACKAGE_CACHE_NAME}")
+
     def stop(self, sandbox: SandboxId) -> None:
         self._python(self._PLACE, f"{self.DIRECTORY}/{sandbox}/{STOP_NAME}")
 
@@ -270,7 +294,9 @@ class ServicesStorage:
         return None  # The objects are read on this machine.
 
     def names(self) -> list[str]:
-        return self._python(self._LIST, self.DIRECTORY).split()
+        """What runs have there: not the package cache, which outlives them."""
+        names = self._python(self._LIST, self.DIRECTORY).split()
+        return [name for name in names if name != PACKAGE_CACHE_NAME]
 
 
 def backend_for(api: KubernetesApi, config: MicroVMConfig, limit_s: float) -> MicroVMBackend:
@@ -324,6 +350,35 @@ class TestPackages(PackagesContract):
 
         assert backend.live() == frozenset()
         assert fetch not in ServicesStorage().names()
+
+    def test_a_second_fetch_downloads_nothing_again_but_what_was_changed_in_the_cache(
+        self, backend: MicroVMBackend, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        # AMP's own repository: some hundred packages, as a real project has.
+        workspace = Workspace(REPOSITORY.as_uri(), git(REPOSITORY, "rev-parse", "HEAD").strip())
+        storage = ServicesStorage()
+        storage.empty_package_cache()
+        caplog.set_level(logging.INFO, "amp_sandbox.microvm")
+
+        def fetch() -> tuple[int, int]:
+            caplog.clear()
+            self.fetch_only(backend, self.request(workspace, "true"))
+            said = re.search(
+                r"(\d+) packages, (\d+) of them from the package cache, in ([0-9.]+) s", caplog.text
+            )
+            assert said is not None, caplog.text
+            print(said[0])
+            return int(said[1]), int(said[2])
+
+        packages, cached = fetch()
+        assert packages > 100
+        assert cached == 0
+        # Two lockfiles can name the same file, which is then fetched once.
+        _, all_of_them = fetch()
+        assert all_of_them > 100
+        storage.damage_a_cached_package()
+        assert fetch() == (packages, all_of_them - 1)
+        assert fetch() == (packages, all_of_them)
 
     @staticmethod
     def fetch_only(backend: MicroVMBackend, request: RunRequest) -> None:

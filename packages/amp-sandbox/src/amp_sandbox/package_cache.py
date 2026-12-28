@@ -1,0 +1,95 @@
+"""The package cache: packages of earlier runs, so that a fetch need not download them again
+(ADR-0020, amendment of 2026-12-28).
+
+A directory of the hand-over storage with one file for each package, named by its hash. Only the
+sandbox service writes to it (:class:`PackageCache`). The pod of a package fetch reads it
+(:func:`amp_sandbox.package_fetch.fetch_packages`) and compares each file with the lockfile's
+hash, and the runner does that once more. No run pod and no box sees it.
+"""
+
+import contextlib
+import hashlib
+import logging
+import os
+import re
+import secrets
+import shutil
+import stat
+import threading
+from pathlib import Path
+
+_LOG = logging.getLogger(__name__)
+
+#: How large the cache may become. The packages that no run used for the longest time go first.
+MAX_CACHE_BYTES = 5 * 1024 * 1024 * 1024
+_HEX_DIGITS = {"sha256": 64, "sha384": 96, "sha512": 128}
+_NAME = re.compile("|".join(f"{name}-[0-9a-f]{{{n}}}" for name, n in _HEX_DIGITS.items()))
+
+
+class PackageCache:
+    """The cache in ``directory``. Its files are the caller's own copies: whoever wrote the
+    originals cannot change them afterwards."""
+
+    def __init__(self, directory: Path, max_bytes: int = MAX_CACHE_BYTES) -> None:
+        self._directory = directory
+        self._max_bytes = max_bytes
+        self._lock = threading.Lock()
+
+    def keep(self, fetched: Path) -> None:
+        """Take over the packages in ``fetched``, and mark those that are here already as used.
+        A file whose content does not have the hash in its name is left out, and so is one that
+        does not fit. Never raises OSError: without the cache a run only takes longer."""
+        try:
+            names = sorted(path.name for path in fetched.iterdir() if _NAME.fullmatch(path.name))
+            with self._lock:
+                self._directory.mkdir(mode=0o750, exist_ok=True)
+                self._remove_partial_files()
+                for name in names:
+                    try:
+                        self._keep(fetched / name, self._directory / name)
+                    except OSError as error:
+                        _LOG.warning("the package cache did not take %s: %s", name, error)
+        except OSError as error:
+            _LOG.warning("the package cache cannot be used: %s", error)
+
+    def _keep(self, source: Path, entry: Path) -> None:
+        if _has_the_hash_of_its_name(entry, entry.name):
+            os.utime(entry)
+            return
+        # Whatever a fetch that was taken over left there: no link is followed, no FIFO waits.
+        with open(os.open(source, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as file:
+            found = os.fstat(file.fileno())
+            if not stat.S_ISREG(found.st_mode) or found.st_size > self._max_bytes:
+                return
+            self._make_room(found.st_size, but_not=entry)
+            partial = self._directory / f"partial-{secrets.token_hex(8)}"
+            try:
+                with partial.open("xb") as copy:
+                    shutil.copyfileobj(file, copy)
+                if _has_the_hash_of_its_name(partial, entry.name):
+                    partial.chmod(0o640)
+                    partial.rename(entry)
+            finally:
+                partial.unlink(missing_ok=True)
+
+    def _make_room(self, size: int, but_not: Path) -> None:
+        entries = [(path, path.lstat()) for path in self._directory.iterdir() if path != but_not]
+        total = size + sum(found.st_size for _, found in entries)
+        for path, found in sorted(entries, key=lambda entry: entry[1].st_mtime_ns):
+            if total <= self._max_bytes:
+                return
+            # A fetch that reads it meanwhile keeps its open file, or downloads the package.
+            path.unlink()
+            total -= found.st_size
+
+    def _remove_partial_files(self) -> None:
+        """What a service that was killed did not finish."""
+        for path in self._directory.glob("partial-*"):
+            path.unlink(missing_ok=True)
+
+
+def _has_the_hash_of_its_name(path: Path, name: str) -> bool:
+    algorithm, digest = name.split("-")
+    with contextlib.suppress(FileNotFoundError), path.open("rb") as file:
+        return hashlib.file_digest(file, algorithm).hexdigest() == digest
+    return False

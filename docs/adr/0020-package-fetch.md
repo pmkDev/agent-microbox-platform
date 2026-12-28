@@ -52,9 +52,30 @@ Rejected:
 
 ## Consequences
 
-- A run with lockfiles takes one more pod: about 10 s of start and gate, and the downloads. Nothing is kept for the next run until [#63](https://github.com/pmkDev/agent-microbox-platform/issues/63); the files are already named so that they could be.
+- A run with lockfiles takes one more pod: about 10 s of start and gate, and the downloads. The next run with the same packages downloads none of them again ([amendment](#amendment-2026-12-28-packages-are-kept-for-later-runs)).
 - The run's time limit begins after the fetch, which has its own; the installation in the box counts towards it. `amp stop` ends a run in either.
 - The repository's own Python packages are not installed: that needs a build backend, which `uv.lock` does not name. Tests run with the packages' directories on the path ([limits](../limits.md#package-limits)).
 - The run pod's work volume may grow to 26 GiB instead of 24, because packages lie there up to twice.
 - A run refused in the fetch has a message and no events: no box was started. The same holds for a config that lite mode refuses.
 - Lite mode refuses every `.amp.toml`, and so every repository with lockfiles, until [#66](https://github.com/pmkDev/agent-microbox-platform/issues/66).
+
+## Amendment 2026-12-28: packages are kept for later runs
+
+- Status: proposed (ticket [#212](https://github.com/pmkDev/agent-microbox-platform/issues/212), split from [#63](https://github.com/pmkDev/agent-microbox-platform/issues/63); that packages are cached on the host, that only platform components write there and that boxes never see it is the [spec's](../spec/repository-runs.md#cache))
+
+The hand-over storage gets a directory `package-cache` with one file for each package, named by its hash.
+
+- **Only the sandbox service writes to it.** When a run has ended, the service copies what the run's fetch got into the cache, after the fetch's pod is gone. It takes a file only if the content has the hash in its name. It copies instead of linking, because the original belongs to the pods' user.
+- **The fetch's pod reads it, and no other pod.** It has a third mount, read-only. A package that is there is copied from there instead of downloaded.
+- **A cache entry is no more trusted than a registry.** The fetch compares every copy with the lockfile's hash, and the runner does so again in front of each box, as before. An entry that was changed or damaged is downloaded again, and the service replaces it after the run.
+- **At most 5 GiB.** The packages that no run used for the longest time go first.
+- **It never ends a run.** A missing, unreadable or full cache costs a download and a line in the service's log.
+
+What it changes for an attacker: a fetch that was taken over can read which public packages the platform's other runs used, and could send that out. It could make the service keep files of its choice, each under its true hash, and so push others out. It cannot put anything in the place of a package.
+
+Rejected:
+
+- **Letting the fetch's pod write the cache.** One that was taken over could delete or damage it for all later runs, and fill the disk.
+- **Hard links instead of copies.** They cost nothing, but the pods' user would own the entries.
+- **Trusting an entry because the service checked it once.** The check costs little compared with the installation, and the disk is not the service's alone.
+- **Filling the cache before the run starts.** The run would wait for a copy that only later runs need.

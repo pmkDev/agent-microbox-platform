@@ -48,6 +48,7 @@ import base64
 import binascii
 import dataclasses
 import json
+import logging
 import re
 import secrets
 import shutil
@@ -88,7 +89,9 @@ from amp_sandbox.microvm_runner import (
     parse_result,
     split_address,
 )
+from amp_sandbox.package_cache import PackageCache
 from amp_sandbox.package_fetch import (
+    CACHE_DIR,
     LOCKFILES_DIR,
     MAX_FETCH_SECONDS,
     PACKAGES_DIR,
@@ -107,6 +110,8 @@ from amp_sandbox.workspace import (
     workspace_bundle,
 )
 
+_LOG = logging.getLogger(__name__)
+
 LABEL_SANDBOX = "amp.pmkdev.github.io/sandbox"
 LABEL_OWNER = "amp.pmkdev.github.io/sandbox-owner"
 #: The run pods of this backend; amp-microvm's NetworkPolicies select them by it.
@@ -120,6 +125,8 @@ FORWARDER_RECORDER_DIR = "/var/lib/amp/recorder"
 #: Of a fetch's directory in the hand-over storage: what its pod reads, and what it writes.
 LOCKFILES_SUBDIR = "lockfiles"
 PACKAGES_SUBDIR = "packages"
+#: The package cache in the hand-over storage. It outlives the runs and the service.
+PACKAGE_CACHE_NAME = "package-cache"
 #: The pod's start, its gate and the downloads.
 _FETCH_DEADLINE_S = MAX_FETCH_SECONDS + 300
 _MAX_FETCH_ERROR = 4000
@@ -364,7 +371,7 @@ def fetch_job_manifest(config: MicroVMConfig, packages: PackagesId) -> dict[str,
             "requests": {"cpu": "100m", "memory": "64Mi"},
             "limits": {"memory": "512Mi"},
         },
-        # This fetch's directories of the hand-over storage and nothing else of it.
+        # This fetch's directories of the hand-over storage and the package cache, nothing else.
         "volumeMounts": [
             {
                 "name": "handover",
@@ -376,6 +383,12 @@ def fetch_job_manifest(config: MicroVMConfig, packages: PackagesId) -> dict[str,
                 "name": "handover",
                 "mountPath": str(PACKAGES_DIR),
                 "subPath": f"{packages}/{PACKAGES_SUBDIR}",
+            },
+            {
+                "name": "handover",
+                "mountPath": str(CACHE_DIR),
+                "subPath": PACKAGE_CACHE_NAME,
+                "readOnly": True,
             },
         ],
     }
@@ -599,7 +612,11 @@ class HandoverStorage(Protocol):
     ) -> None:
         """Make the fetch's directory: what its pod reads in :data:`LOCKFILES_SUBDIR`
         (:func:`amp_sandbox.package_fetch.write_request`), and :data:`PACKAGES_SUBDIR`, empty,
-        which the pod can write. Raises OSError."""
+        which the pod can write; and the package cache, if there is none yet. Raises OSError."""
+        ...
+
+    def keep_packages(self, packages: PackagesId) -> None:
+        """Put what the fetch got into the package cache, for later runs. Its pod must be gone."""
         ...
 
     def stop(self, sandbox: SandboxId) -> None:
@@ -622,6 +639,7 @@ class HandoverDirectory:
 
     def __init__(self, root: Path) -> None:
         self._root = root
+        self._cache = PackageCache(root / PACKAGE_CACHE_NAME)
 
     def place(self, sandbox: SandboxId, bundle: Path, patch: bytes | None) -> None:
         directory = self._root / sandbox
@@ -641,6 +659,7 @@ class HandoverDirectory:
     def place_lockfiles(
         self, packages: PackagesId, lockfiles: dict[str, bytes], toolchains: dict[str, str]
     ) -> None:
+        (self._root / PACKAGE_CACHE_NAME).mkdir(mode=0o750, exist_ok=True)
         directory = self._root / packages
         directory.mkdir(mode=0o750)
         (directory / LOCKFILES_SUBDIR).mkdir(mode=0o750)
@@ -649,6 +668,9 @@ class HandoverDirectory:
         writable.mkdir(mode=0o750)
         # Whatever the umask is; the group stays the storage's.
         writable.chmod(writable.stat().st_mode | 0o070)
+
+    def keep_packages(self, packages: PackagesId) -> None:
+        self._cache.keep(self._root / packages / PACKAGES_SUBDIR)
 
     def stop(self, sandbox: SandboxId) -> None:
         (self._root / sandbox / STOP_NAME).touch(mode=0o640)
@@ -928,10 +950,10 @@ class MicroVMBackend:
             self._handover.place_lockfiles(packages, lockfiles, config.versions)
             self._fetch(packages, request.stopped)
         except OSError as error:
-            self.remove_packages(packages)
+            self._remove_workspace(packages)
             raise BackendError(f"cannot store the run's lockfiles: {error}") from error
         except BaseException:
-            self.remove_packages(packages)
+            self._remove_workspace(packages)
             raise
         return packages
 
@@ -954,8 +976,15 @@ class MicroVMBackend:
         if result.get("error") is not None:
             message = shown(result["error"], _MAX_FETCH_ERROR)
             raise RunRefusedError(RunStatus.PACKAGES_REJECTED, message)
+        _LOG.info(
+            "%s: %s packages, %s of them from the package cache, in %s s",
+            packages,
+            *(shown(result.get(name), 20) for name in ("packages", "from_cache", "seconds")),
+        )
 
     def remove_packages(self, packages: PackagesId) -> None:
+        # Now and not before the run, which would wait for it.
+        self._handover.keep_packages(packages)
         self._remove_workspace(packages)
 
     # --- Kubernetes -------------------------------------------------------------------
