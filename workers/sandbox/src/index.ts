@@ -28,6 +28,7 @@ import {
   toJsonl,
 } from "./events.ts";
 import { forwardToPiiService, takePiiDetections } from "./model.ts";
+import { MAX_PATCH_BYTES, type Violation, patchRejected, rejection, violations } from "./patch.ts";
 import {
   DUMMY_MODEL_KEY,
   MAX_BODY_BYTES,
@@ -70,7 +71,6 @@ const AGENT_USER = "agent";
 const WORKSPACE = "/workspace";
 /** How amp-sandbox-prepare says that the repository has a repository config (.amp.toml). */
 const REPOSITORY_CONFIG_EXIT = 6;
-const MAX_PATCH_BYTES = 16 * 1024 * 1024;
 // A container without a request for this long is stopped, or for longer than its run's limit
 // plus the margin when that is more.
 const INACTIVITY_MS = 40 * 60 * 1000;
@@ -323,21 +323,34 @@ export class RunSandbox extends DurableObject<Env> {
       return { ok: false, error: "conflict", message: "the task has not run" };
     }
     let patch: Uint8Array = new Uint8Array();
+    let refused: Violation[] = [];
     if (!outcome.limitReached && outcome.exitCode === 0) {
-      // Like microbox: a patch is collected only after the agent exited 0.
-      const diff = await this.#run(["/usr/local/bin/amp-sandbox-diff", meta.baseCommit], "root", "/", {});
-      if (diff.exitCode !== 0) throw new Error(`the patch could not be collected: ${diff.stderr.slice(-2000)}`);
-      if (diff.stdout.length > MAX_PATCH_BYTES) throw new Error("the patch is larger than 16 MiB");
-      patch = diff.stdout;
+      // Like microbox: a patch is collected only after the agent exited 0, and none of it is
+      // kept when it changes what no run may change.
+      patch = await this.#diff(meta.baseCommit);
+      refused = violations(patch);
+      if (refused.length > 0) patch = new Uint8Array();
     }
     let summary = this.ctx.storage.kv.get<RunSummary>("summary");
     if (summary === undefined) {
+      if (refused.length > 0) {
+        outcome.patchRejected = rejection(refused);
+        this.record(patchRejected(meta.runId, refused, new Date()));
+      }
       summary = summarize(meta.runId, this.#events(), outcome, Date.now() - meta.startedAt, outcome.wallClockLimitMs);
       this.record(runFinished(summary, new Date()));
       this.ctx.storage.kv.put("summary", summary);
     }
     const pii = this.ctx.storage.kv.get<PiiCounts>("pii");
     return { ok: true, value: { patch: toBase64(patch), events: toJsonl(this.#events()), summary, ...(pii === undefined ? {} : { pii }) } };
+  }
+
+  /** The patch, or so much of it that it is too large. */
+  async #diff(baseCommit: string): Promise<Uint8Array> {
+    const collect = ["/usr/bin/timeout", "--kill-after=5", "240", "/usr/local/bin/amp-sandbox-diff"];
+    const diff = await this.#run([...collect, baseCommit, String(MAX_PATCH_BYTES + 1)], "root", "/", {});
+    if (diff.exitCode !== 0) throw new Error(`the patch could not be collected: ${diff.stderr.slice(-2000)}`);
+    return diff.stdout;
   }
 
   /** Stop the container and forget the run. Idempotent; safe while exec runs. */

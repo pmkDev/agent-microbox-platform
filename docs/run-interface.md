@@ -159,7 +159,7 @@ The example runs against the [scenario workspace](../GLOSSARY.md), at its pinned
 | `internal_error` | 1 | The platform failed, not the agent: `error` says where. |
 | `policy_rejected` | 4 | The run's rules were refused, no box started: the [repository config](repository-config.md) or the repository's [`.microbox.toml`](repository-config.md#next-to-microboxtoml), by AMP, or agent-microbox's own policy. `error` names the key. |
 | `limit_reached` | 5 | The run reached a limit, for example its time. |
-| `patch_rejected` | 6 | The agent ended, but its patch was refused: by agent-microbox, or by AMP because it does not apply to the start commit ([limits](limits.md#microvm-backend-limits)). `error` says why. |
+| `patch_rejected` | 6 | The agent ended, but its patch was refused: because it changes a workflow or a `.git`, leaves a symlink or a submodule, names an unsafe path, holds what git does not write, or is larger than allowed, by default 1 MiB (agent-microbox's rules, which lite mode applies too), or because it does not apply to the start commit ([limits](limits.md#microvm-backend-limits)). `error` says why. |
 | `agent_failed` | 7 | The agent ended with another code than 0. |
 | `hook_blocked` | 8 | A hook of one of the agent definition's profiles stopped the run before its box started. A repository has no hooks. |
 | `image_rejected` | 9 | The agent image failed its signature or digest check; no box started. |
