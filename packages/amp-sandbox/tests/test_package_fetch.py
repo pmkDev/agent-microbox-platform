@@ -58,6 +58,15 @@ def test_a_package_with_the_hash_of_its_lockfile_is_kept_under_that_hash(
     assert registry.requests == [MS, other]
 
 
+def test_the_service_can_read_what_the_fetch_pod_wrote(registry: Registry, tmp_path: Path) -> None:
+    # It has another UID and is not in the pod's group, so only the mode for others lets it take
+    # the package over into the package cache.
+    registry.answers[MS] = Answer(CONTENT)
+    fetch(registry, tmp_path, package())
+    [file] = tmp_path.iterdir()
+    assert file.stat().st_mode & 0o777 == 0o644
+
+
 def test_a_package_comes_from_the_cache_only_when_it_has_the_hash_of_its_lockfile(
     registry: Registry, tmp_path: Path
 ) -> None:
