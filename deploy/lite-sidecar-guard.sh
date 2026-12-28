@@ -35,6 +35,8 @@ set -euo pipefail
 CONTROL_PORT=39001
 # Every egress sidecar of the Worker in workers/sandbox, as workerd names them.
 SIDECAR_NAME='-amp-sandbox-RunSandbox-.*-proxy$'
+# Every sandbox itself: its container is named as its sidecar, without the end.
+SANDBOX_NAME='-amp-sandbox-RunSandbox-[^-]*$'
 # How long the guard tries to seal one sidecar: longer than a sandbox waits for it
 # (amp-sandbox-prepare: 30 seconds, from a little after its sidecar's start).
 SEAL_FOR_S=60
@@ -124,6 +126,31 @@ guard_keep_sealing() {
   done
 }
 
+# Give one sandbox the memory and the CPUs that its repository named (.amp.toml, `[limits]`):
+# the Worker puts them into the container's environment, because workerd sets no size under
+# wrangler dev. amp-sandbox-prepare waits for the memory limit, so both come in one step.
+guard_limit() {
+  local id=$1 environment memory vcpus cpus try
+  for ((try = 0; try < 5; try++)); do
+    [ "$try" = 0 ] || sleep 0.5
+    environment=$(timeout "$TRY_FOR_S" docker inspect --type container \
+      --format '{{range .Config.Env}}{{println .}}{{end}}' "$id") || continue
+    memory=$(sed -n 's/^AMP_MEMORY_MIB=//p' <<<"$environment")
+    vcpus=$(sed -n 's/^AMP_VCPUS=//p' <<<"$environment")
+    [ -n "$memory$vcpus" ] || return 0
+    [[ $memory =~ ^[1-9][0-9]{0,6}$ && $vcpus =~ ^[1-9][0-9]{0,2}$ ]] || break
+    # Docker refuses more CPUs than there are.
+    cpus=$(timeout "$TRY_FOR_S" docker info --format '{{.NCPU}}') || continue
+    if timeout "$TRY_FOR_S" docker update --memory "${memory}m" --memory-swap "${memory}m" \
+      --cpus "$((vcpus < cpus ? vcpus : cpus))" "$id" >/dev/null; then
+      guard_log "limited: ${id:0:12}, $memory MiB, $vcpus CPUs"
+      return 0
+    fi
+  done
+  guard_log "NOT limited: ${id:0:12}: memory '${memory:-}' MiB, '${vcpus:-}' CPUs"
+  return 1
+}
+
 # Seal every sidecar that runs and every one that starts, while process $1 lives.
 guard_watch() {
   local parent=$1 id name since events status part line
@@ -136,6 +163,9 @@ guard_watch() {
     for id in $(timeout "$TRY_FOR_S" docker ps --quiet --no-trunc --filter "name=$SIDECAR_NAME"); do
       guard_keep_sealing "$id" &
     done
+    for id in $(timeout "$TRY_FOR_S" docker ps --quiet --no-trunc --filter "name=$SANDBOX_NAME"); do
+      guard_limit "$id" &
+    done
     line=""
     while kill -0 "$parent" 2>/dev/null; do
       status=0
@@ -146,6 +176,7 @@ guard_watch() {
       if [ "$status" = 0 ]; then
         id=${line%% *} name=${line#* } line=""
         if [[ $name =~ $SIDECAR_NAME ]]; then guard_keep_sealing "$id" & fi
+        if [[ $name =~ $SANDBOX_NAME ]]; then guard_limit "$id" & fi
       elif [ "$status" -le 128 ]; then
         guard_log "docker events ended; connecting again"
         break

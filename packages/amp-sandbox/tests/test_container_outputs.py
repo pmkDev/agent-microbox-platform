@@ -27,6 +27,8 @@ from amp_sandbox.backend import (
     SandboxId,
 )
 from amp_sandbox.container import ContainerBackend
+from amp_sandbox.testing.contract import commit_all, git
+from amp_sandbox.workspace import bundle_start_commit
 
 SUMMARY = {
     "schema_version": 1,
@@ -73,11 +75,22 @@ def worker() -> Generator[str]:
     server.server_close()
 
 
+def packed(tmp_path: Path, content: bytes) -> tuple[Path, str]:
+    """A bundle whose one commit has a file with ``content``, and the commit."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    git(repo, "init", "--quiet")
+    (repo / "content").write_bytes(content)
+    commit = commit_all(repo, "content")
+    bundle_start_commit(repo / ".git" / "objects", commit, tmp_path / "workspace.bundle")
+    return tmp_path / "workspace.bundle", commit
+
+
+# Among three sizes in a row, a bundle of every remainder by three; and more than one piece.
 @pytest.mark.parametrize("size", [1, 2, 3, 3 * 256 * 1024 + 1])
 def test_a_bundle_reaches_the_worker_whole(worker: str, tmp_path: Path, size: int) -> None:
-    content = random.Random(size).randbytes(size)  # noqa: S311 - test data
-    bundle = tmp_path / "workspace.bundle"
-    bundle.write_bytes(content)
+    bundle, commit = packed(tmp_path, random.Random(size).randbytes(size))  # noqa: S311 - test data
+    content = bundle.read_bytes()
     backend = ContainerBackend(
         worker_url=worker,
         api_token="dummy-worker-token-0000",  # noqa: S106 - a dummy
@@ -92,7 +105,7 @@ def test_a_bundle_reaches_the_worker_whole(worker: str, tmp_path: Path, size: in
             ),
             workspace_repository=None,
             workspace_bundle=bundle,
-            base_commit="a" * 40,
+            base_commit=commit,
             task='say "hi"',
         )
     )
@@ -100,8 +113,10 @@ def test_a_bundle_reaches_the_worker_whole(worker: str, tmp_path: Path, size: in
     assert base64.b64decode(_Outputs.started.pop("workspace_bundle")) == content
     assert _Outputs.started == {
         "run_id": "run-1",
-        "base_commit": "a" * 40,
+        "base_commit": commit,
         "task": 'say "hi"',
+        "config": {"toolchains": [], "limits": []},
+        "check": None,
         "agent": {
             "name": "claude-code",
             "image": "microbox-claude",
@@ -112,39 +127,43 @@ def test_a_bundle_reaches_the_worker_whole(worker: str, tmp_path: Path, size: in
 
 
 @pytest.mark.parametrize(
-    ("error", "refused"), [("repository_config", True), ("start_failed", False)]
+    ("error", "refused"),
+    [
+        ("repository_config", RunStatus.POLICY_REJECTED),
+        ("toolchain", RunStatus.TOOLCHAIN_REJECTED),
+        ("start_failed", None),
+    ],
 )
-def test_a_repository_config_is_refused_as_policy_and_not_as_a_failure(
+def test_what_the_repository_asks_for_is_refused_and_not_a_failure(
     worker: str,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     error: str,
-    refused: bool,
+    refused: RunStatus | None,
 ) -> None:
-    said = {"error": error, "message": "lite mode does not read .amp.toml"}
+    said = {"error": error, "message": "not this one"}
     monkeypatch.setattr(_Outputs, "start_answer", (422, said))
-    bundle = tmp_path / "workspace.bundle"
-    bundle.write_bytes(b"bundle")
+    bundle, commit = packed(tmp_path, b"content")
     backend = ContainerBackend(
         worker_url=worker,
         api_token="dummy-worker-token-0000",  # noqa: S106 - a dummy
         wall_clock_limit_s=10,
     )
 
-    with pytest.raises(BackendError, match=r"lite mode does not read \.amp\.toml") as raised:
+    with pytest.raises(BackendError, match="not this one") as raised:
         backend.start(
             RunRequest(
                 run_id="run-1",
                 agent=AgentDefinition("scripted", "scripted", (), "key-proxy"),
                 workspace_repository=None,
                 workspace_bundle=bundle,
-                base_commit="a" * 40,
+                base_commit=commit,
                 task="true",
             )
         )
 
     status = raised.value.status if isinstance(raised.value, RunRefusedError) else None
-    assert status is (RunStatus.POLICY_REJECTED if refused else None)
+    assert status is refused
 
 
 def collect(worker: str, **extra: Any) -> Any:

@@ -8,6 +8,8 @@ const valid = {
   base_commit: "a".repeat(40),
   task: "true",
   agent: { name: "claude-code", image: "microbox-claude", profiles: ["offline"], model: "claude-haiku-5-5" },
+  config: { toolchains: [], limits: [] },
+  check: null,
   workspace_bundle: toBase64(new TextEncoder().encode("# v2 git bundle\n")),
 };
 
@@ -55,6 +57,41 @@ describe("a start request", () => {
 
   it("is refused with a bundle that is not base64", () => {
     refused({ ...valid, workspace_bundle: "%%%" });
+  });
+
+  it("says what the repository config asks for, or that nobody could read it", () => {
+    const config = {
+      toolchains: [{ name: "python", version: "3.13.18" }],
+      limits: [{ name: "memory_mib", value: 8192, reason: "linking needs it" }],
+    };
+    assert.deepEqual(parseStartRequest({ ...valid, config }).config, config);
+    assert.equal(parseStartRequest({ ...valid, config: null }).config, null);
+  });
+
+  it("is refused with a config that could say more than toolchains and limits", () => {
+    const [toolchains, limits] = [[], []];
+    refused({ ...valid, config: { toolchains, limits, egress: ["example.com"] } });
+    for (const name of ["../node", "a b", "", 5]) refused({ ...valid, config: { toolchains: [{ name, version: "1.0" }], limits } });
+    for (const version of ["../1", "1 2", "$(id)", ""]) {
+      refused({ ...valid, config: { toolchains: [{ name: "node", version }], limits } });
+    }
+    for (const limit of [
+      { name: "pids", value: 1, reason: null },
+      { name: "vcpus", value: 0, reason: null },
+      { name: "vcpus", value: "2", reason: null },
+      { name: "vcpus", value: 2, reason: 5 },
+    ]) {
+      refused({ ...valid, config: { toolchains, limits: [limit] } });
+    }
+  });
+
+  it("can be one for a check box, with the patch and the commands", () => {
+    const check = { patch: toBase64(new TextEncoder().encode("diff")), directory: ".amp-checks-0123456789abcdef", commands: ["make test"] };
+    const parsed = parseStartRequest({ ...valid, check }).check;
+    assert.equal(new TextDecoder().decode(parsed?.patch), "diff");
+    assert.deepEqual([parsed?.directory, parsed?.commands], [".amp-checks-0123456789abcdef", ["make test"]]);
+    for (const directory of [".amp-checks-0", "..", "a/b", "/tmp", ""]) refused({ ...valid, check: { ...check, directory } });
+    for (const commands of [[5], "make test", ["x".repeat(4097)]]) refused({ ...valid, check: { ...check, commands } });
   });
 
   it("is refused when it is not an object", () => {

@@ -493,10 +493,11 @@ if [ "$mode" = full ]; then
   kvm_group=$(amp_microvm_kvm_group)
 fi
 if [ "$mode" = lite ]; then
-  amp_step "Container backend: the Worker's packages, tokens and host firewall (lite mode)"
+  amp_step "Container backend: the Worker's packages, toolchains, tokens and host firewall (lite mode)"
   for _ in $(seq 60); do grep -q inet <<<"$(ip -4 -o addr show dev cni0 2>/dev/null)" && break; sleep 2; done
   worker_address=$(amp_lite_worker_address)
   amp_lite_packages
+  amp_lite_toolchains
   if amp_lite_legacy_model_down; then
     amp_did "the mock model's container $AMP_LITE_MODEL_CONTAINER of an older lite mode removed (model calls go through the PII service now)"
   fi

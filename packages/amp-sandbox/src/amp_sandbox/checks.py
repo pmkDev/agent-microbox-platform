@@ -138,6 +138,11 @@ class BoxedChecks:
         self._directory = f".amp-checks-{secrets.token_hex(8)}"
 
     @property
+    def directory(self) -> str:
+        """The name of AMP's directory in the workspace."""
+        return self._directory
+
+    @property
     def report(self) -> str:
         """The path of the report in the workspace."""
         return f"{self._directory}/report"

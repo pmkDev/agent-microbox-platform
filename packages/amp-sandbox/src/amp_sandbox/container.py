@@ -6,8 +6,10 @@ Worker; this class only speaks the Worker's HTTP API (docs/container-backend.md)
 - ``start`` sends the base commit as a git bundle with the run, the caller's or one made
   here, on the driving side (:mod:`amp_sandbox.workspace`); the container has no network to
   fetch it. A base commit the repository does not have fails here, before any sandbox
-  exists. One with a repository config is refused: lite mode has no toolchains, no checks and
-  no limits to set, and a run must not go on as if it had.
+  exists. What the commit's repository config asks for goes along (toolchains and limits);
+  one that names lockfiles is refused, because lite mode has no packages, and a run must not
+  go on as if it had. A request with a patch gets a check box: the start commit with the patch
+  and its checks, without a model.
 - ``exec`` blocks until the agent exits or the wall-clock limit ends it.
 - ``collect`` returns the patch, the event file the Worker wrote (its outbound handlers
   record every denial) and the run summary.
@@ -21,10 +23,14 @@ neither; it holds only the token that authorizes it to the Worker.
 """
 
 import base64
+import dataclasses
 import json
+import shlex
+import threading
 import urllib.error
 import urllib.request
 from collections.abc import Iterator, Mapping
+from dataclasses import dataclass
 from pathlib import Path
 from typing import cast
 
@@ -42,13 +48,39 @@ from amp_sandbox.backend import (
     SandboxGoneError,
     SandboxId,
 )
-from amp_sandbox.workspace import workspace_bundle
+from amp_sandbox.checks import BoxedChecks, check_seconds
+from amp_sandbox.repository_config import (
+    MICROBOX_POLICY,
+    RepositoryConfig,
+    RepositoryConfigError,
+    check_limits,
+    read_microbox_policy,
+    read_repository_config,
+    with_microbox_policy,
+)
+from amp_sandbox.workspace import TooMuchMemoryError, start_commit_objects, workspace_bundle
+
+#: The highest limits a repository can set, as in full mode with the chart's values.
+MAX_LIMITS: Mapping[str, int] = {"vcpus": 8, "memory_mib": 8192, "disk_mib": 17408}
+#: How the Worker names what it refuses a start for, and how the run ends then.
+_REFUSALS = {
+    "repository_config": RunStatus.POLICY_REJECTED,
+    "toolchain": RunStatus.TOOLCHAIN_REJECTED,
+}
 
 #: How much longer than the wall-clock limit ``exec`` waits for the Worker's answer.
 _EXEC_GRACE_S = 120.0
 #: How much of the bundle is encoded at a time: a multiple of three, so that the pieces'
 #: base64 is the whole's.
 _ENCODED_PIECE = 3 * 256 * 1024
+
+
+@dataclass(frozen=True)
+class _Started:
+    limit_s: float
+    config: RepositoryConfig
+    #: Set in a check box.
+    checks: BoxedChecks | None
 
 
 class ContainerBackend:
@@ -69,23 +101,101 @@ class ContainerBackend:
         api_token: str,
         wall_clock_limit_s: float,
         request_timeout_s: float = 300.0,
+        scratch: Path | None = None,
     ) -> None:
+        """``scratch`` is a directory for git's data of a start commit while it is read; the
+        system's temporary one without it."""
         if not worker_url.startswith(("http://", "https://")):
             raise ValueError("worker_url must be an http(s) URL")
         self._url = worker_url.rstrip("/")
         self._token = api_token
         self.wall_clock_limit_s = wall_clock_limit_s
-        #: Of the sandboxes whose request named a time limit of its own.
-        self._limits_s: dict[SandboxId, float] = {}
+        self._started: dict[SandboxId, _Started] = {}
+        self._scratch = scratch
         self._timeout_s = request_timeout_s
 
     def start(self, request: RunRequest) -> SandboxId:
-        if request.patch is not None:
-            raise BackendError("lite mode has no check boxes yet")
-        fields = {
+        limit_s = request.time_limit_s or self.wall_clock_limit_s
+        with workspace_bundle(request, self.max_bundle_bytes) as bundle:
+            try:
+                config = self._config(bundle, request.base_commit, request.stopped)
+            except RepositoryConfigError as error:
+                raise RunRefusedError(RunStatus.POLICY_REJECTED, str(error)) from error
+            checks = None
+            if request.patch is not None:
+                if config is None:
+                    raise BackendError("the start commit's checks cannot be read again")
+                checks = BoxedChecks(config.checks)
+            fields = self._fields(request, config, checks, limit_s)
+            status, data = self._call("POST", "/v1/sandboxes", _StartBody(fields, bundle))
+        refused = _REFUSALS.get(str(_error(data))) if status == 422 else None
+        if refused is not None:
+            raise RunRefusedError(refused, _detail(data) or refused.label)
+        if status != 201:
+            raise BackendError(f"the Worker did not start a sandbox: {_message(status, data)}")
+        sandbox = SandboxId(_field(data, "sandbox", str))
+        self._started[sandbox] = _Started(limit_s, config or RepositoryConfig(), checks)
+        return sandbox
+
+    def _config(
+        self, bundle: Path, commit: str, stopped: threading.Event
+    ) -> RepositoryConfig | None:
+        """What the start commit says about its run. None when this process has not the memory to
+        read it: the sandbox then refuses the run if there is a config."""
+        try:
+            with start_commit_objects(
+                bundle, commit, parent=self._scratch, stopped=stopped
+            ) as git_dir:
+                policy = read_microbox_policy(git_dir, commit)
+                config = read_repository_config(git_dir, commit) or RepositoryConfig()
+                if policy.sets_limits and config.limits:
+                    raise RepositoryConfigError(
+                        f"{MICROBOX_POLICY} sets limits too; keep them in one of the two files"
+                    )
+                if policy.sets_wall_clock:
+                    raise RepositoryConfigError(
+                        "`limits.wall_clock` does not hold in lite mode: give the run a time"
+                        " limit when you start it (amp run --time-limit), and remove it",
+                        MICROBOX_POLICY,
+                    )
+                check_limits(config, MAX_LIMITS)
+                config = with_microbox_policy(config, git_dir, commit, MAX_LIMITS)
+        except TooMuchMemoryError:
+            return None
+        if config.lockfiles:
+            raise RepositoryConfigError(
+                "`lockfiles`: lite mode fetches no packages yet: start the run in full mode"
+            )
+        return config
+
+    def _fields(
+        self,
+        request: RunRequest,
+        config: RepositoryConfig | None,
+        checks: BoxedChecks | None,
+        limit_s: float,
+    ) -> dict[str, object]:
+        """The body that starts the sandbox, without the bundle."""
+        task, check = request.task, None
+        if checks is not None and config is not None:
+            task = shlex.join(checks.script(check_seconds(limit_s)))
+            check = {
+                "patch": base64.b64encode(request.patch or b"").decode(),
+                "directory": checks.directory,
+                "commands": [entry.command for entry in config.checks],
+            }
+        box = None
+        if config is not None:
+            box = {
+                "toolchains": [dataclasses.asdict(toolchain) for toolchain in config.toolchains],
+                "limits": [dataclasses.asdict(limit) for limit in config.limits],
+            }
+        return {
             "run_id": request.run_id,
             "base_commit": request.base_commit,
-            "task": request.task,
+            "task": task,
+            "config": box,
+            "check": check,
             "agent": {
                 "name": request.agent.name,
                 "image": request.agent.image,
@@ -93,19 +203,10 @@ class ContainerBackend:
                 "model": request.agent.model,
             },
         }
-        with workspace_bundle(request, self.max_bundle_bytes) as bundle:
-            status, data = self._call("POST", "/v1/sandboxes", _StartBody(fields, bundle))
-        if status == 422 and _error(data) == "repository_config":
-            raise RunRefusedError(RunStatus.POLICY_REJECTED, _message(status, data))
-        if status != 201:
-            raise BackendError(f"the Worker did not start a sandbox: {_message(status, data)}")
-        sandbox = SandboxId(_field(data, "sandbox", str))
-        if request.time_limit_s is not None:
-            self._limits_s[sandbox] = request.time_limit_s
-        return sandbox
 
     def exec(self, sandbox: SandboxId) -> ExecResult:
-        limit_s = self._limits_s.get(sandbox, self.wall_clock_limit_s)
+        started = self._started.get(sandbox)
+        limit_s = self.wall_clock_limit_s if started is None else started.limit_s
         status, data = self._call(
             "POST",
             f"/v1/sandboxes/{sandbox}/exec",
@@ -127,7 +228,24 @@ class ContainerBackend:
         except ValueError as error:
             raise BackendError("the Worker's patch is not base64") from error
         events = _field(data, "events", str).encode()
-        return RunOutputs(patch=patch, events=events, summary=summary, pii=_pii(data))
+        started = self._started.get(sandbox)
+        if started is None:
+            return RunOutputs(patch=patch, events=events, summary=summary, pii=_pii(data))
+        results = ()
+        if started.checks is not None and summary.status is RunStatus.SUCCEEDED:
+            try:
+                report = base64.b64decode(_field(data, "report", str), validate=True)
+            except ValueError as error:
+                raise BackendError("the Worker's report is not base64") from error
+            results = started.checks.results(report)
+        return RunOutputs(
+            patch=patch,
+            events=events,
+            summary=summary,
+            pii=_pii(data),
+            checks=started.config.checks,
+            check_results=results,
+        )
 
     def stop(self, sandbox: SandboxId) -> None:
         status, data = self._call("POST", f"/v1/sandboxes/{sandbox}/stop")
@@ -135,14 +253,14 @@ class ContainerBackend:
             self._raise_for(status, data, sandbox)
 
     def destroy(self, sandbox: SandboxId) -> None:
-        self._limits_s.pop(sandbox, None)
+        self._started.pop(sandbox, None)
         status, data = self._call("DELETE", f"/v1/sandboxes/{sandbox}")
         if status not in (204, 404, 410):
             raise BackendError(f"the Worker did not destroy {sandbox}: {_message(status, data)}")
 
     def fetch_packages(self, request: RunRequest) -> PackagesId | None:
-        """None: lite mode has no package fetch yet. A repository config, and so every one with
-        lockfiles, is refused when the sandbox starts (``amp-sandbox-prepare``)."""
+        """None: lite mode has no package fetch yet. A repository config with lockfiles is refused
+        when the sandbox starts."""
         return None
 
     def remove_packages(self, packages: PackagesId) -> None:
@@ -277,10 +395,15 @@ def _error(data: object) -> object:
     return cast(dict[str, object], data).get("error") if isinstance(data, dict) else None
 
 
-def _message(status: int, data: object) -> str:
+def _detail(data: object) -> str | None:
     if isinstance(data, dict):
         record = cast(dict[str, object], data)
         detail = record.get("message") or record.get("error")
         if isinstance(detail, str):
-            return f"{status} {detail}"
-    return str(status)
+            return detail
+    return None
+
+
+def _message(status: int, data: object) -> str:
+    detail = _detail(data)
+    return str(status) if detail is None else f"{status} {detail}"

@@ -125,6 +125,7 @@ def main(argv: list[str] | None = None) -> None:
             worker_url=args.worker_url,
             api_token=args.worker_token_file.read_text().strip(),
             wall_clock_limit_s=args.wall_clock_limit,
+            scratch=args.handover_dir,
         )
     elif args.backend == "microvm":
         if args.microvm_config is None or args.handover_dir is None:

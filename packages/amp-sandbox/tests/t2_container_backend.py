@@ -70,7 +70,7 @@ from amp_sandbox.backend import (
 )
 from amp_sandbox.container import ContainerBackend
 from amp_sandbox.microvm_runner import MODEL_VARIABLES
-from amp_sandbox.repository_config import EXAMPLE
+from amp_sandbox.repository_config import CONFIG_NAME, EXAMPLE, MICROBOX_POLICY
 from amp_sandbox.run import execute_run, open_sandbox
 from amp_sandbox.scenario_workspace import build as build_scenario_workspace
 from amp_sandbox.testing.contract import (
@@ -78,9 +78,11 @@ from amp_sandbox.testing.contract import (
     FORBIDDEN_HOST,
     PLANTED_CREDENTIAL,
     BackendConfig,
-    BackendContract,
     MakeBackend,
+    RepositoryConfigContract,
     Workspace,
+    commit_all,
+    commit_large_similar_files,
     configured_repository,
     git,
     parse_events,
@@ -228,7 +230,7 @@ def backend_for(worker_url: str, wall_clock_limit_s: float) -> ContainerBackend:
     )
 
 
-class TestContainerBackend(BackendContract):
+class TestContainerBackend(RepositoryConfigContract):
     run_limit_s = 60.0
     begun_after_s = 15.0
 
@@ -242,12 +244,88 @@ class TestContainerBackend(BackendContract):
 
         return make
 
-    def test_a_repository_with_a_config_is_refused_and_leaves_no_sandbox(
+    @pytest.mark.parametrize("vcpus", [1, 8])
+    def test_the_named_size_is_dockers_limit_and_recorded_as_such(
+        self, backend: SandboxBackend, tmp_path: Path, vcpus: int
+    ) -> None:
+        # Docker gives no container more CPUs than there are.
+        given = min(vcpus, int(docker("info", "--format", "{{.NCPU}}")))
+        config = (
+            "[limits]\nmemory_mib = 512\ndisk_mib = 1024\n"
+            f'vcpus = {{ value = {vcpus}, reason = "a test" }}\n'
+        )
+        # cgroup v2, then v1.
+        task = (
+            "cat /sys/fs/cgroup/memory.max /sys/fs/cgroup/memory/memory.limit_in_bytes"
+            " /sys/fs/cgroup/cpu.max /sys/fs/cgroup/cpu/cpu.cfs_quota_us 2>/dev/null > size.txt;"
+            " true"
+        )
+
+        status, error, outputs = self.outcome(backend, tmp_path / "repo", config, task)
+
+        assert status is RunStatus.SUCCEEDED, error
+        assert outputs is not None
+        size = [line for line in outputs.patch.decode().splitlines() if line.startswith("+")]
+        assert f"+{512 * 1024 * 1024}" in size
+        assert f"+{given}00000 100000" in size or f"+{given}00000" in size
+        [started] = [e for e in parse_events(outputs.events) if e["type"] == "run_started"]
+        policy = cast(dict[str, Any], started["policy"])
+        recorded = {limit["limit"]: limit for limit in policy["limits"]}
+        assert recorded["vcpus"]["value"] == vcpus
+        assert recorded["vcpus"].get("enforced", True) is (given == vcpus)
+        assert "enforced" not in recorded["memory_mib"]
+        # Docker does not limit the disk, and the record says so.
+        assert recorded["disk_mib"]["enforced"] is False
+
+    def test_a_toolchain_that_the_repository_does_not_name_is_closed(
         self, backend: SandboxBackend, tmp_path: Path
     ) -> None:
-        commit = configured_repository(tmp_path / "repo", EXAMPLE)
+        homes = "/opt/microbox/toolchains"
+        task = (
+            f"ls {homes}/rust {homes}/node > closed.txt 2>&1;"
+            f" find {homes}/python -writable ! -type l > writable.txt; command -v cargo; true"
+        )
 
-        with pytest.raises(RunRefusedError, match=r"lite mode offers no toolchains") as refused:
+        status, error, outputs = self.outcome(backend, tmp_path / "repo", EXAMPLE, task)
+
+        assert status is RunStatus.SUCCEEDED, error
+        assert outputs is not None
+        patch = outputs.patch.decode()
+        assert patch.count("Permission denied") == 2, patch
+        assert f"+{homes}/python" not in patch
+
+    @pytest.mark.parametrize(
+        ("name", "text", "said"),
+        [
+            (CONFIG_NAME, 'lockfiles = ["uv.lock"]\n' + EXAMPLE, "no packages yet"),
+            (MICROBOX_POLICY, '[egress]\nallow = ["example.com"]\n', "`egress"),
+            (MICROBOX_POLICY, '[limits]\nwall_clock = "60s"\n', "wall_clock"),
+            (MICROBOX_POLICY, "[limits]\npatch_bytes = 1000\n", "patch_bytes"),
+        ],
+        ids=["lockfiles", "egress", "wall-clock", "patch-bytes"],
+    )
+    def test_what_lite_mode_cannot_honour_is_refused_and_leaves_no_sandbox(
+        self, backend: SandboxBackend, tmp_path: Path, name: str, text: str, said: str
+    ) -> None:
+        repo = tmp_path / "repo"
+        configured_repository(repo, EXAMPLE)
+        (repo / name).write_text(text)
+        commit = commit_all(repo, "changed")
+
+        with pytest.raises(RunRefusedError, match=said) as refused:
+            self.hand_over(backend, repo, commit, "true")
+
+        assert refused.value.status is RunStatus.POLICY_REJECTED
+        assert backend.live() == frozenset()
+
+    def test_a_config_that_the_service_cannot_read_is_refused(
+        self, backend: SandboxBackend, tmp_path: Path
+    ) -> None:
+        """The commit's large files need more memory than the service gives one repository."""
+        configured_repository(tmp_path / "repo", EXAMPLE)
+        commit = commit_large_similar_files(tmp_path / "repo")
+
+        with pytest.raises(RunRefusedError, match="cannot be read") as refused:
             self.hand_over(backend, tmp_path / "repo", commit, "true")
 
         assert refused.value.status is RunStatus.POLICY_REJECTED
@@ -789,13 +867,16 @@ def _reach_from_another_network(
     [gateway] = [g for g in gateways if (":" in g) == ipv6]
     gateway = f"[{gateway}]" if ipv6 else gateway
     script = (
-        "import json, sys, urllib.request\n"
-        "out = {}\n"
-        "for name, url in json.loads(sys.argv[1]).items():\n"
+        "import concurrent.futures, json, sys, urllib.request\n"
+        "def get(url):\n"
         "    try:\n"
-        "        out[name] = str(urllib.request.urlopen(url, timeout=5).status)\n"
+        "        return str(urllib.request.urlopen(url, timeout=5).status)\n"
         "    except Exception as error:\n"
-        "        out[name] = 'error: ' + type(error).__name__\n"
+        "        return 'error: ' + type(error).__name__\n"
+        # Every sandbox of this module has left a sidecar, and each that refuses takes 5 s.
+        "targets = json.loads(sys.argv[1])\n"
+        "with concurrent.futures.ThreadPoolExecutor(16) as threads:\n"
+        "    out = dict(zip(targets, threads.map(get, targets.values())))\n"
         "print(json.dumps(out))\n"
     )
     resolved = {name: url.replace("GATEWAY", gateway) for name, url in targets.items()}

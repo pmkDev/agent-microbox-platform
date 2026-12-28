@@ -32,7 +32,7 @@ import re
 import threading
 import tomllib
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import cast
 
@@ -109,6 +109,7 @@ class RepositoryConfigError(ValueError):
 
     def __init__(self, reason: str, file: str = CONFIG_NAME) -> None:
         super().__init__(f"{file}: {reason}")
+        self.reason = reason
 
 
 @dataclass(frozen=True)
@@ -243,6 +244,58 @@ def read_microbox_policy(git_dir: Path, commit: str) -> MicroboxPolicy:
         text,
         sets_limits="limits" in policy,
         sets_wall_clock=isinstance(limits, dict) and "wall_clock" in limits,
+    )
+
+
+def with_microbox_policy(
+    config: RepositoryConfig, git_dir: Path, commit: str, highest: Mapping[str, int] | None = None
+) -> RepositoryConfig:
+    """``config`` with the size and the toolchains that ``commit``'s ``.microbox.toml`` gives a
+    box besides, for a box that does not start from that file.
+
+    With ``highest`` nobody else reads the file for the run, microbox neither: then whatever it
+    sets has to hold, and a limit above ``highest`` or anything else in it is refused."""
+
+    def refused(reason: str) -> RepositoryConfigError:
+        return RepositoryConfigError(reason, MICROBOX_POLICY)
+
+    try:
+        text = read_start_file(git_dir, commit, MICROBOX_POLICY, max_bytes=MAX_POLICY_BYTES)
+        policy = tomllib.loads((text or b"").decode("utf-8"))
+    except (StartFileError, ValueError, RecursionError) as error:
+        raise refused(f"cannot be read: {error}") from error
+    limits, toolchains = policy.get("limits", {}), policy.get("toolchains", {})
+    if not isinstance(limits, dict) or not isinstance(toolchains, dict):
+        raise refused("`limits` and `toolchains` must be tables")
+    limits, versions = cast(dict[str, object], limits), dict[str, object]()
+    for name, named in cast(dict[str, object], toolchains).items():
+        entry = cast(dict[str, object], named) if isinstance(named, dict) else {}
+        if "version" not in entry or not entry.keys() <= {"version", "reason"}:
+            raise refused(
+                f"`toolchains.{_shown(name)}` must have a `version`, and at most a reason"
+            )
+        versions[name] = entry["version"]
+    if highest is not None:
+        for name in limits.keys() - highest.keys():
+            raise refused(
+                f"`limits.{_shown(name)}` does not hold in lite mode, which knows"
+                f" {', '.join(highest)}: remove it, or start the run in full mode"
+            )
+    try:
+        own = repository_config(
+            {
+                "limits": {name: limits[name] for name in DEFAULT_LIMITS if name in limits},
+                "toolchains": versions,
+            }
+        )
+        if highest is not None:
+            check_limits(own, highest)
+    except RepositoryConfigError as error:
+        raise refused(error.reason) from error
+    return replace(
+        config,
+        toolchains=tuple(dict.fromkeys(config.toolchains + own.toolchains)),
+        limits=config.limits or own.limits,
     )
 
 

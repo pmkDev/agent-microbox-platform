@@ -57,4 +57,4 @@ Rejected:
 - The repository's own Python packages are not installed: that needs a build backend, which `uv.lock` does not name. Tests run with the packages' directories on the path ([limits](../limits.md#package-limits)).
 - The run pod's work volume may grow to 26 GiB instead of 24, because packages lie there up to twice.
 - A run refused in the fetch has a message and no events: no box was started. The same holds for a config that lite mode refuses.
-- Lite mode refuses every `.amp.toml`, and so every repository with lockfiles, until [#66](https://github.com/pmkDev/agent-microbox-platform/issues/66).
+- Lite mode refuses every repository with lockfiles until [#66](https://github.com/pmkDev/agent-microbox-platform/issues/66).

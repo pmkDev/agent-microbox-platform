@@ -12,7 +12,6 @@ neither a host to reach nor a hook that would run in this pod comes from the rep
 """
 
 import shlex
-import tomllib
 from pathlib import Path
 from typing import Any
 
@@ -26,16 +25,12 @@ from amp_sandbox.microvm_runner import (
     limits_policy,
 )
 from amp_sandbox.repository_config import (
-    DEFAULT_LIMITS,
-    MAX_POLICY_BYTES,
-    MICROBOX_POLICY,
     RepositoryConfig,
-    RepositoryConfigError,
     check_limits,
     read_repository_config,
-    repository_config,
+    with_microbox_policy,
 )
-from amp_sandbox.workspace import StartFileError, read_patched_file, read_start_file
+from amp_sandbox.workspace import read_patched_file
 
 #: microbox's profile without any egress.
 OFFLINE = "offline"
@@ -55,37 +50,13 @@ class CheckRunner(Runner):
         git_dir, start = self.repo / ".git", self.run.base_commit
         config = read_repository_config(git_dir, start) or RepositoryConfig()
         check_limits(config, self.run.max_limits)
-        own = self._microbox_policy()
-        self.config = RepositoryConfig(
-            toolchains=tuple(dict.fromkeys(config.toolchains + own.toolchains)),
-            limits=config.limits or own.limits,
-            checks=config.checks,
-            lockfiles=config.lockfiles,
-        )
+        self.config = with_microbox_policy(config, git_dir, start)
         self._take_packages(config)
         self.checks = BoxedChecks(config.checks, self.packages)
         policy = limits_policy(self.config.limits, self.run.wall_clock_limit_ms)
         self.microbox_base = self.checks.commit(
             git_dir, self.repo, start, self.patch, policy.encode()
         )
-
-    def _microbox_policy(self) -> RepositoryConfig:
-        """The size and the toolchains that the start commit's ``.microbox.toml`` gives a box."""
-        git_dir, start = self.repo / ".git", self.run.base_commit
-        try:
-            text = read_start_file(git_dir, start, MICROBOX_POLICY, max_bytes=MAX_POLICY_BYTES)
-            policy = tomllib.loads((text or b"").decode("utf-8"))
-            limits = policy.get("limits", {})
-            toolchains = policy.get("toolchains", {})
-            return repository_config(
-                {
-                    "limits": {name: limits[name] for name in DEFAULT_LIMITS if name in limits},
-                    "toolchains": {name: named["version"] for name, named in toolchains.items()},
-                }
-            )
-        except (StartFileError, ValueError, RecursionError, TypeError, LookupError) as error:
-            # microbox has started the agent's box with this file, so it has none of these.
-            raise RepositoryConfigError(f"{MICROBOX_POLICY} cannot be read: {error}") from error
 
     def _forwarder_listens(self) -> bool:
         """There is none to wait for."""
