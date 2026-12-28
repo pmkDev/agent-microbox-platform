@@ -9,6 +9,7 @@ hash, and the runner does that once more. No run pod and no box sees it.
 
 import contextlib
 import hashlib
+import itertools
 import logging
 import os
 import re
@@ -17,6 +18,9 @@ import shutil
 import stat
 import threading
 from pathlib import Path
+
+from amp_sandbox.lockfiles import MAX_PACKAGES
+from amp_sandbox.package_fetch import MAX_BYTES
 
 _LOG = logging.getLogger(__name__)
 
@@ -38,30 +42,40 @@ class PackageCache:
     def keep(self, fetched: Path) -> None:
         """Take over the packages in ``fetched``, and mark those that are here already as used.
         A file whose content does not have the hash in its name is left out, and so is one that
-        does not fit. Never raises OSError: without the cache a run only takes longer."""
+        does not fit. Never raises OSError: without the cache a run only takes longer.
+
+        A fetch that was taken over can leave anything there, and other runs wait meanwhile. So
+        this looks at no more files, and reads no more bytes, than an honest fetch leaves."""
         try:
-            names = sorted(path.name for path in fetched.iterdir() if _NAME.fullmatch(path.name))
+            with os.scandir(fetched) as found:
+                names = sorted(file.name for file in itertools.islice(found, MAX_PACKAGES))
+            left = MAX_BYTES
             with self._lock:
                 self._directory.mkdir(mode=0o750, exist_ok=True)
                 self._remove_partial_files()
-                for name in names:
+                for name in filter(_NAME.fullmatch, names):
                     try:
-                        self._keep(fetched / name, self._directory / name)
+                        left -= self._keep(fetched / name, self._directory / name, left)
                     except OSError as error:
                         _LOG.warning("the package cache did not take %s: %s", name, error)
         except OSError as error:
             _LOG.warning("the package cache cannot be used: %s", error)
 
-    def _keep(self, source: Path, entry: Path) -> None:
-        if _has_the_hash_of_its_name(entry, entry.name):
-            os.utime(entry)
-            return
-        # Whatever a fetch that was taken over left there: no link is followed, no FIFO waits.
+    def _keep(self, source: Path, entry: Path, left: int) -> int:
+        """Keep one file, if it has at most ``left`` bytes; how many it has."""
+        # No link is followed, and no FIFO waits.
         with open(os.open(source, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as file:
             found = os.fstat(file.fileno())
-            if not stat.S_ISREG(found.st_mode) or found.st_size > self._max_bytes:
-                return
-            self._make_room(found.st_size, but_not=entry)
+            size = found.st_size
+            if not stat.S_ISREG(found.st_mode) or size > min(left, self._max_bytes):
+                return 0
+            if _has_the_hash_of_its_name(entry, entry.name):
+                os.utime(entry)
+                return size
+            # Before anything makes room for it.
+            if not _has_the_hash_of_its_name(source, entry.name):
+                return size
+            self._make_room(size, but_not=entry)
             partial = self._directory / f"partial-{secrets.token_hex(8)}"
             try:
                 with partial.open("xb") as copy:
@@ -71,6 +85,7 @@ class PackageCache:
                     partial.rename(entry)
             finally:
                 partial.unlink(missing_ok=True)
+            return size
 
     def _make_room(self, size: int, but_not: Path) -> None:
         entries = [(path, path.lstat()) for path in self._directory.iterdir() if path != but_not]

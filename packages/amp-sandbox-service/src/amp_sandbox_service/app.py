@@ -800,10 +800,10 @@ def create_app(
     """The sandbox service. Agent definitions come only from ``agents_file``. The key
     proxy's active upstream is read from ``upstream_dir`` on every request for it and at each
     run's start and end. ``handover`` is
-    the hand-over storage, a directory whose whole content is this service's and is removed
-    at its start and end; without one, a temporary directory. ``run_log`` is where the run
-    logs' entries about the model traffic come from; without one, each log says that they are
-    missing. ``amp_commit`` is the commit of AMP that ``./setup`` installed this service from.
+    the hand-over storage, a directory whose whole content is this service's and, but for
+    the package cache, is removed at its start and end; without one, a temporary directory.
+    ``run_log`` is where the run logs' entries about the model traffic come from; without one,
+    each log says that they are missing. ``amp_commit`` is the commit of AMP that ``./setup`` installed this service from.
     A run's large outputs are deleted once it is older than ``keep_outputs``; None: never."""
     agents = load_agent_definitions(agents_file)
     temporary = tempfile.TemporaryDirectory(prefix="amp-handover-") if handover is None else None

@@ -198,7 +198,7 @@ def api() -> Generator[KubernetesApi]:
 
 
 @pytest.fixture(scope="session")
-def config(api: KubernetesApi) -> MicroVMConfig:
+def config(api: KubernetesApi) -> Generator[MicroVMConfig]:
     namespace, name, key = CONFIG_MAP
     answer = api.call("GET", f"/api/v1/namespaces/{namespace}/configmaps/{name}")
     if answer.status != 200:
@@ -215,7 +215,9 @@ def config(api: KubernetesApi) -> MicroVMConfig:
             f"T2 cannot run: no node offers {deployed.kvm_resource} (/dev/kvm through the KVM"
             " device plugin)"
         )
-    return deployed.with_owner(f"amp-t2-{uuid.uuid4().hex[:8]}")
+    yield deployed.with_owner(f"amp-t2-{uuid.uuid4().hex[:8]}")
+    # It outlives the runs, but not these tests: what is then left was forgotten by a run.
+    ServicesStorage().empty_package_cache()
 
 
 class ServicesStorage:
@@ -352,7 +354,10 @@ class TestPackages(PackagesContract):
         assert fetch not in ServicesStorage().names()
 
     def test_a_second_fetch_downloads_nothing_again_but_what_was_changed_in_the_cache(
-        self, backend: MicroVMBackend, caplog: pytest.LogCaptureFixture
+        self,
+        backend: MicroVMBackend,
+        caplog: pytest.LogCaptureFixture,
+        capsys: pytest.CaptureFixture[str],
     ) -> None:
         # AMP's own repository: some hundred packages, as a real project has.
         workspace = Workspace(REPOSITORY.as_uri(), git(REPOSITORY, "rev-parse", "HEAD").strip())
@@ -367,7 +372,8 @@ class TestPackages(PackagesContract):
                 r"(\d+) packages, (\d+) of them from the package cache, in ([0-9.]+) s", caplog.text
             )
             assert said is not None, caplog.text
-            print(said[0])
+            with capsys.disabled():
+                print(f"\n{said[0]}", end=" ")  # for docs/limits.md
             return int(said[1]), int(said[2])
 
         packages, cached = fetch()

@@ -6,6 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
+from amp_sandbox import package_cache
 from amp_sandbox.package_cache import PackageCache
 
 
@@ -80,6 +81,7 @@ def test_it_replaces_an_entry_that_was_changed(fetched: Path, directory: Path) -
 
 def test_what_no_run_used_for_the_longest_time_makes_room(tmp_path: Path, directory: Path) -> None:
     cache = PackageCache(directory, max_bytes=30)
+    first, second, third, fourth = (bytes([letter]) * 10 for letter in b"abcd")
 
     def run(number: int, *contents: bytes) -> None:
         fetched = tmp_path / str(number)
@@ -87,21 +89,44 @@ def test_what_no_run_used_for_the_longest_time_makes_room(tmp_path: Path, direct
         for content in contents:
             put(fetched, content)
         cache.keep(fetched)
-        for content in contents:
-            entry = directory / name_of(content)
-            if entry.exists():
-                os.utime(entry, (number, number))
 
-    first, second, third, fourth = (bytes([letter]) * 10 for letter in b"abcd")
-    run(1, first)
-    run(2, second, third)
-    run(3, first)
-    run(4, fourth, b"larger than the whole cache may be")
+    run(1, first, second, third)
+    for age, content in enumerate((third, second, first)):
+        os.utime(directory / name_of(content), (age, age))
+    run(2, third)  # used again, so no longer the oldest
+    run(3, fourth, b"larger than the whole cache may be")
 
-    left = names(directory)
-    assert {name_of(first), name_of(fourth)} <= left
-    assert len(left) == 3
-    assert sum(path.stat().st_size for path in directory.iterdir()) <= 30
+    assert names(directory) == {name_of(content) for content in (first, third, fourth)}
+
+
+def test_a_fetch_that_was_taken_over_costs_little_time_and_pushes_nothing_out(
+    tmp_path: Path, fetched: Path, directory: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    before = tmp_path / "before"
+    before.mkdir()
+    kept = put(before, b"kept")
+    cache = PackageCache(directory, max_bytes=1000)
+    cache.keep(before)
+    # As large as the cache, without taking space where they are.
+    for number in range(100):
+        with (fetched / name_of(bytes([number]))).open("wb") as sparse:
+            sparse.truncate(1000)
+    read: list[str] = []
+    check = package_cache._has_the_hash_of_its_name  # pyright: ignore[reportPrivateUsage]
+
+    def counting(path: Path, name: str) -> bool:
+        if path.parent == fetched:
+            read.append(name)
+        return check(path, name)
+
+    monkeypatch.setattr(package_cache, "_has_the_hash_of_its_name", counting)
+    monkeypatch.setattr(package_cache, "MAX_BYTES", 5000)
+    monkeypatch.setattr(package_cache, "MAX_PACKAGES", 50)
+
+    cache.keep(fetched)
+
+    assert len(read) == 5
+    assert names(directory) == {kept.name}
 
 
 def test_runs_that_end_at_the_same_time_share_it(tmp_path: Path, directory: Path) -> None:

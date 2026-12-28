@@ -1,6 +1,7 @@
 # ADR-0020: Locked packages are downloaded by AMP's own code in a pod of its own, and installed in the box
 
 - Status: accepted (maintainer decision, 2026-12-26, for the merge of [#118](https://github.com/pmkDev/agent-microbox-platform/pull/118); ticket [#55](https://github.com/pmkDev/agent-microbox-platform/issues/55). That the fetch runs before the agent in a pod without credential, agent and model access, gets only lockfiles and manifests, runs no code of a package, keeps only files with the lockfile's hash, and may reach any public HTTPS address is the spec's; how it is built was decided with the ticket)
+- Amended: 2026-12-28, packages are kept for later runs (ticket [#212](https://github.com/pmkDev/agent-microbox-platform/issues/212), below)
 - Date: 2026-12-25
 - Spec: [Package fetch](../spec/repository-runs.md#package-fetch); builds on [ADR-0011](0011-kvm-device-plugin-runtime-default-profiles.md), [ADR-0012](0012-microvm-run-pods-fetch-their-image.md), [ADR-0018](0018-repository-config.md), [ADR-0019](0019-checks-in-a-second-sandbox.md) and agent-microbox's INV-05 and INV-31
 
@@ -71,7 +72,7 @@ The hand-over storage gets a directory `package-cache` with one file for each pa
 - **At most 5 GiB.** The packages that no run used for the longest time go first.
 - **It never ends a run.** A missing, unreadable or full cache costs a download and a line in the service's log.
 
-What it changes for an attacker: a fetch that was taken over can read which public packages the platform's other runs used, and could send that out. It could make the service keep files of its choice, each under its true hash, and so push others out. It cannot put anything in the place of a package.
+What it changes for an attacker: a fetch that was taken over can read which public packages the platform's other runs used, and could send that out. It could make the service keep files of its choice, each under its true hash, and so push others out: as many and as large ones as an honest fetch may have, which the service holds it to. It cannot put anything in the place of a package.
 
 Rejected:
 
