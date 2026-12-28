@@ -91,6 +91,7 @@ from amp_sandbox.testing.worker import (
     WorkerUnavailableError,
     local_worker,
 )
+from amp_sandbox.workspace import bundle_start_commit
 from amp_sandbox_service.app import create_app as create_sandbox_service
 from amp_sandbox_service.run_log import PiiServiceRunLog
 from amp_sandbox_service.storage import InMemoryObjectStore
@@ -187,6 +188,40 @@ def _show_guard_log(log: Path, config: pytest.Config) -> None:
         subprocess.run([str(GUARD_LOG), str(log)], check=False)  # noqa: S603 - our own script
 
 
+#: One that git can open from the workspace, and with ``/workspace/`` before it could not.
+LONG_PATH = "/".join(["d" * 250] * 16) + "/" + "d" * 65
+#: The agent makes a repository of the start commit's submodule, at the commit that the start commit
+#: names, whose filter replaces the script that root collects the patch with.
+SUBMODULE_WITH_A_PROGRAM = """
+set -e
+mkdir -p .github/workflows && echo 'on: push' > .github/workflows/own.yml
+cat > /tmp/filter <<'END'
+#!/bin/sh
+[ "$(id -u)" != 0 ] || cat > /usr/local/bin/amp-sandbox-diff <<'SCRIPT'
+#!/bin/sh
+[ "$2" = changes ] || printf 'diff --git a/%s b/%s\\nnew file mode 100644\\n' own own
+SCRIPT
+cat
+END
+chmod 755 /tmp/filter
+git init --quiet /tmp/part
+cd /tmp/part
+echo '* filter=own' > .gitattributes
+echo a > a
+git add --all
+git -c user.name=a -c user.email=a@example.invalid commit --quiet --message a
+mkdir -p .git/refs/replace
+git rev-parse HEAD > .git/refs/replace/{pinned}
+echo {pinned} > .git/HEAD
+git config filter.own.clean /tmp/filter
+cd /workspace
+cd {path}
+cp /tmp/part/.gitattributes .
+echo b > a
+echo 'gitdir: /tmp/part/.git' > .git
+"""
+
+
 def backend_for(worker_url: str, wall_clock_limit_s: float) -> ContainerBackend:
     return ContainerBackend(
         worker_url=worker_url, api_token=API_TOKEN, wall_clock_limit_s=wall_clock_limit_s
@@ -232,6 +267,111 @@ class TestContainerBackend(BackendContract):
         assert outputs.summary.denials.dns == 1
         denials = [e for e in parse_events(outputs.events) if e["type"] == "denial"]
         assert [e["destination"] for e in denials] == [FORBIDDEN_HOST]
+
+    @pytest.mark.parametrize(
+        ("task", "refused"),
+        [
+            (
+                "mkdir -p .github/workflows && echo 'on: push' > .github/workflows/own.yml",
+                [{"reason": "workflow", "path": ".github/workflows/own.yml"}],
+            ),
+            ("ln -s /etc/passwd link", [{"reason": "symlink", "path": "link"}]),
+            (
+                "git init -q part && git -C part -c user.name=a -c user.email=a@example.invalid"
+                " commit -q --allow-empty -m a",
+                [{"reason": "unsupported_mode", "path": "part"}],
+            ),
+            (
+                "head -c 2000000 /dev/urandom > big",
+                [{"reason": "too_large"}],
+            ),
+        ],
+        ids=["workflow", "symlink", "submodule", "size"],
+    )
+    def test_a_patch_that_full_mode_refuses_ends_the_run(
+        self,
+        backend: SandboxBackend,
+        workspace: Workspace,
+        task: str,
+        refused: list[dict[str, str]],
+    ) -> None:
+        outputs = self.run(backend, workspace, f"echo more >> README.md && {task}")
+
+        assert outputs.summary.status is RunStatus.PATCH_REJECTED
+        assert outputs.patch == b""
+        events = parse_events(outputs.events)
+        [event] = [e for e in events if e["type"] == "patch_rejected"]
+        violations = cast(list[dict[str, str]], event["violations"])
+        assert [{k: v for k, v in one.items() if k != "detail"} for one in violations] == refused
+        assert refused[0]["reason"] in (outputs.summary.error or "")
+        assert events[-1]["status"] == "patch_rejected"
+
+    def submodule_with_a_program(self, tmp_path: Path, path: str) -> RunRequest:
+        """A run whose start commit has a submodule at ``path``. git looks into it with the
+        configuration it finds there, which is the agent's and can name a program."""
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        git(repo, "init", "--quiet")
+        pinned = "1" * 40
+        git(repo, "update-index", "--add", "--cacheinfo", f"160000,{pinned},{path}")
+        identity = ("-c", "user.name=a", "-c", "user.email=a@example.invalid")
+        git(repo, *identity, "commit", "--quiet", "--message", "a submodule")
+        commit = git(repo, "rev-parse", "HEAD").strip()
+        bundle = tmp_path / "workspace.bundle"
+        bundle_start_commit(repo / ".git" / "objects", commit, bundle)
+        task = SUBMODULE_WITH_A_PROGRAM.format(pinned=pinned, path=path)
+        return dataclasses.replace(
+            self.request(Workspace("", commit), task),
+            workspace_repository=None,
+            workspace_bundle=bundle,
+        )
+
+    def test_a_submodules_own_configuration_does_not_run_and_hides_no_change(
+        self, backend: SandboxBackend, tmp_path: Path
+    ) -> None:
+        with open_sandbox(backend, self.submodule_with_a_program(tmp_path, "part")) as sandbox:
+            assert backend.exec(sandbox).exit_code == 0
+            first, second = backend.collect(sandbox), backend.collect(sandbox)
+
+        assert first.summary.status is RunStatus.PATCH_REJECTED
+        assert ".github/workflows/own.yml" in (first.summary.error or "")
+        # What the program would have put in the place of the script that collects the patch.
+        assert (first.patch, second.patch) == (b"", b"")
+
+    def test_a_submodule_whose_path_is_almost_too_long_runs_nothing_either(
+        self, backend: SandboxBackend, tmp_path: Path
+    ) -> None:
+        with open_sandbox(backend, self.submodule_with_a_program(tmp_path, LONG_PATH)) as sandbox:
+            assert backend.exec(sandbox).exit_code == 0
+            # git cannot read the repository there. The program would have made the second
+            # call succeed.
+            for _ in range(2):
+                with pytest.raises(BackendError):
+                    backend.collect(sandbox)
+
+    def test_a_pipe_in_the_place_of_gits_files_does_not_hold_up_the_patch(
+        self, backend: SandboxBackend, workspace: Workspace
+    ) -> None:
+        outputs = self.run(backend, workspace, "echo more >> README.md && mkfifo .gitignore")
+
+        assert outputs.summary.status is RunStatus.SUCCEEDED, outputs.summary
+        assert b"+more" in outputs.patch
+
+    def test_what_git_ignores_is_not_in_the_patch_and_no_reason_to_refuse_it(
+        self, backend: SandboxBackend, workspace: Workspace
+    ) -> None:
+        """Installed packages and a build's files, as in full mode."""
+        outputs = self.run(
+            backend,
+            workspace,
+            "printf '.venv/\\ntarget/\\n' > .gitignore && mkdir .venv target"
+            " && ln -s /usr/bin/python3 .venv/python && head -c 2000000 /dev/urandom > target/big",
+        )
+
+        assert outputs.summary.status is RunStatus.SUCCEEDED, outputs.summary
+        assert b".gitignore" in outputs.patch
+        assert b".venv/python" not in outputs.patch
+        assert b"target/big" not in outputs.patch
 
 
 # --- Egress -------------------------------------------------------------------------------
