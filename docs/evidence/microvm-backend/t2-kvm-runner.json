@@ -1,11 +1,131 @@
 {
-  "evidence": "T2: the SandboxBackend contract suite with the repository config's cases, several toolchains in one box, the run pod's tests, scenarios (a), (b), (d), handed-over repositories, a repository with hooks or hosts that is refused, a repository's checks in their own box, locked packages, stopping a run, the run log and the factory state against the microVM backend, after ./setup --mode full --no-monitoring on a GitHub-hosted runner with KVM (ubuntu-24.04, 4 vCPUs, 16 GB, /dev/kvm opened to every user)",
-  "command": "KUBECONFIG=<setup's kubeconfig> AMP_KUBECTL='k3s kubectl' uv run --locked pytest -v packages/amp-sandbox/tests/t2_microvm_backend.py",
+  "evidence": "T2: the SandboxBackend contract suite with the repository config's cases, several toolchains in one box, the run pod's tests, scenarios (a), (b), (d), handed-over repositories, a repository with hooks or hosts that is refused, a repository's checks in their own box, locked packages, stopping a run, the run log and the factory state against the microVM backend, in three parts, each after ./setup --mode full --no-monitoring on its own GitHub-hosted runner with KVM (ubuntu-24.04, 4 vCPUs, 16 GB, /dev/kvm opened to every user)",
+  "command": "KUBECONFIG=<setup's kubeconfig> AMP_KUBECTL='k3s kubectl' uv run --locked pytest -v -k <the part's tests> packages/amp-sandbox/tests/t2_microvm_backend.py",
   "workflow": ".github/workflows/t2-microvm-backend.yml",
-  "workflow_run": "https://github.com/pmkDev/agent-microbox-platform/actions/runs/51920238835",
-  "commit": "902bfa6",
-  "summary": "70 passed in 1862.10s (0:31:02)",
+  "workflow_run": "https://github.com/pmkDev/agent-microbox-platform/actions/runs/52354847098",
+  "commit": "0255121",
+  "summary": "72 passed in 3 parts: 29 passed, 43 deselected in 918.00s (0:15:17); 1 passed, 71 deselected in 1060.01s (0:17:40); 42 passed, 30 deselected in 895.19s (0:14:55)",
   "tests": [
+    {
+      "test": "TestPackages::test_projects_are_worked_on_and_checked_offline_with_their_locked_packages",
+      "result": "PASSED"
+    },
+    {
+      "test": "TestPackages::test_an_install_script_runs_only_in_the_box_where_its_call_is_denied",
+      "result": "PASSED"
+    },
+    {
+      "test": "TestPackages::test_a_package_with_another_hash_than_its_lockfile_names_ends_the_run[python-iniconfig",
+      "result": "PASSED"
+    },
+    {
+      "test": "TestPackages::test_a_package_with_another_hash_than_its_lockfile_names_ends_the_run[node-ms",
+      "result": "PASSED"
+    },
+    {
+      "test": "TestPackages::test_a_package_with_another_hash_than_its_lockfile_names_ends_the_run[rust-itoa",
+      "result": "PASSED"
+    },
+    {
+      "test": "TestPackages::test_an_agent_that_needs_another_package_ends_the_run_with_its_reason",
+      "result": "PASSED"
+    },
+    {
+      "test": "TestPackages::test_a_task_that_fails_for_a_package_it_has_not_names_it[python-pip",
+      "result": "PASSED"
+    },
+    {
+      "test": "TestPackages::test_a_task_that_fails_for_a_package_it_has_not_names_it[node-cd",
+      "result": "PASSED"
+    },
+    {
+      "test": "TestPackages::test_a_task_that_fails_for_a_package_it_has_not_names_it[rust-cd",
+      "result": "PASSED"
+    },
+    {
+      "test": "TestPackages::test_a_run_can_end_while_its_packages_are_installed[stopped]",
+      "result": "PASSED"
+    },
+    {
+      "test": "TestPackages::test_a_run_can_end_while_its_packages_are_installed[at-its-time-limit]",
+      "result": "PASSED"
+    },
+    {
+      "test": "TestPackages::test_a_run_can_be_stopped_while_the_packages_of_its_checks_are_installed",
+      "result": "PASSED"
+    },
+    {
+      "test": "TestPackages::test_a_run_without_its_packages_never_starts_its_agent",
+      "result": "PASSED"
+    },
+    {
+      "test": "TestPackages::test_stopping_a_run_ends_its_fetch_and_leaves_nothing",
+      "result": "PASSED"
+    },
+    {
+      "test": "TestHandedOverRepository::test_a_repository_just_below_the_limit_runs_and_one_above_is_refused",
+      "result": "PASSED"
+    },
+    {
+      "test": "TestHandedOverRepository::test_a_service_that_was_killed_leaves_no_repository_and_no_run_behind",
+      "result": "PASSED"
+    },
+    {
+      "test": "TestChecks::test_a_repaired_repository_passes_its_checks",
+      "result": "PASSED"
+    },
+    {
+      "test": "TestChecks::test_an_agent_can_change_neither_its_checks_nor_what_their_box_may_do",
+      "result": "PASSED"
+    },
+    {
+      "test": "TestRefusedPolicy::test_a_start_commit_with_hooks_or_hosts_ends_the_run_before_any_of_it_runs[hooks]",
+      "result": "PASSED"
+    },
+    {
+      "test": "TestRefusedPolicy::test_a_start_commit_with_hooks_or_hosts_ends_the_run_before_any_of_it_runs[egress]",
+      "result": "PASSED"
+    },
+    {
+      "test": "TestTimeLimitAndStop::test_microbox_gives_a_box_more_than_its_own_30_minutes_when_the_run_has_them[agent]",
+      "result": "PASSED"
+    },
+    {
+      "test": "TestTimeLimitAndStop::test_microbox_gives_a_box_more_than_its_own_30_minutes_when_the_run_has_them[checks]",
+      "result": "PASSED"
+    },
+    {
+      "test": "TestTimeLimitAndStop::test_a_run_stopped_through_the_service_leaves_its_log_and_events_and_nothing_else",
+      "result": "PASSED"
+    },
+    {
+      "test": "TestRunLog::test_a_run_is_followed_live_and_its_log_is_the_conversation_and_what_ran",
+      "result": "PASSED"
+    },
+    {
+      "test": "TestRunLog::test_the_factory_state_is_what_the_real_box_and_the_model_traffic_reported",
+      "result": "PASSED"
+    },
+    {
+      "test": "TestRunLog::test_claude_code_asks_for_the_model_of_the_definition_the_caller_named[claude-judging-claude-opus-5-5]",
+      "result": "PASSED"
+    },
+    {
+      "test": "TestRunLog::test_claude_code_asks_for_the_model_of_the_definition_the_caller_named[claude-implementing-claude-sonnet-5-5]",
+      "result": "PASSED"
+    },
+    {
+      "test": "TestRunLog::test_the_log_says_what_a_tool_call_started_and_the_agent_cannot_add_to_it",
+      "result": "PASSED"
+    },
+    {
+      "test": "TestRunLog::test_an_agent_that_works_without_output_is_not_idle_and_a_stuck_one_is",
+      "result": "PASSED"
+    },
+    {
+      "test": "TestHandedOverRepository::test_amps_own_repository_is_handed_over_whole_and_nothing_else_is_in_the_box",
+      "result": "PASSED"
+    },
     {
       "test": "TestMicroVMBackend::test_the_event_file_comes_back",
       "result": "PASSED"
@@ -135,62 +255,6 @@
       "result": "PASSED"
     },
     {
-      "test": "TestPackages::test_projects_are_worked_on_and_checked_offline_with_their_locked_packages",
-      "result": "PASSED"
-    },
-    {
-      "test": "TestPackages::test_an_install_script_runs_only_in_the_box_where_its_call_is_denied",
-      "result": "PASSED"
-    },
-    {
-      "test": "TestPackages::test_a_package_with_another_hash_than_its_lockfile_names_ends_the_run[python-iniconfig",
-      "result": "PASSED"
-    },
-    {
-      "test": "TestPackages::test_a_package_with_another_hash_than_its_lockfile_names_ends_the_run[node-ms",
-      "result": "PASSED"
-    },
-    {
-      "test": "TestPackages::test_a_package_with_another_hash_than_its_lockfile_names_ends_the_run[rust-itoa",
-      "result": "PASSED"
-    },
-    {
-      "test": "TestPackages::test_an_agent_that_needs_another_package_ends_the_run_with_its_reason",
-      "result": "PASSED"
-    },
-    {
-      "test": "TestPackages::test_a_task_that_fails_for_a_package_it_has_not_names_it[python-pip",
-      "result": "PASSED"
-    },
-    {
-      "test": "TestPackages::test_a_task_that_fails_for_a_package_it_has_not_names_it[node-cd",
-      "result": "PASSED"
-    },
-    {
-      "test": "TestPackages::test_a_task_that_fails_for_a_package_it_has_not_names_it[rust-cd",
-      "result": "PASSED"
-    },
-    {
-      "test": "TestPackages::test_a_run_can_end_while_its_packages_are_installed[stopped]",
-      "result": "PASSED"
-    },
-    {
-      "test": "TestPackages::test_a_run_can_end_while_its_packages_are_installed[at-its-time-limit]",
-      "result": "PASSED"
-    },
-    {
-      "test": "TestPackages::test_a_run_can_be_stopped_while_the_packages_of_its_checks_are_installed",
-      "result": "PASSED"
-    },
-    {
-      "test": "TestPackages::test_a_run_without_its_packages_never_starts_its_agent",
-      "result": "PASSED"
-    },
-    {
-      "test": "TestPackages::test_stopping_a_run_ends_its_fetch_and_leaves_nothing",
-      "result": "PASSED"
-    },
-    {
       "test": "TestRepositoryConfig::test_a_box_has_every_toolchain_and_limit_the_config_names_whatever_the_agent_writes",
       "result": "PASSED"
     },
@@ -228,62 +292,6 @@
     },
     {
       "test": "TestScenarios::test_the_exporter_turns_the_scenario_runs_into_metrics",
-      "result": "PASSED"
-    },
-    {
-      "test": "TestHandedOverRepository::test_amps_own_repository_is_handed_over_whole_and_nothing_else_is_in_the_box",
-      "result": "PASSED"
-    },
-    {
-      "test": "TestHandedOverRepository::test_a_repository_just_below_the_limit_runs_and_one_above_is_refused",
-      "result": "PASSED"
-    },
-    {
-      "test": "TestHandedOverRepository::test_a_service_that_was_killed_leaves_no_repository_and_no_run_behind",
-      "result": "PASSED"
-    },
-    {
-      "test": "TestChecks::test_a_repaired_repository_passes_its_checks",
-      "result": "PASSED"
-    },
-    {
-      "test": "TestChecks::test_an_agent_can_change_neither_its_checks_nor_what_their_box_may_do",
-      "result": "PASSED"
-    },
-    {
-      "test": "TestRefusedPolicy::test_a_start_commit_with_hooks_or_hosts_ends_the_run_before_any_of_it_runs[hooks]",
-      "result": "PASSED"
-    },
-    {
-      "test": "TestRefusedPolicy::test_a_start_commit_with_hooks_or_hosts_ends_the_run_before_any_of_it_runs[egress]",
-      "result": "PASSED"
-    },
-    {
-      "test": "TestTimeLimitAndStop::test_microbox_gives_a_box_more_than_its_own_30_minutes_when_the_run_has_them[agent]",
-      "result": "PASSED"
-    },
-    {
-      "test": "TestTimeLimitAndStop::test_microbox_gives_a_box_more_than_its_own_30_minutes_when_the_run_has_them[checks]",
-      "result": "PASSED"
-    },
-    {
-      "test": "TestTimeLimitAndStop::test_a_run_stopped_through_the_service_leaves_its_log_and_events_and_nothing_else",
-      "result": "PASSED"
-    },
-    {
-      "test": "TestRunLog::test_a_run_is_followed_live_and_its_log_is_the_conversation_and_what_ran",
-      "result": "PASSED"
-    },
-    {
-      "test": "TestRunLog::test_the_factory_state_is_what_the_real_box_and_the_model_traffic_reported",
-      "result": "PASSED"
-    },
-    {
-      "test": "TestRunLog::test_the_log_says_what_a_tool_call_started_and_the_agent_cannot_add_to_it",
-      "result": "PASSED"
-    },
-    {
-      "test": "TestRunLog::test_an_agent_that_works_without_output_is_not_idle_and_a_stuck_one_is",
       "result": "PASSED"
     }
   ],

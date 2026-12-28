@@ -29,6 +29,7 @@ from amp_pii_service.testing import (
     static_verifier,
 )
 from amp_pii_service.testing.run_log import Agent, bash, model, result, text
+from amp_sandbox.container import ContainerBackend
 from amp_sandbox.fake import FakeBackend
 from amp_sandbox.testing.contract import commit_all
 from amp_sandbox_service.app import create_app
@@ -112,6 +113,7 @@ def platform(agents_file: Path, body: dict[str, object], tmp_path: Path) -> Serv
         *answers: list[dict[str, Any]],
         waiting: InMemoryRunLogStore | None = None,
         between: Callable[[str], Any] | None = None,
+        backend: type[FakeBackend] = FakeBackend,
     ) -> Generator[Platform]:
         token = tmp_path / "token"
         token.write_text(SANDBOX_SERVICE_TOKEN)
@@ -130,7 +132,7 @@ def platform(agents_file: Path, body: dict[str, object], tmp_path: Path) -> Serv
             broken = between(pii) if between is not None else None
             app = create_app(
                 agents_file=agents_file,
-                backend=FakeBackend(model_credential="dummy-secret-0000", wall_clock_limit_s=30),
+                backend=backend(model_credential="dummy-secret-0000", wall_clock_limit_s=30),
                 store=FilesystemObjectStore(tmp_path / "store"),
                 run_log=PiiServiceRunLog(broken.url if broken else pii, token),
             )
@@ -343,6 +345,24 @@ def test_the_log_says_so_when_the_process_recorder_lost_a_start_or_ended_early(
     for gap, why in ((missing, "at least 3 reports"), (early, "did not report its end")):
         assert (gap["type"], gap["source"]) == ("gap", "process_starts")
         assert why in gap["text"]
+
+
+class _WithoutRecorder(FakeBackend):
+    why_no_process_recorder = ContainerBackend.why_no_process_recorder
+
+
+def test_the_log_of_a_lite_run_says_that_process_starts_are_not_recorded(
+    platform: Serve,
+) -> None:
+    with platform([text("Done.")], backend=_WithoutRecorder) as p:
+        run_id = p.start(recorded=False)
+        Agent(p.pii, run=run_id).call(text("Fix it."))
+        p.end(run_id)
+        *_, answer, _, gap = p.log(run_id)
+
+    assert answer["type"] == "model_message"
+    assert (gap["type"], gap["source"]) == ("gap", "process_starts")
+    assert "process starts are not recorded in lite mode" in gap["text"]
 
 
 def test_the_log_says_so_when_entries_were_lost(platform: Serve) -> None:

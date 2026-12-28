@@ -7,7 +7,7 @@ const valid = {
   run_id: "20261219T193214Z-b85fa8c258ae9afd",
   base_commit: "a".repeat(40),
   task: "true",
-  agent: { name: "claude-code", image: "microbox-claude", profiles: ["offline"] },
+  agent: { name: "claude-code", image: "microbox-claude", profiles: ["offline"], model: "claude-haiku-5-5" },
   workspace_bundle: toBase64(new TextEncoder().encode("# v2 git bundle\n")),
 };
 
@@ -22,7 +22,7 @@ describe("a start request", () => {
   it("is parsed when it has exactly the fields", () => {
     const parsed = parseStartRequest(valid);
     assert.equal(parsed.runId, valid.run_id);
-    assert.deepEqual(parsed.agent.profiles, ["offline"]);
+    assert.deepEqual(parsed.agent, valid.agent);
     assert.equal(new TextDecoder().decode(parsed.bundle), "# v2 git bundle\n");
   });
 
@@ -34,6 +34,13 @@ describe("a start request", () => {
   it("is refused without a field", () => {
     const { task: _task, ...missing } = valid;
     refused(missing);
+  });
+
+  it("may name no model, and is refused with an odd one", () => {
+    assert.equal(parseStartRequest({ ...valid, agent: { ...valid.agent, model: null } }).agent.model, null);
+    for (const model of ["", "a b", "$(id)", 5]) refused({ ...valid, agent: { ...valid.agent, model } });
+    const { model: _model, ...unnamed } = valid.agent;
+    refused({ ...valid, agent: unnamed });
   });
 
   it("is refused with a short or upper-case commit id", () => {

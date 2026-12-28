@@ -242,8 +242,11 @@ class _Collector:
     """Fetches one run's model traffic and process starts into its log until the run has
     ended."""
 
-    def __init__(self, source: ModelTraffic, log: RunLog, run_id: str) -> None:
+    def __init__(
+        self, source: ModelTraffic, log: RunLog, run_id: str, no_recorder: str | None
+    ) -> None:
         self._source, self._log, self._run_id = source, log, run_id
+        self._gaps = _RECORDING_GAPS | ({"none": no_recorder} if no_recorder else {})
         self._tree = ProcessTree()
         self._recording = "none"
         self._ended = threading.Event()
@@ -271,8 +274,8 @@ class _Collector:
     def _run(self) -> None:
         try:
             self._collect()
-            if self._recording in _RECORDING_GAPS:
-                self._log.gap(PROCESS_STARTS, _RECORDING_GAPS[self._recording])
+            if self._recording in self._gaps:
+                self._log.gap(PROCESS_STARTS, self._gaps[self._recording])
         except Exception as error:
             _LOG.warning("run %s: cannot store its log: %s", self._run_id, error)
             self._failure = error
@@ -340,15 +343,18 @@ class _Collector:
 
 
 @contextmanager
-def collecting(source: ModelTraffic | None, log: RunLog, run_id: str) -> Generator[None]:
+def collecting(
+    source: ModelTraffic | None, log: RunLog, run_id: str, no_recorder: str | None = None
+) -> Generator[None]:
     """Collect ``run_id``'s model traffic and process starts into ``log`` while the block
-    runs, and what is left of them after. Raises what kept the log from being stored."""
+    runs, and what is left of them after. ``no_recorder`` is why no process recorder will report,
+    if that is known. Raises what kept the log from being stored."""
     if source is None:
         log.gap(MODEL_TRAFFIC, "the model traffic is not recorded on this platform")
-        log.gap(PROCESS_STARTS, _RECORDING_GAPS["none"])
+        log.gap(PROCESS_STARTS, no_recorder or _RECORDING_GAPS["none"])
         yield
         return
-    collector = _Collector(source, log, run_id)
+    collector = _Collector(source, log, run_id, no_recorder)
     collector.start()
     try:
         yield

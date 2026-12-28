@@ -9,6 +9,8 @@ export const DUMMY_MODEL_KEY = "dummy-secret-0000";
 const RUN_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const COMMIT = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
 const NAME = /^[a-z0-9][a-z0-9._-]{0,62}$/;
+// A model id, or an Ollama tag (amp_sandbox_service.agents checks the same).
+const MODEL = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/;
 export const MAX_TASK_BYTES = 64 * 1024;
 export const MAX_BUNDLE_BYTES = 32 * 1024 * 1024;
 export const MAX_BODY_BYTES = Math.ceil((MAX_BUNDLE_BYTES * 4) / 3) + 2 * MAX_TASK_BYTES;
@@ -19,6 +21,8 @@ export interface AgentSpec {
   name: string;
   image: string;
   profiles: string[];
+  /** The one model the agent works with; null for an agent that names its own, or none. */
+  model: string | null;
 }
 
 export interface StartRequest {
@@ -69,7 +73,7 @@ export function parseStartRequest(body: unknown): StartRequest {
   const record = object(body, "the body");
   exactly(record, ["run_id", "base_commit", "task", "agent", "workspace_bundle"], "the body");
   const agent = object(record.agent, "agent");
-  exactly(agent, ["name", "image", "profiles"], "agent");
+  exactly(agent, ["name", "image", "profiles", "model"], "agent");
   const profiles = agent.profiles;
   if (!Array.isArray(profiles) || profiles.length > 16) {
     throw new ProtocolError(400, "agent.profiles must be a list of at most 16 names");
@@ -99,6 +103,7 @@ export function parseStartRequest(body: unknown): StartRequest {
       name: matching(agent.name, NAME, "agent.name"),
       image: matching(agent.image, NAME, "agent.image"),
       profiles: profiles.map((profile, index) => matching(profile, NAME, `agent.profiles[${index}]`)),
+      model: agent.model === null ? null : matching(agent.model, MODEL, "agent.model"),
     },
     bundle: bytes,
   };

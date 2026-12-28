@@ -666,6 +666,7 @@ class MicroVMBackend:
 
     #: The spec's limit for full mode (docs/spec/repository-runs.md, Workspace hand-over).
     max_bundle_bytes = 100 * 1024 * 1024
+    why_no_process_recorder: str | None = None
 
     def __init__(
         self,

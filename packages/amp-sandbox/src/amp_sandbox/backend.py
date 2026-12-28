@@ -258,6 +258,12 @@ class SandboxBackend(Protocol):
         """The largest git bundle of a base commit this backend starts a run on."""
         ...
 
+    @property
+    def why_no_process_recorder(self) -> str | None:
+        """Why this backend's sandboxes never report which programs ran in them, as the run
+        log says it; None when they do."""
+        ...
+
     def fetch_packages(self, request: RunRequest) -> PackagesId | None:
         """Download the packages that the lockfiles of the base commit's repository config name,
         before the run has a sandbox; None when it names none (:mod:`amp_sandbox.package_fetch`).

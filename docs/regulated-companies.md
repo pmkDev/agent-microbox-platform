@@ -46,7 +46,7 @@ Where a row has no link, there is nothing to link to.
 | No written procedure for incidents | There are alerts and a kill switch, but no steps from the alert to the review. | 5.24, 5.26 |
 | No separation of customers or teams | One installation is one trust domain. Use one per customer. | 5.15, 8.3 |
 | No enforced second person | If several people must approve a change, the company sets that up on GitHub as required reviews. The Factory only records them. | 5.3, 8.32 |
-| Nobody but the maintainer approves our own code | A change to the Box and the Platform needs a pull request, signed commits and green checks, but no approval by a second person, because there is none. The Factory's repository only limits who may merge. The maintainer's agent sessions may merge too, and Renovate merges small dependency updates of the Box and the Platform by itself once the checks are green. | 5.3, 8.4 |
+| Nobody but the maintainer approves our own code | A change to the Box and the Platform needs a pull request, signed commits and green checks, but no approval by a second person, because there is none. The Factory's repository limits who may merge, but did not enforce the rest yet on 2026-12-28. The maintainer's agent sessions may merge too, and Renovate merges small dependency updates of the Box and the Platform by itself once the checks are green. | 5.3, 8.4 |
 
 What each part does not protect against is in its own list: [Platform](limits.md), [Box](https://github.com/pmkDev/agent-microbox/blob/main/docs/limits.md), Factory ([what an author can do](https://github.com/pmkDev/agent-microbox-factory/blob/main/docs/controller.md#what-an-author-can-do), [releases](https://github.com/pmkDev/agent-microbox-factory/blob/main/docs/github-app.md#the-rule-for-tags)).
 

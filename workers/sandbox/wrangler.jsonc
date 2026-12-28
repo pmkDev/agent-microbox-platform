@@ -28,7 +28,8 @@
       "class_name": "RunSandbox",
       "scheduling_policy": "durable_object",
       "images": {
-        "agent": { "dockerfile": "./container/Dockerfile" }
+        // With Claude Code (container/Dockerfile, AGENT).
+        "agent": { "dockerfile": "./container/Dockerfile", "build_vars": { "AGENT": "claude" } }
       }
     }
   ],

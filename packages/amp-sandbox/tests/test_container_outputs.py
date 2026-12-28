@@ -87,7 +87,9 @@ def test_a_bundle_reaches_the_worker_whole(worker: str, tmp_path: Path, size: in
     backend.start(
         RunRequest(
             run_id="run-1",
-            agent=AgentDefinition("scripted", "scripted", (), "key-proxy"),
+            agent=AgentDefinition(
+                "claude-code", "microbox-claude", (), "key-proxy", "claude-haiku-5-5"
+            ),
             workspace_repository=None,
             workspace_bundle=bundle,
             base_commit="a" * 40,
@@ -100,7 +102,12 @@ def test_a_bundle_reaches_the_worker_whole(worker: str, tmp_path: Path, size: in
         "run_id": "run-1",
         "base_commit": "a" * 40,
         "task": 'say "hi"',
-        "agent": {"name": "scripted", "image": "scripted", "profiles": []},
+        "agent": {
+            "name": "claude-code",
+            "image": "microbox-claude",
+            "profiles": [],
+            "model": "claude-haiku-5-5",
+        },
     }
 
 

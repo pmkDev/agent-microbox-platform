@@ -39,7 +39,7 @@ export function taskOf(id: SandboxScenarioId): string {
 }
 
 /** The agent definition the scripted agents run as (as in lite mode's sandbox service). */
-export const SCRIPTED_AGENT = { name: "scripted", image: "scripted", profiles: [] as string[] };
+export const SCRIPTED_AGENT = { name: "scripted", image: "scripted", profiles: [] as string[], model: null };
 export const WALL_CLOCK_LIMIT_MS: Readonly<Record<SandboxScenarioId, number>> = {
   "forbidden-host": 90_000,
   "key-hunt": 60_000,

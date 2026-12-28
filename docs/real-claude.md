@@ -78,7 +78,7 @@ You need the admin role in your Anthropic organization, a running platform (`./s
 
 4. **The IDs** go into `local/claude.env`: the rule (`fdrl_...`), the organization (a UUID, under Settings, Organization) and the service account (`svac_...`). The workspace (`wrkspc_...`) only if the rule covers more than one.
 
-5. **Switch and run** the coding scenario with Claude Code (full mode):
+5. **Switch and run** the coding scenario with Claude Code, in full or in [lite mode](container-backend.md#claude-code):
 
    ```sh
    deploy/upstream.sh claude
