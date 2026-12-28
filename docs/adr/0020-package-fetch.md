@@ -69,7 +69,7 @@ The hand-over storage gets a directory `package-cache` with one file for each pa
 - **Only the sandbox service writes to it.** When a run has ended, the service copies what the run's fetch got into the cache, after the fetch's pod is gone. It takes a file only if the content has the hash in its name. It copies instead of linking, because the original belongs to the pods' user.
 - **The fetch's pod reads it, and no other pod.** It has a third mount, read-only. A package that is there is copied from there instead of downloaded.
 - **A cache entry is no more trusted than a registry.** The fetch compares every copy with the lockfile's hash, and the runner does so again in front of each box, as before. An entry that was changed or damaged is downloaded again, and the service replaces it after the run.
-- **At most 5 GiB.** The packages that no run used for the longest time go first.
+- **At most 5 GiB and 50,000 packages.** The packages that no run used for the longest time go first.
 - **It never ends a run.** A missing, unreadable or full cache costs a download and a line in the service's log.
 
 What it changes for an attacker: a fetch that was taken over can read which public packages the platform's other runs used, and could send that out. It could make the service keep files of its choice, each under its true hash, and so push others out: as many and as large ones as an honest fetch may have, which the service holds it to. It cannot put anything in the place of a package.

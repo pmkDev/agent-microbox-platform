@@ -26,6 +26,8 @@ _LOG = logging.getLogger(__name__)
 
 #: How large the cache may become. The packages that no run used for the longest time go first.
 MAX_CACHE_BYTES = 5 * 1024 * 1024 * 1024
+#: And how many packages it may have: five times what one run may.
+MAX_ENTRIES = 5 * MAX_PACKAGES
 _HEX_DIGITS = {"sha256": 64, "sha384": 96, "sha512": 128}
 _NAME = re.compile("|".join(f"{name}-[0-9a-f]{{{n}}}" for name, n in _HEX_DIGITS.items()))
 
@@ -53,49 +55,59 @@ class PackageCache:
             with self._lock:
                 self._directory.mkdir(mode=0o750, exist_ok=True)
                 self._remove_partial_files()
+                entries = self._entries()
                 for name in filter(_NAME.fullmatch, names):
                     try:
-                        left -= self._keep(fetched / name, self._directory / name, left)
+                        left -= self._keep(fetched / name, entries, left)
                     except OSError as error:
                         _LOG.warning("the package cache did not take %s: %s", name, error)
         except OSError as error:
             _LOG.warning("the package cache cannot be used: %s", error)
 
-    def _keep(self, source: Path, entry: Path, left: int) -> int:
+    def _entries(self) -> dict[str, int]:
+        """The size of each entry, the one that no run used for the longest time first."""
+        found = [(path.lstat(), path.name) for path in self._directory.iterdir()]
+        found.sort(key=lambda entry: entry[0].st_mtime_ns)
+        return {name: stats.st_size for stats, name in found}
+
+    def _keep(self, source: Path, entries: dict[str, int], left: int) -> int:
         """Keep one file, if it has at most ``left`` bytes; how many it has."""
+        name, entry = source.name, self._directory / source.name
         # No link is followed, and no FIFO waits.
         with open(os.open(source, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as file:
             found = os.fstat(file.fileno())
             size = found.st_size
             if not stat.S_ISREG(found.st_mode) or size > min(left, self._max_bytes):
                 return 0
-            if _has_the_hash_of_its_name(entry, entry.name):
+            if entries.get(name) == size and _has_the_hash_of_its_name(entry, name):
                 os.utime(entry)
+                entries[name] = entries.pop(name)
                 return size
             # Before anything makes room for it.
-            if not _has_the_hash_of_its_name(source, entry.name):
+            if not _has_the_hash_of_its_name(source, name):
                 return size
-            self._make_room(size, but_not=entry)
+            entry.unlink(missing_ok=True)
+            entries.pop(name, None)
+            self._make_room(size, entries)
             partial = self._directory / f"partial-{secrets.token_hex(8)}"
             try:
                 with partial.open("xb") as copy:
                     shutil.copyfileobj(file, copy)
-                if _has_the_hash_of_its_name(partial, entry.name):
+                if _has_the_hash_of_its_name(partial, name):
                     partial.chmod(0o640)
                     partial.rename(entry)
+                    entries[name] = size
             finally:
                 partial.unlink(missing_ok=True)
             return size
 
-    def _make_room(self, size: int, but_not: Path) -> None:
-        entries = [(path, path.lstat()) for path in self._directory.iterdir() if path != but_not]
-        total = size + sum(found.st_size for _, found in entries)
-        for path, found in sorted(entries, key=lambda entry: entry[1].st_mtime_ns):
-            if total <= self._max_bytes:
-                return
+    def _make_room(self, size: int, entries: dict[str, int]) -> None:
+        total = size + sum(entries.values())
+        while entries and (total > self._max_bytes or len(entries) >= MAX_ENTRIES):
+            oldest = next(iter(entries))
             # A fetch that reads it meanwhile keeps its open file, or downloads the package.
-            path.unlink()
-            total -= found.st_size
+            (self._directory / oldest).unlink(missing_ok=True)
+            total -= entries.pop(oldest)
 
     def _remove_partial_files(self) -> None:
         """What a service that was killed did not finish."""

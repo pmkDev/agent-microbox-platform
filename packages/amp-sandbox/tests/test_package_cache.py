@@ -129,6 +129,23 @@ def test_a_fetch_that_was_taken_over_costs_little_time_and_pushes_nothing_out(
     assert names(directory) == {kept.name}
 
 
+def test_many_small_packages_are_bounded_too(
+    tmp_path: Path, directory: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(package_cache, "MAX_PACKAGES", 4)
+    monkeypatch.setattr(package_cache, "MAX_ENTRIES", 6)
+    cache = PackageCache(directory)
+    for number, (packages, entries) in enumerate([(5, 4), (4, 6), (4, 6)]):
+        fetched = tmp_path / str(number)
+        fetched.mkdir()
+        for package in range(packages):
+            put(fetched, bytes([number, package]))
+
+        cache.keep(fetched)
+
+        assert len(names(directory)) == entries
+
+
 def test_runs_that_end_at_the_same_time_share_it(tmp_path: Path, directory: Path) -> None:
     contents = [bytes([number]) * 100_000 for number in range(20)]
     cache = PackageCache(directory)
