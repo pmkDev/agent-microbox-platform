@@ -783,8 +783,27 @@ def run_repository(
     out, err = io.StringIO(), io.StringIO()
     command = ["--url", url, "run", "--agent", agent, "--repository", str(repository)]
     code = amp([*command, "--task", task, *options], out=out, err=err)
-    assert code == 0, (out.getvalue(), err.getvalue())
+    if code != 0:
+        # pytest would cut it in the middle, where the reason is.
+        pytest.fail(f"{out.getvalue()}\n{err.getvalue()}\n{failed_checks(url, out.getvalue())}")
     return cast(dict[str, Any], json.loads(out.getvalue())), err.getvalue()
+
+
+def failed_checks(url: str, said: str) -> str:
+    """The end of what each check that did not pass has printed."""
+    try:
+        run_id = json.loads(said)["run_id"]
+    except (ValueError, KeyError):
+        return "the command named no run"
+    answer = httpx2.get(f"{url}/v1/runs/{run_id}/outputs/checks", timeout=60)
+    if answer.status_code != 200:
+        return answer.text
+    checks = [json.loads(line) for line in answer.text.splitlines()]
+    return "\n".join(
+        f"== {check['name']}: {check['result']}\n{check['output'][-8000:]}"
+        for check in checks
+        if check["result"] != "passed"
+    )
 
 
 def patch_of(url: str, run: dict[str, Any]) -> bytes:
