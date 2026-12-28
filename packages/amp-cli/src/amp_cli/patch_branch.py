@@ -206,7 +206,7 @@ def _commit_patch(repository: Path, start: str, patch: bytes, message: str) -> s
 
 
 def _refuse_what_a_box_may_not_change(scratch: "_Scratch", start: str, tree: str) -> None:
-    """agent-microbox's INV-32, for the backends that do not check a patch themselves: no
+    """agent-microbox's INV-32 once more, because this writes into the user's repository: no
     workflow, which would run as soon as the branch is pushed, and no symlink. A submodule
     entry is refused there too: it brings in code that the patch does not show. git itself has
     refused every path into a ``.git``. The size limit is the backend's setting."""

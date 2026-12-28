@@ -16,6 +16,7 @@ export const Status = {
   succeeded: 0,
   internal_error: 1,
   limit_reached: 5,
+  patch_rejected: 6,
   agent_failed: 7,
 } as const;
 export type StatusName = keyof typeof Status;
@@ -26,6 +27,8 @@ export interface ExecOutcome {
   limitReached: boolean;
   /** The run was stopped while the task ran. */
   stopped?: boolean;
+  /** Why the patch was refused (patch.ts), when it was. */
+  patchRejected?: string;
 }
 
 export interface RunSummary {
@@ -96,6 +99,9 @@ export function summarize(
   } else if (outcome.exitCode !== 0) {
     status = "agent_failed";
     error = `the agent exited with code ${outcome.exitCode}`;
+  } else if (outcome.patchRejected !== undefined) {
+    status = "patch_rejected";
+    error = outcome.patchRejected;
   } else {
     status = "succeeded";
     error = null;
