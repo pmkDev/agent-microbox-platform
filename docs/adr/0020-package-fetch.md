@@ -62,7 +62,7 @@ Rejected:
 
 ## Amendment 2026-12-28: packages are kept for later runs
 
-- Status: proposed (ticket [#212](https://github.com/pmkDev/agent-microbox-platform/issues/212), split from [#63](https://github.com/pmkDev/agent-microbox-platform/issues/63); that packages are cached on the host, that only platform components write there and that boxes never see it is the [spec's](../spec/repository-runs.md#cache))
+- Status: accepted (ticket [#212](https://github.com/pmkDev/agent-microbox-platform/issues/212), split from [#63](https://github.com/pmkDev/agent-microbox-platform/issues/63); that packages are cached on the host, that only platform components write there and that boxes never see it is the [spec's](../spec/repository-runs.md#cache))
 
 The hand-over storage gets a directory `package-cache` with one file for each package, named by its hash.
 
