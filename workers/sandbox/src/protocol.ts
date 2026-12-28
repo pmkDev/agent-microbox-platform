@@ -21,6 +21,8 @@ const MAX_LIMIT = 1024 * 1024;
 const CHECK_DIRECTORY = /^\.amp-checks-[0-9a-f]{16}$/;
 export const MAX_TASK_BYTES = 64 * 1024;
 export const MAX_BUNDLE_BYTES = 32 * 1024 * 1024;
+// Where the installation of packages leaves its problem (amp_sandbox.package_folder).
+const PROBLEM_FILE = /^\.amp-packages-[0-9a-f]{16}\/problem$/;
 // The checks of a repository (amp_sandbox.repository_config) and the patch they run on.
 const MAX_CHECKS = 20;
 const MAX_COMMAND_BYTES = 4096;
@@ -71,6 +73,8 @@ export interface StartRequest {
   config: BoxConfig | null;
   /** Null for the agent's own sandbox. */
   check: CheckSpec | null;
+  /** The file in the workspace that says which package ended the agent's sandbox, if one did. */
+  problem: string | null;
   /** A git bundle holding the base commit as refs/amp/base. */
   bundle: Uint8Array;
 }
@@ -112,7 +116,7 @@ function matching(value: unknown, pattern: RegExp, field: string): string {
 
 export function parseStartRequest(body: unknown): StartRequest {
   const record = object(body, "the body");
-  exactly(record, ["run_id", "base_commit", "task", "agent", "config", "check", "workspace_bundle"], "the body");
+  exactly(record, ["run_id", "base_commit", "task", "agent", "config", "check", "problem", "workspace_bundle"], "the body");
   const agent = object(record.agent, "agent");
   exactly(agent, ["name", "image", "profiles", "model"], "agent");
   const profiles = agent.profiles;
@@ -137,6 +141,7 @@ export function parseStartRequest(body: unknown): StartRequest {
     },
     config: record.config === null ? null : parseConfig(record.config),
     check: record.check === null ? null : parseCheck(record.check),
+    problem: record.problem === null ? null : matching(record.problem, PROBLEM_FILE, "problem"),
     bundle,
   };
 }

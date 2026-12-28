@@ -60,9 +60,9 @@ def _unknown(repository_id: str) -> RefusedError:
 
 class Repositories:
     """The repositories in ``directory``, the hand-over storage, each for ``ttl_s`` until a
-    run claims it. The microVM backend keeps its sandboxes' workspaces in the same directory
-    (:class:`amp_sandbox.microvm.HandoverDirectory`); :meth:`clear` deletes those too, so it
-    is only for the service's start and end."""
+    run claims it. The backends keep runs' packages in the same directory, and the microVM backend
+    its sandboxes' workspaces (:class:`amp_sandbox.handover.HandoverDirectory`); :meth:`clear`
+    deletes those too, so it is only for the service's start and end."""
 
     def __init__(self, directory: Path, max_bytes: int, ttl_s: float = REPOSITORY_TTL_S) -> None:
         self._directory = directory

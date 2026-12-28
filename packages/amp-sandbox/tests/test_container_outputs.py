@@ -117,6 +117,7 @@ def test_a_bundle_reaches_the_worker_whole(worker: str, tmp_path: Path, size: in
         "task": 'say "hi"',
         "config": {"toolchains": [], "limits": []},
         "check": None,
+        "problem": None,
         "agent": {
             "name": "claude-code",
             "image": "microbox-claude",

@@ -12,16 +12,19 @@ thing in its patch, which is the way everything leaves it (INV-31).
 """
 
 import hashlib
+import os
 import re
 import secrets
 import shlex
-import shutil
+import stat
+import threading
 from collections.abc import Mapping, Sequence
 from importlib import resources
 from pathlib import Path
 
+from amp_sandbox.backend import SandboxGoneError
 from amp_sandbox.lockfiles import LockedPackage, shown
-from amp_sandbox.package_fetch import PackageError
+from amp_sandbox.package_fetch import MAX_BYTES, PackageError
 
 #: Where agent-microbox puts the folder in the box (its configuration.md, Prepared packages).
 BOX_DIR = "/opt/microbox/packages"
@@ -30,6 +33,7 @@ MAX_INSTALL_SECONDS = 900
 #: More than amp-packages.sh writes.
 MAX_PROBLEM_BYTES = 16 * 1024
 _MAX_REASON = 2000
+_PIECE = 1024 * 1024
 #: Why a run whose repository names lockfiles has no fetched packages. Whatever is wrong with the
 #: config or the lockfiles is said before.
 NOT_FETCHED = (
@@ -52,13 +56,19 @@ _SCRIPTS: Mapping[str, str] = {
 
 
 def prepare_folder(
-    packages: Sequence[LockedPackage], lockfiles: Sequence[str], fetched: Path, folder: Path
+    packages: Sequence[LockedPackage],
+    lockfiles: Sequence[str],
+    fetched: Path,
+    folder: Path,
+    stopped: threading.Event | None = None,
 ) -> None:
     """Make the new ``folder`` with ``packages`` from the directory ``fetched``, for the
     projects whose ``lockfiles`` name them. Raises :class:`PackageError` for a file that is not
-    there or not the one the lockfile names."""
+    there or not the one the lockfile names, and :class:`SandboxGoneError` once ``stopped``."""
     lists: dict[str, list[str]] = {"python": [], "rust": [], "node": []}
     for package in packages:
+        if stopped is not None and stopped.is_set():
+            raise SandboxGoneError("stopped while the packages were prepared")
         if package.toolchain == "node":
             # npm's cache finds an archive by its hash alone, and checks that itself again.
             digest = package.digest
@@ -89,16 +99,26 @@ def prepare_folder(
 
 
 def _copy(package: LockedPackage, source: Path, target: Path) -> None:
-    """A copy, because agent-microbox takes no file that has another name too."""
+    """A copy, because agent-microbox takes no file that has another name too. The fetch's pod
+    reads what the internet sends, so what it left can be anything: a link, a device, a pipe."""
     target.parent.mkdir(parents=True, exist_ok=True)
     try:
-        shutil.copyfile(source, target)
+        fetched = os.open(source, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
     except FileNotFoundError as error:
         raise PackageError(f"{package} was not fetched") from error
-    # Of the copy: the fetched file could still change.
-    with target.open("rb") as file:
-        found = hashlib.file_digest(file, package.algorithm).hexdigest()
-    if found != package.digest:
+    except OSError as error:
+        raise PackageError(f"the fetched {package} cannot be read: {error.strerror}") from error
+    status = os.fstat(fetched)
+    if not stat.S_ISREG(status.st_mode) or status.st_size > MAX_BYTES:
+        os.close(fetched)
+        raise PackageError(f"the fetched {package} is no file, or too large")
+    with open(fetched, "rb") as file, target.open("wb") as copy:
+        found, left = hashlib.new(package.algorithm), status.st_size
+        while left > 0 and (piece := file.read(min(left, _PIECE))):
+            found.update(piece)
+            copy.write(piece)
+            left -= len(piece)
+    if found.hexdigest() != package.digest:
         raise PackageError(f"the fetched {package} does not have the hash the lockfile names")
 
 

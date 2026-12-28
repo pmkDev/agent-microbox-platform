@@ -460,10 +460,9 @@ fi
 amp_info "The key proxy is the only pod that mounts a model credential. ./setup creates only" \
   "the dummy; a real one comes from deploy/upstream.sh, on request (docs/real-claude.md)."
 
-if [ "$mode" = full ]; then
-  amp_step "Hand-over storage: a run's repository on its way into its run pod"
-  amp_microvm_handover
-fi
+# Full mode's run pods get the repository there, and both modes' package fetches write there.
+amp_step "Hand-over storage: a run's repository and packages on their way"
+amp_microvm_handover
 
 # --- 9a. Monitoring secrets -------------------------------------------------------------
 if [ "$monitoring" = on ]; then
@@ -487,6 +486,8 @@ worker_token_digest=""
 pii_url=""
 microvm_enabled=false
 kvm_group=0
+# Full mode does not start without it. Lite mode does, and its package fetch then goes without.
+apparmor=true
 if [ "$mode" = full ]; then
   sandbox_backend=microvm
   microvm_enabled=true
@@ -506,6 +507,7 @@ if [ "$mode" = lite ]; then
   worker_token_digest=$(amp_lite_token_digest)
   amp_lite_fw_install
   sandbox_backend=container
+  [ -z "$(amp_microvm_apparmor_problem)" ] || apparmor=false
 fi
 
 # --- 10. helmfile apply -----------------------------------------------------------------
@@ -528,7 +530,7 @@ helmfile_args=(--file "$AMP_HELMFILE" --state-values-set "images.tag=$image_tag"
   --state-values-set "monitoring.enabled=$([ "$monitoring" = on ] && echo true || echo false)"
   --state-values-set "sandbox.backend=$sandbox_backend,sandbox.workerAddress=$worker_address,sandbox.workerTokenDigest=$worker_token_digest"
   --state-values-set "runStore.keepOutputsDays=$keep_outputs_days"
-  --state-values-set "microvm.enabled=$microvm_enabled,microvm.kvmGroup=$kvm_group")
+  --state-values-set "microvm.enabled=$microvm_enabled,microvm.kvmGroup=$kvm_group,packageFetch.apparmor=$apparmor")
 [ "$monitoring" = on ] && amp_monitoring_crds_marker
 # A release whose last upgrade failed has no diff, but is not deployed: sync it.
 not_deployed=$(helm list --all-namespaces --filter '^amp-' --failed --pending --short 2>/dev/null || true)

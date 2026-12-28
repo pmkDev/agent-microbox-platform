@@ -61,6 +61,7 @@ from amp_pii_service.testing import SANDBOX_SERVICE_TOKEN, static_verifier
 from amp_sandbox.backend import (
     DUMMY_MODEL_KEY,
     BackendError,
+    PackagesId,
     PiiCounts,
     RunOutputs,
     RunRefusedError,
@@ -69,8 +70,11 @@ from amp_sandbox.backend import (
     SandboxBackend,
 )
 from amp_sandbox.container import ContainerBackend
+from amp_sandbox.handover import LOCKFILES_SUBDIR, PACKAGES_SUBDIR, HandoverDirectory
 from amp_sandbox.microvm_runner import MODEL_VARIABLES
-from amp_sandbox.repository_config import CONFIG_NAME, EXAMPLE, MICROBOX_POLICY
+from amp_sandbox.package_fetch import run_fetch
+from amp_sandbox.package_pods import RunPackages
+from amp_sandbox.repository_config import EXAMPLE, MICROBOX_POLICY
 from amp_sandbox.run import execute_run, open_sandbox
 from amp_sandbox.scenario_workspace import build as build_scenario_workspace
 from amp_sandbox.testing.contract import (
@@ -87,6 +91,12 @@ from amp_sandbox.testing.contract import (
     git,
     parse_events,
 )
+from amp_sandbox.testing.packages_contract import (
+    STAND_IN_HASHES,
+    PackagesContract,
+    stand_in_registry,
+)
+from amp_sandbox.testing.registry import Registry
 from amp_sandbox.testing.worker import (
     SIDECAR_GUARD,
     WORKER_DIR,
@@ -297,12 +307,11 @@ class TestContainerBackend(RepositoryConfigContract):
     @pytest.mark.parametrize(
         ("name", "text", "said"),
         [
-            (CONFIG_NAME, 'lockfiles = ["uv.lock"]\n' + EXAMPLE, "no packages yet"),
             (MICROBOX_POLICY, '[egress]\nallow = ["example.com"]\n', "`egress"),
             (MICROBOX_POLICY, '[limits]\nwall_clock = "60s"\n', "wall_clock"),
             (MICROBOX_POLICY, "[limits]\npatch_bytes = 1000\n", "patch_bytes"),
         ],
-        ids=["lockfiles", "egress", "wall-clock", "patch-bytes"],
+        ids=["egress", "wall-clock", "patch-bytes"],
     )
     def test_what_lite_mode_cannot_honour_is_refused_and_leaves_no_sandbox(
         self, backend: SandboxBackend, tmp_path: Path, name: str, text: str, said: str
@@ -471,6 +480,46 @@ def docker_gateway() -> str:
     return docker(
         "network", "inspect", "bridge", "--format", "{{(index .IPAM.Config 0).Gateway}}"
     ).strip()
+
+
+class TestPackages(PackagesContract):
+    """With the packages fetched on this machine, from a registry on it: the pod that does it in
+    the cluster is the same as full mode's."""
+
+    packages = STAND_IN_HASHES
+    run_limit_s = 120.0
+    begun_after_s = 15.0
+
+    @pytest.fixture(scope="class")
+    def registry(self, tmp_path_factory: pytest.TempPathFactory) -> Generator[Registry]:
+        with stand_in_registry(tmp_path_factory.mktemp("registry")) as registry:
+            yield registry
+
+    @pytest.fixture
+    def make_backend(self, worker_url: str, registry: Registry, tmp_path: Path) -> MakeBackend:
+        storage = tmp_path / "handover"
+        storage.mkdir()
+
+        def fetch(packages: PackagesId, stopped: threading.Event) -> dict[str, object]:
+            place = storage / packages
+            return run_fetch(
+                place / LOCKFILES_SUBDIR, place / PACKAGES_SUBDIR, registry.downloads()
+            )
+
+        def make(config: BackendConfig) -> ContainerBackend:
+            return ContainerBackend(
+                worker_url=worker_url,
+                api_token=API_TOKEN,
+                wall_clock_limit_s=config.wall_clock_limit_s,
+                scratch=storage,
+                packages=RunPackages(
+                    fetch=fetch,
+                    handover=HandoverDirectory(storage),
+                    max_bundle_bytes=ContainerBackend.max_bundle_bytes,
+                ),
+            )
+
+        return make
 
 
 class _Echo(socketserver.BaseRequestHandler):

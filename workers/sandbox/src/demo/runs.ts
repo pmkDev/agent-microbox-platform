@@ -109,6 +109,7 @@ export async function runScenario(sandbox: SandboxApi, record: RunRecord): Promi
         agent: SCRIPTED_AGENT,
         config: { toolchains: [], limits: [] },
         check: null,
+        problem: null,
         bundle: fromBase64(SCENARIO_BUNDLE_BASE64),
       },
       SANDBOX_IMAGE,

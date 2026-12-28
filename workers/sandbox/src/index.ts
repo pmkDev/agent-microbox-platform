@@ -74,6 +74,8 @@ const WORKSPACE = "/workspace";
 const REFUSALS: Partial<Record<number, "repository_config" | "toolchain">> = { 6: "repository_config", 7: "toolchain" };
 /** Where the image has each toolchain, as agent-microbox puts it into a box. */
 const TOOLCHAINS = "/opt/microbox/toolchains";
+/** Where the scripts that install a repository's packages look for them (amp_sandbox.package_folder). */
+const PACKAGES_DIR = "/opt/microbox/packages";
 /** What a check box may put into its report (amp_sandbox.checks, MAX_REPORT_BYTES). */
 const MAX_REPORT_BYTES = 1024 * 1024;
 // A container without a request for this long is stopped, or for longer than its run's limit
@@ -165,6 +167,8 @@ interface Meta {
   config: BoxConfig | null;
   /** AMP's directory in the workspace of a check box; null in the agent's sandbox. */
   checks: string | null;
+  /** Where a package that ended the agent's sandbox is named; null without packages. */
+  problem: string | null;
   containerImage: string;
   startedAt: number;
 }
@@ -181,10 +185,18 @@ export interface PiiCounts {
   detections: number;
 }
 
+interface Ran {
+  exitCode: number;
+  stdout: Uint8Array;
+  stderr: string;
+}
+
 export interface Outputs {
   patch: string;
   /** What a check box says of its checks, base64; only there, and after an exit 0. */
   report?: string;
+  /** Which package ended the agent's sandbox, base64, if one did (amp_sandbox.package_folder). */
+  problem?: string;
   events: string;
   summary: RunSummary;
   /** Locally, where the model path goes through the PII service; absent without a request. */
@@ -228,6 +240,7 @@ export class RunSandbox extends DurableObject<Env> {
       model: request.agent.model,
       config: request.config,
       checks: request.check?.directory ?? null,
+      problem: request.problem,
       containerImage,
       startedAt: Date.now(),
     };
@@ -292,6 +305,24 @@ export class RunSandbox extends DurableObject<Env> {
         container_image: containerImage,
       }),
     );
+    return { ok: true, value: null };
+  }
+
+  /**
+   * Unpack the packages of the repository's lockfiles, which AMP has fetched and checked, before
+   * the task runs. They are the agent's, as in a box of microbox: npm writes next to its cache.
+   * They are not read into memory here: there can be 1000 MiB.
+   */
+  async packages(archive: ReadableStream<Uint8Array>): Promise<Result<null>> {
+    if (this.#meta() === undefined || !this.#container.running) return gone(this.ctx.id.name);
+    if (this.ctx.storage.kv.get("exec") !== undefined) {
+      return { ok: false, error: "conflict", message: "the task already ran" };
+    }
+    const unpack = `tar --extract --no-same-owner --directory ${PACKAGES_DIR} && chown -R -h ${AGENT_USER}: ${PACKAGES_DIR}`;
+    const unpacked = await this.#exec(["/bin/sh", "-c", `umask 022; mkdir -p ${PACKAGES_DIR} && ${unpack}`], "root", "/", {}, archive);
+    if (unpacked.exitCode !== 0) {
+      return { ok: false, error: "start_failed", message: `the packages could not be unpacked: ${unpacked.stderr.slice(-2000)}` };
+    }
     return { ok: true, value: null };
   }
 
@@ -366,15 +397,19 @@ export class RunSandbox extends DurableObject<Env> {
     let patch: Uint8Array = new Uint8Array();
     let refused: Violation[] = [];
     let report: Uint8Array | undefined;
+    let problem: Uint8Array | undefined;
     if (meta.checks !== null) {
       // All that leaves a check box: its report, whatever the checks made of the workspace.
-      if (!outcome.limitReached && outcome.exitCode === 0) report = await this.#report(meta.checks);
+      if (!outcome.limitReached && outcome.exitCode === 0) report = await this.#read(`${meta.checks}/report`);
     } else if (!outcome.limitReached && outcome.exitCode === 0) {
       // Like microbox: a patch is collected only after the agent exited 0, and none of it is
       // kept when it changes what no run may change.
       patch = await this.#diff(meta.baseCommit);
       refused = violations(patch);
       if (refused.length > 0) patch = new Uint8Array();
+      // Such a sandbox has nothing but this file in its workspace that is new, and its patch is
+      // dropped by the caller.
+      if (meta.problem !== null && (await this.#exists(meta.problem))) problem = await this.#read(meta.problem);
     }
     let summary = this.ctx.storage.kv.get<RunSummary>("summary");
     if (summary === undefined) {
@@ -394,16 +429,23 @@ export class RunSandbox extends DurableObject<Env> {
         events: toJsonl(this.#events()),
         summary,
         ...(report === undefined ? {} : { report: toBase64(report) }),
+        ...(problem === undefined ? {} : { problem: toBase64(problem) }),
         ...(pii === undefined ? {} : { pii }),
       },
     };
   }
 
+  async #exists(file: string): Promise<boolean> {
+    const look = await this.#run(["/bin/sh", "-c", '[ -e "$1" ] || [ -L "$1" ] || echo no', "sh", file], AGENT_USER, WORKSPACE, {});
+    if (look.exitCode !== 0) throw new Error(`${file} could not be looked for: ${look.stderr.slice(-2000)}`);
+    return look.stdout.length === 0;
+  }
+
   /** Read as the agent's user, because a check may have put a link in the report's place. */
-  async #report(directory: string): Promise<Uint8Array> {
-    const read = ["/usr/bin/timeout", "30", "/usr/bin/head", "-c", String(MAX_REPORT_BYTES), `${directory}/report`];
+  async #read(file: string): Promise<Uint8Array> {
+    const read = ["/usr/bin/timeout", "30", "/usr/bin/head", "-c", String(MAX_REPORT_BYTES), file];
     const report = await this.#run(read, AGENT_USER, WORKSPACE, {});
-    if (report.exitCode !== 0) throw new Error(`the checks' report could not be read: ${report.stderr.slice(-2000)}`);
+    if (report.exitCode !== 0) throw new Error(`${file} could not be read: ${report.stderr.slice(-2000)}`);
     return report.stdout;
   }
 
@@ -468,18 +510,22 @@ export class RunSandbox extends DurableObject<Env> {
     return Array.from(this.ctx.storage.kv.list<EventRecord>({ prefix: "event:" }), ([, record]) => record);
   }
 
-  async #run(
+  #run(argv: string[], user: string, cwd: string, env: Record<string, string>, ...stdin: Uint8Array[]): Promise<Ran> {
+    return this.#exec(argv, user, cwd, env, stdin.length === 0 ? null : new Blob(stdin).stream());
+  }
+
+  async #exec(
     argv: string[],
     user: string,
     cwd: string,
     env: Record<string, string>,
-    ...stdin: Uint8Array[]
-  ): Promise<{ exitCode: number; stdout: Uint8Array; stderr: string }> {
+    stdin: ReadableStream | null,
+  ): Promise<Ran> {
     const process = await this.#container.exec(argv, {
       cwd,
       user,
       env: { PATH: "/usr/local/bin:/usr/bin:/bin", ...env },
-      ...(stdin.length === 0 ? {} : { stdin: new Blob(stdin).stream() }),
+      ...(stdin === null ? {} : { stdin }),
     });
     const output = await process.output();
     return { exitCode: output.exitCode, stdout: new Uint8Array(output.stdout), stderr: new TextDecoder().decode(output.stderr) };
@@ -552,7 +598,7 @@ export class Registry extends DurableObject<Env> {
 
 // --- HTTP API -------------------------------------------------------------------------------
 
-const ROUTE = /^\/v1\/sandboxes(?:\/([^/]+)(?:\/(exec|stop|outputs))?)?$/;
+const ROUTE = /^\/v1\/sandboxes(?:\/([^/]+)(?:\/(exec|stop|outputs|packages))?)?$/;
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
@@ -579,6 +625,11 @@ export default {
           exit_code: outcome.exitCode,
           limit_reached: outcome.limitReached,
         }));
+      }
+      if (resource === "packages" && request.method === "PUT") {
+        if (request.body === null) throw new ProtocolError(400, "the packages are a tar archive");
+        const taken = await stub.packages(request.body);
+        return taken.ok ? new Response(null, { status: 204 }) : answer(taken, (value) => value);
       }
       if (resource === "stop" && request.method === "POST") {
         const stopped = await stub.stop();

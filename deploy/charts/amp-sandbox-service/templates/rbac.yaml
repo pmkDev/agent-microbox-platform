@@ -5,11 +5,13 @@ metadata:
   name: {{ .Release.Name }}
   labels: {{- include "amp-sandbox-service.labels" . | nindent 4 }}
 automountServiceAccountToken: false
-{{- if eq .Values.backend "microvm" }}
+{{- if eq (include "amp-sandbox-service.startsJobs" .) "true" }}
 ---
 # The microVM backend: it creates one Job per run in the run namespace, with an immutable
 # ConfigMap for the run's input, reads the run pod's status and its containers' logs (the
-# runner's result), and deletes all of them. Nothing else, nowhere else.
+# runner's result), and deletes all of them. Nothing else, nowhere else. The container backend has
+# only the Jobs of the package fetch, which get no ConfigMap; it may still delete one, because
+# whatever a Job had is deleted the same way (amp_sandbox.jobs).
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -22,7 +24,7 @@ rules:
     verbs: ["create", "get", "list", "delete"]
   - apiGroups: [""]
     resources: ["configmaps"]
-    verbs: ["create", "delete"]
+    verbs: {{ if eq .Values.backend "microvm" }}["create", "delete"]{{ else }}["delete"]{{ end }}
   - apiGroups: [""]
     resources: ["pods"]
     verbs: ["get", "list", "deletecollection"]

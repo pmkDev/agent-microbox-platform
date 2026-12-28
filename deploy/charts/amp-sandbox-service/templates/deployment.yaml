@@ -21,15 +21,22 @@ spec:
         checksum/microvm: {{ include (print $.Template.BasePath "/microvm-configmap.yaml") . | sha256sum }}
         {{- end }}
         {{- if eq .Values.backend "container" }}
+        checksum/packages: {{ include (print $.Template.BasePath "/packages-configmap.yaml") . | sha256sum }}
         # It reads the Worker's token once, at start: a new token restarts it.
         amp.pmkdev.github.io/worker-token-digest: {{ .Values.worker.tokenDigest | quote }}
         {{- end }}
     spec:
       serviceAccountName: {{ .Release.Name }}
-      # Its token for the API server, only for the microVM backend's Jobs (templates/rbac.yaml).
-      # The one for the PII service is another, below.
-      automountServiceAccountToken: {{ eq .Values.backend "microvm" }}
-      securityContext: {{- include "amp-sandbox-service.podSecurityContext" . | nindent 8 }}
+      # Its token for the API server, only for the backends' Jobs (templates/rbac.yaml). The one for
+      # the PII service is another, below.
+      automountServiceAccountToken: {{ include "amp-sandbox-service.startsJobs" . }}
+      securityContext:
+        {{- include "amp-sandbox-service.podSecurityContext" . | nindent 8 }}
+        {{- if eq .Values.backend "container" }}
+        # The group of the package fetch's pods, whose files the service reads itself in lite mode.
+        # In full mode the run pods do, under the same UID.
+        supplementalGroups: [{{ int .Values.microvm.runnerUid }}]
+        {{- end }}
       containers:
         - name: sandbox-service
           image: {{ include "amp-sandbox-service.image" . }}
@@ -51,6 +58,7 @@ spec:
             {{- if eq .Values.backend "container" }}
             - --worker-url=http://{{ required "worker.address is set by ./setup --mode lite" .Values.worker.address }}:{{ .Values.worker.port }}
             - --worker-token-file=/var/run/secrets/amp/worker/token
+            - --packages-config=/etc/amp-packages/packages.toml
             {{- end }}
             {{- if eq .Values.backend "microvm" }}
             - --microvm-config=/etc/amp-microvm/microvm.toml
@@ -74,6 +82,7 @@ spec:
             - {name: upstream, mountPath: /etc/amp-upstream, readOnly: true}
             {{- if eq .Values.backend "container" }}
             - {name: worker-token, mountPath: /var/run/secrets/amp/worker, readOnly: true}
+            - {name: packages, mountPath: /etc/amp-packages, readOnly: true}
             {{- end }}
             {{- if eq .Values.backend "microvm" }}
             - {name: microvm, mountPath: /etc/amp-microvm, readOnly: true}
@@ -86,12 +95,11 @@ spec:
           persistentVolumeClaim:
             claimName: {{ .Release.Name }}-runs
         - name: handover
-          {{- if eq .Values.backend "microvm" }}
-          # The run pods read it there (templates/handover.yaml).
+          {{- if eq (include "amp-sandbox-service.startsJobs" .) "true" }}
+          # The run pods and those of a package fetch have it too (templates/handover.yaml).
           persistentVolumeClaim:
             claimName: {{ .Release.Name }}-handover
           {{- else }}
-          # Only the service reads it: the container backend sends a repository to its Worker.
           emptyDir: {}
           {{- end }}
         - name: tmp
@@ -116,6 +124,9 @@ spec:
           secret:
             secretName: {{ .Values.worker.tokenSecret }}
             defaultMode: 0400
+        - name: packages
+          configMap:
+            name: {{ .Release.Name }}-packages
         {{- end }}
         {{- if eq .Values.backend "microvm" }}
         - name: microvm

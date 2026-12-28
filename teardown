@@ -156,7 +156,7 @@ else
 fi
 
 # --- 1a. The hand-over storage --------------------------------------------------------------
-amp_step "Hand-over storage of full mode's runs"
+amp_step "Hand-over storage of the runs"
 amp_microvm_handover_remove
 
 # --- 2. Images built with docker --------------------------------------------------------

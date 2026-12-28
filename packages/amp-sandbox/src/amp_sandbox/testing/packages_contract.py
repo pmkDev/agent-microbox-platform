@@ -9,8 +9,9 @@ stand-ins (:mod:`amp_sandbox.testing.registry`), which behave the same.
 import dataclasses
 import json
 import time
-from collections.abc import Mapping
+from collections.abc import Generator, Mapping
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from pathlib import Path
 from typing import ClassVar
 
@@ -35,6 +36,7 @@ from amp_sandbox.testing.contract import (
     git,
     parse_events,
 )
+from amp_sandbox.testing.registry import STAND_INS, Answer, Registry, integrity, sha256
 
 
 @dataclasses.dataclass(frozen=True)
@@ -59,6 +61,13 @@ INICONFIG_URL = (
     "https://files.pythonhosted.org/packages/56/43/"
     "4ca9e49d27a1fcf6bece6f6aec0ea46bb9112489b93d4b688fb415457bdb/iniconfig-2.3.1-py3-none-any.whl"
 )
+#: What the projects' lockfiles say when their packages come from :func:`stand_in_registry`.
+STAND_IN_HASHES = PackageHashes(
+    iniconfig=sha256(STAND_INS["iniconfig"]),
+    ms=integrity(STAND_INS["ms"]),
+    esbuild=integrity(STAND_INS["esbuild"]),
+    itoa=sha256(STAND_INS["itoa"]),
+)
 _TOOLCHAINS = {"python": "3.13.18", "node": "22.24.0", "rust": "1.97.0"}
 _LOCKFILES = {
     "python": "uv.lock",
@@ -71,6 +80,19 @@ USE = {
     "node": """(cd web && node -e 'console.log(require("ms")("7s"))')""",
     "rust": "(cd native && cargo run --quiet)",
 }
+
+
+@contextmanager
+def stand_in_registry(directory: Path) -> Generator[Registry]:
+    """A registry on this machine that has a stand-in for each package of the projects."""
+    with Registry(directory).serving() as registry:
+        registry.answers = {
+            INICONFIG_URL: Answer(STAND_INS["iniconfig"]),
+            "https://registry.npmjs.org/ms/-/ms-2.1.3.tgz": Answer(STAND_INS["ms"]),
+            "https://registry.npmjs.org/esbuild/-/esbuild-0.8.57.tgz": Answer(STAND_INS["esbuild"]),
+            "https://static.crates.io/crates/itoa/itoa-1.0.19.crate": Answer(STAND_INS["itoa"]),
+        }
+        yield registry
 
 
 def python_project(iniconfig: str) -> dict[str, str]:

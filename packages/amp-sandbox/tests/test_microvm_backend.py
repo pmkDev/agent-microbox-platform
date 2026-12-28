@@ -30,14 +30,12 @@ from amp_sandbox.backend import (
     RunStatus,
     SandboxGoneError,
 )
+from amp_sandbox.handover import HandoverDirectory
+from amp_sandbox.jobs import LABEL_OWNER, LABEL_SANDBOX, input_name
 from amp_sandbox.kubernetes import Answer, KubernetesApi, KubernetesError
 from amp_sandbox.microvm import (
-    LABEL_OWNER,
-    LABEL_SANDBOX,
-    HandoverDirectory,
     MicroVMBackend,
     MicroVMConfig,
-    input_name,
 )
 from amp_sandbox.microvm_runner import Outcome, result_line
 from amp_sandbox.package_fetch import run_fetch

@@ -221,7 +221,7 @@ class ServicesStorage:
         "shutil.copyfileobj(sys.stdin.buffer, os.fdopen(file, 'wb'))"
     )
     _PLACE_LOCKFILES = (
-        "import json, pathlib, sys; from amp_sandbox.microvm import HandoverDirectory; "
+        "import json, pathlib, sys; from amp_sandbox.handover import HandoverDirectory; "
         "sent = json.load(sys.stdin); path = pathlib.Path(sys.argv[1]); "
         "files = {name: text.encode() for name, text in sent['lockfiles'].items()}; "
         "HandoverDirectory(path.parent).place_lockfiles(path.name, files, sent['toolchains'])"
@@ -264,6 +264,9 @@ class ServicesStorage:
 
     def remove(self, name: SandboxId | PackagesId) -> None:
         self._python(self._REMOVE, f"{self.DIRECTORY}/{name}")
+
+    def fetched(self, packages: PackagesId) -> Path:
+        raise NotImplementedError("the storage is in the cluster")
 
     @property
     def scratch(self) -> Path | None:

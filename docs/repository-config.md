@@ -115,7 +115,7 @@ So is a file that AMP cannot read: a link or a directory, more than 1 MiB, not U
 
 Lite mode honours the file as full mode does, with these differences:
 
-- **No lockfiles yet** ([#66](https://github.com/pmkDev/agent-microbox-platform/issues/66)). A config that names one ends the run (`policy_rejected`) rather than leave the agent without its packages.
+- **The packages of `lockfiles` are installed with the task's environment.** An install script can see the dummy key and the model's address, which in full mode do not exist yet at that moment. And the packages are sent into the container before the run's time limit begins. The rest of [lockfiles](#lockfiles) is the same.
 - **The disk is not limited.** `disk_mib` is accepted and is in the run's events with `"enforced": false`: Docker cannot bound a container's disk on every machine.
 - **Without `vcpus` and `memory_mib` a container has no limit** but the machine's. When the file names one of the two, the other gets the default above. A container gets no more CPUs than the machine has; when that is fewer than the file names, the run's events say `"enforced": false`.
 - **`[limits]` in a `.microbox.toml` can hold the three names above and no other,** up to the highest values there. microbox's others, such as `patch_bytes` or `idle`, are refused, because nothing in lite mode would enforce them; instead of `wall_clock` use [`amp run --time-limit`](sandbox-service.md#amp).

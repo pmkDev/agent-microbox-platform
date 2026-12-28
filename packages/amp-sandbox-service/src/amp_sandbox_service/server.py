@@ -10,6 +10,7 @@ service before it serves anything (exit 2), so the deployment fails.
 """
 
 import argparse
+import logging
 import signal
 import sys
 from datetime import timedelta
@@ -17,21 +18,30 @@ from pathlib import Path
 
 import uvicorn
 from amp_common.ids import DUMMY_CREDENTIAL
-from amp_sandbox.backend import SandboxBackend
+from amp_sandbox.backend import BackendError, SandboxBackend
 from amp_sandbox.container import ContainerBackend
 from amp_sandbox.fake import FakeBackend
+from amp_sandbox.handover import HandoverDirectory
+from amp_sandbox.jobs import Jobs
 from amp_sandbox.kubernetes import KubernetesApi, KubernetesError
 from amp_sandbox.microvm import (
-    HandoverDirectory,
     MicroVMBackend,
     MicroVMConfig,
     MicroVMConfigError,
+)
+from amp_sandbox.package_pods import (
+    PackagePodConfig,
+    PackagePodConfigError,
+    PackagePods,
+    RunPackages,
 )
 
 from amp_sandbox_service.agents import ConfigError
 from amp_sandbox_service.app import MAX_TIME_LIMIT_S, create_app
 from amp_sandbox_service.run_log import PiiServiceRunLog
 from amp_sandbox_service.storage import FilesystemObjectStore
+
+_log = logging.getLogger(__name__)
 
 #: The fake backend's stand-in for the credential its key proxy would hold.
 _FAKE_MODEL_CREDENTIAL = DUMMY_CREDENTIAL
@@ -60,6 +70,12 @@ def main(argv: list[str] | None = None) -> None:
         help="file holding the token the Worker expects (--backend container)",
     )
     parser.add_argument(
+        "--packages-config",
+        type=Path,
+        help="how the container backend starts the pods that download a repository's locked"
+        " packages, TOML (--backend container); without it a run that needs some is an error",
+    )
+    parser.add_argument(
         "--microvm-config",
         type=Path,
         help="the microVM backend's configuration, TOML (--backend microvm)",
@@ -72,7 +88,8 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument(
         "--handover-dir",
         type=Path,
-        help="the hand-over storage (--backend microvm: needed, the one the run pods mount)."
+        help="the hand-over storage (--backend microvm and --packages-config: needed, the one the"
+        " pods mount)."
         " Everything in it is deleted at start and stop",
     )
     parser.add_argument(
@@ -118,14 +135,32 @@ def main(argv: list[str] | None = None) -> None:
         parser.error(f"--keep-outputs-days must be from 0 (for ever) to {_MAX_KEEP_DAYS}")
     run_log = PiiServiceRunLog(args.pii_service, args.pii_token_file) if args.pii_service else None
     backend: SandboxBackend
+    package_pods: PackagePods | None = None
     if args.backend == "container":
         if not args.worker_url or args.worker_token_file is None:
             parser.error("--backend container needs --worker-url and --worker-token-file")
+        packages = None
+        if args.packages_config is not None:
+            if args.handover_dir is None:
+                parser.error("--packages-config needs --handover-dir")
+            try:
+                pods = PackagePodConfig.from_toml(args.packages_config.read_text(encoding="utf-8"))
+                api = KubernetesApi.in_cluster()
+            except (OSError, PackagePodConfigError, KubernetesError) as error:
+                parser.exit(2, f"amp-sandbox-service: package fetch: {error}\n")
+            jobs = Jobs(api, namespace=pods.namespace, owner=pods.owner)
+            package_pods = PackagePods(jobs, pods)
+            packages = RunPackages(
+                fetch=package_pods,
+                handover=HandoverDirectory(args.handover_dir),
+                max_bundle_bytes=ContainerBackend.max_bundle_bytes,
+            )
         backend = ContainerBackend(
             worker_url=args.worker_url,
             api_token=args.worker_token_file.read_text().strip(),
             wall_clock_limit_s=args.wall_clock_limit,
             scratch=args.handover_dir,
+            packages=packages,
         )
     elif args.backend == "microvm":
         if args.microvm_config is None or args.handover_dir is None:
@@ -168,6 +203,12 @@ def main(argv: list[str] | None = None) -> None:
     # The app destroys the sandboxes and repositories it finds when it starts: never those of
     # a service that still runs.
     store.wait_until_alone()
+    if package_pods is not None:
+        try:
+            package_pods.clear()
+        except BackendError as error:
+            # They have no secret and a deadline of their own.
+            _log.warning("the pods of an earlier service's package fetch may still run: %s", error)
     uvicorn.run(
         app,
         host=args.host,

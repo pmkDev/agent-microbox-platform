@@ -47,3 +47,23 @@ spec:
           podSelector: {{- toYaml .Values.runs.piiService.podSelector | nindent 12 }}
       ports:
         - {port: {{ .Values.runs.piiService.port }}, protocol: TCP}
+---
+# The package fetch: HTTPS to public addresses only. The namespace's default-deny and allow-dns
+# do the rest; no other policy of the namespace selects this pod.
+# Here and not in amp-microvm, because lite mode fetches packages too.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: runs-package-fetch
+  namespace: {{ .Values.namespaces.runs }}
+  labels: {{- include "amp-base.labels" . | nindent 4 }}
+spec:
+  podSelector: {{- toYaml .Values.runs.packageFetch.podSelector | nindent 4 }}
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except: {{- toYaml .Values.runs.packageFetch.notPublic | nindent 14 }}
+      ports:
+        - {port: {{ .Values.runs.packageFetch.port }}, protocol: TCP}

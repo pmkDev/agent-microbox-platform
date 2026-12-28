@@ -6,10 +6,11 @@ Worker; this class only speaks the Worker's HTTP API (docs/container-backend.md)
 - ``start`` sends the base commit as a git bundle with the run, the caller's or one made
   here, on the driving side (:mod:`amp_sandbox.workspace`); the container has no network to
   fetch it. A base commit the repository does not have fails here, before any sandbox
-  exists. What the commit's repository config asks for goes along (toolchains and limits);
-  one that names lockfiles is refused, because lite mode has no packages, and a run must not
-  go on as if it had. A request with a patch gets a check box: the start commit with the patch
-  and its checks, without a model.
+  exists. What the commit's repository config asks for goes along (toolchains and limits).
+  With lockfiles, the packages that ``fetch_packages`` has fetched follow, each checked against
+  its lockfile, and are installed in the box before the task (:mod:`amp_sandbox.package_folder`).
+  A request with a patch gets a check box: the start commit with the patch and its checks,
+  without a model.
 - ``exec`` blocks until the agent exits or the wall-clock limit ends it.
 - ``collect`` returns the patch, the event file the Worker wrote (its outbound handlers
   record every denial) and the run summary.
@@ -23,13 +24,16 @@ neither; it holds only the token that authorizes it to the Worker.
 """
 
 import base64
+import contextlib
 import dataclasses
 import json
 import shlex
+import tarfile
+import tempfile
 import threading
 import urllib.error
 import urllib.request
-from collections.abc import Iterator, Mapping
+from collections.abc import Generator, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import cast
@@ -49,11 +53,26 @@ from amp_sandbox.backend import (
     SandboxId,
 )
 from amp_sandbox.checks import BoxedChecks, check_seconds
+from amp_sandbox.lockfile_reader import read_apart
+from amp_sandbox.lockfiles import (
+    MAX_LOCKFILES_BYTES,
+    LockedPackage,
+    LockfileError,
+)
+from amp_sandbox.package_fetch import PackageError
+from amp_sandbox.package_folder import (
+    NOT_FETCHED,
+    BoxedPackages,
+    prepare_folder,
+    problem_message,
+)
+from amp_sandbox.package_pods import RunPackages
 from amp_sandbox.repository_config import (
     MICROBOX_POLICY,
     RepositoryConfig,
     RepositoryConfigError,
     check_limits,
+    read_lockfiles,
     read_microbox_policy,
     read_repository_config,
     with_microbox_policy,
@@ -70,6 +89,8 @@ _REFUSALS = {
 
 #: How much longer than the wall-clock limit ``exec`` waits for the Worker's answer.
 _EXEC_GRACE_S = 120.0
+#: How long the Worker may take none of the packages, and then to unpack them.
+_PACKAGES_TIMEOUT_S = 500.0
 #: How much of the bundle is encoded at a time: a multiple of three, so that the pieces'
 #: base64 is the whole's.
 _ENCODED_PIECE = 3 * 256 * 1024
@@ -102,9 +123,11 @@ class ContainerBackend:
         wall_clock_limit_s: float,
         request_timeout_s: float = 300.0,
         scratch: Path | None = None,
+        packages: RunPackages | None = None,
     ) -> None:
-        """``scratch`` is a directory for git's data of a start commit while it is read; the
-        system's temporary one without it."""
+        """``scratch`` is a directory for git's data of a start commit while it is read, and for
+        a box's packages on their way; the system's temporary one without it. Without
+        ``packages`` no run gets the packages of its lockfiles, and one that has some ends."""
         if not worker_url.startswith(("http://", "https://")):
             raise ValueError("worker_url must be an http(s) URL")
         self._url = worker_url.rstrip("/")
@@ -112,36 +135,81 @@ class ContainerBackend:
         self.wall_clock_limit_s = wall_clock_limit_s
         self._started: dict[SandboxId, _Started] = {}
         self._scratch = scratch
+        self._packages = packages
         self._timeout_s = request_timeout_s
 
     def start(self, request: RunRequest) -> SandboxId:
         limit_s = request.time_limit_s or self.wall_clock_limit_s
         with workspace_bundle(request, self.max_bundle_bytes) as bundle:
             try:
-                config = self._config(bundle, request.base_commit, request.stopped)
+                config, locked = self._config(bundle, request.base_commit, request.stopped)
             except RepositoryConfigError as error:
                 raise RunRefusedError(RunStatus.POLICY_REJECTED, str(error)) from error
+            except LockfileError as error:
+                raise RunRefusedError(RunStatus.PACKAGES_REJECTED, str(error)) from error
+            packages = BoxedPackages() if config is not None and config.lockfiles else None
             checks = None
             if request.patch is not None:
                 if config is None:
                     raise BackendError("the start commit's checks cannot be read again")
-                checks = BoxedChecks(config.checks)
-            fields = self._fields(request, config, checks, limit_s)
-            status, data = self._call("POST", "/v1/sandboxes", _StartBody(fields, bundle))
+                checks = BoxedChecks(config.checks, packages)
+            with self._folder(request, config, locked) as folder:
+                fields = self._fields(request, config, checks, packages, limit_s)
+                status, data = self._call("POST", "/v1/sandboxes", _StartBody(fields, bundle))
+                sandbox = self._sandbox(status, data)
+                if folder is not None:
+                    self._send_packages(sandbox, folder, request.stopped)
+        self._started[sandbox] = _Started(limit_s, config or RepositoryConfig(), checks)
+        return sandbox
+
+    def _sandbox(self, status: int, data: object) -> SandboxId:
+        """The sandbox that the Worker's answer to a start names."""
         refused = _REFUSALS.get(str(_error(data))) if status == 422 else None
         if refused is not None:
             raise RunRefusedError(refused, _detail(data) or refused.label)
         if status != 201:
             raise BackendError(f"the Worker did not start a sandbox: {_message(status, data)}")
-        sandbox = SandboxId(_field(data, "sandbox", str))
-        self._started[sandbox] = _Started(limit_s, config or RepositoryConfig(), checks)
-        return sandbox
+        return SandboxId(_field(data, "sandbox", str))
+
+    @contextlib.contextmanager
+    def _folder(
+        self, request: RunRequest, config: RepositoryConfig | None, locked: list[LockedPackage]
+    ) -> Generator[Path | None]:
+        """The folder of prepared packages for the box; None without lockfiles."""
+        if config is None or not config.lockfiles:
+            yield None
+            return
+        if self._packages is None or request.packages is None:
+            raise BackendError(NOT_FETCHED)
+        fetched = self._packages.directory(request.packages)
+        with tempfile.TemporaryDirectory(prefix="amp-packages-", dir=self._scratch) as made:
+            folder = Path(made) / "packages"
+            try:
+                prepare_folder(locked, config.lockfiles, fetched, folder, request.stopped)
+            except PackageError as error:
+                raise RunRefusedError(RunStatus.PACKAGES_REJECTED, str(error)) from error
+            yield folder
+
+    def _send_packages(self, sandbox: SandboxId, folder: Path, stopped: threading.Event) -> None:
+        try:
+            status, data = self._call(
+                "PUT",
+                f"/v1/sandboxes/{sandbox}/packages",
+                _Archive(folder, stopped),
+                timeout_s=_PACKAGES_TIMEOUT_S,
+            )
+            if status != 204:
+                raise BackendError(f"the box did not take the packages: {_message(status, data)}")
+        except BaseException:
+            self.destroy(sandbox)
+            raise
 
     def _config(
         self, bundle: Path, commit: str, stopped: threading.Event
-    ) -> RepositoryConfig | None:
-        """What the start commit says about its run. None when this process has not the memory to
-        read it: the sandbox then refuses the run if there is a config."""
+    ) -> tuple[RepositoryConfig | None, list[LockedPackage]]:
+        """What the start commit says about its run, and the packages its lockfiles name. No
+        config when this process has not the memory to read it: the sandbox then refuses the run
+        if there is one."""
         try:
             with start_commit_objects(
                 bundle, commit, parent=self._scratch, stopped=stopped
@@ -160,19 +228,19 @@ class ContainerBackend:
                     )
                 check_limits(config, MAX_LIMITS)
                 config = with_microbox_policy(config, git_dir, commit, MAX_LIMITS)
+                lockfiles = read_lockfiles(
+                    git_dir, commit, config, max_bytes=MAX_LOCKFILES_BYTES, stopped=stopped
+                )
         except TooMuchMemoryError:
-            return None
-        if config.lockfiles:
-            raise RepositoryConfigError(
-                "`lockfiles`: lite mode fetches no packages yet: start the run in full mode"
-            )
-        return config
+            return None, []
+        return config, read_apart(lockfiles, config.versions, stopped)
 
     def _fields(
         self,
         request: RunRequest,
         config: RepositoryConfig | None,
         checks: BoxedChecks | None,
+        packages: BoxedPackages | None,
         limit_s: float,
     ) -> dict[str, object]:
         """The body that starts the sandbox, without the bundle."""
@@ -184,6 +252,8 @@ class ContainerBackend:
                 "directory": checks.directory,
                 "commands": [entry.command for entry in config.checks],
             }
+        elif packages is not None:
+            task = f"{packages.around(shlex.join(['/bin/sh', '-c', task]))}\n{packages.end}"
         box = None
         if config is not None:
             box = {
@@ -196,6 +266,8 @@ class ContainerBackend:
             "task": task,
             "config": box,
             "check": check,
+            # Where a package that ends the agent's box says so.
+            "problem": None if packages is None or checks is not None else packages.report,
             "agent": {
                 "name": request.agent.name,
                 "image": request.agent.image,
@@ -228,6 +300,14 @@ class ContainerBackend:
         except ValueError as error:
             raise BackendError("the Worker's patch is not base64") from error
         events = _field(data, "events", str).encode()
+        problem = cast(dict[str, object], data).get("problem")
+        if isinstance(problem, str):
+            try:
+                error = problem_message(base64.b64decode(problem, validate=True))
+            except ValueError as cause:
+                raise BackendError("the Worker's problem is not base64") from cause
+            summary = dataclasses.replace(summary, status=RunStatus.PACKAGES_REJECTED, error=error)
+            events, patch = _finished_instead(events, summary), b""
         started = self._started.get(sandbox)
         if started is None:
             return RunOutputs(patch=patch, events=events, summary=summary, pii=_pii(data))
@@ -259,12 +339,11 @@ class ContainerBackend:
             raise BackendError(f"the Worker did not destroy {sandbox}: {_message(status, data)}")
 
     def fetch_packages(self, request: RunRequest) -> PackagesId | None:
-        """None: lite mode has no package fetch yet. A repository config with lockfiles is refused
-        when the sandbox starts."""
-        return None
+        return None if self._packages is None else self._packages.fetch_packages(request)
 
     def remove_packages(self, packages: PackagesId) -> None:
-        """There are none."""
+        if self._packages is not None:
+            self._packages.remove_packages(packages)
 
     def live(self) -> frozenset[SandboxId]:
         status, data = self._call("GET", "/v1/sandboxes")
@@ -287,7 +366,7 @@ class ContainerBackend:
         self, method: str, path: str, body: object = None, timeout_s: float | None = None
     ) -> tuple[int, object]:
         headers = {"Authorization": f"Bearer {self._token}", "Content-Type": "application/json"}
-        if isinstance(body, _StartBody):
+        if isinstance(body, _StartBody | _Archive):
             data = body
             headers["Content-Length"] = str(body.length)
         else:
@@ -302,6 +381,62 @@ class ContainerBackend:
             return error.code, _json(error.read())
         except (urllib.error.URLError, TimeoutError, OSError) as error:
             raise BackendError(f"the Worker at {self._url} cannot be reached: {error}") from error
+
+
+class _Archive:
+    """A folder as a tar archive, made while it is sent: it can have 1000 MiB. Ends with
+    :class:`SandboxGoneError` once ``stopped``."""
+
+    def __init__(self, folder: Path, stopped: threading.Event) -> None:
+        self._stopped = stopped
+        self._entries: list[tuple[tarfile.TarInfo, Path]] = []
+        for path in sorted(folder.rglob("*")):
+            entry = tarfile.TarInfo(path.relative_to(folder).as_posix())
+            if path.is_dir():
+                entry.type, entry.mode = tarfile.DIRTYPE, 0o755
+            else:
+                status = path.stat()
+                entry.size = status.st_size
+                entry.mode = 0o755 if status.st_mode & 0o100 else 0o644
+            self._entries.append((entry, path))
+        self.length = len(self._END) + sum(
+            len(self._head(entry)) + entry.size + self._filling(entry) for entry, _ in self._entries
+        )
+
+    _END = b"\0" * (2 * tarfile.BLOCKSIZE)
+
+    @staticmethod
+    def _head(entry: tarfile.TarInfo) -> bytes:
+        return entry.tobuf(tarfile.GNU_FORMAT)
+
+    @staticmethod
+    def _filling(entry: tarfile.TarInfo) -> int:
+        return -entry.size % tarfile.BLOCKSIZE
+
+    def __iter__(self) -> Iterator[bytes]:
+        for entry, path in self._entries:
+            yield self._head(entry)
+            if entry.isfile():
+                with path.open("rb") as file:
+                    while piece := file.read(_ENCODED_PIECE):
+                        if self._stopped.is_set():
+                            raise SandboxGoneError("stopped while the packages were sent")
+                        yield piece
+                yield b"\0" * self._filling(entry)
+        yield self._END
+
+
+def _finished_instead(events: bytes, summary: RunSummary) -> bytes:
+    """``events`` whose run ended as ``summary`` says, although the task ended well."""
+    records = [cast(dict[str, object], json.loads(line)) for line in events.splitlines()]
+    for record in records:
+        if record.get("type") == "run_finished":
+            record |= {
+                "status": summary.status.label,
+                "exit_code": int(summary.status),
+                "error": summary.error,
+            }
+    return b"".join(json.dumps(record).encode() + b"\n" for record in records)
 
 
 class _StartBody:

@@ -10,6 +10,7 @@ const valid = {
   agent: { name: "claude-code", image: "microbox-claude", profiles: ["offline"], model: "claude-haiku-5-5" },
   config: { toolchains: [], limits: [] },
   check: null,
+  problem: null,
   workspace_bundle: toBase64(new TextEncoder().encode("# v2 git bundle\n")),
 };
 
@@ -91,6 +92,7 @@ describe("a start request", () => {
     assert.equal(new TextDecoder().decode(parsed?.patch), "diff");
     assert.deepEqual([parsed?.directory, parsed?.commands], [".amp-checks-0123456789abcdef", ["make test"]]);
     for (const directory of [".amp-checks-0", "..", "a/b", "/tmp", ""]) refused({ ...valid, check: { ...check, directory } });
+    for (const problem of ["problem", ".amp-packages-0/problem", "../.amp-packages-0123456789abcdef/problem", 5]) refused({ ...valid, problem });
     for (const commands of [[5], "make test", ["x".repeat(4097)]]) refused({ ...valid, check: { ...check, commands } });
   });
 

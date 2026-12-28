@@ -1,0 +1,21 @@
+{{- if eq .Values.backend "container" }}
+{{- $m := .Values.microvm }}
+# How the container backend starts the pods of the package fetch
+# (amp_sandbox.package_pods.PackagePodConfig): in the service's own image, which has the program,
+# under the UID that full mode's have. The microVM backend has the same in its own configuration.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}-packages
+  labels: {{- include "amp-sandbox-service.labels" . | nindent 4 }}
+data:
+  packages.toml: |
+    namespace = {{ $m.namespace | quote }}
+    image = {{ include "amp-sandbox-service.image" . | quote }}
+    image_pull_policy = {{ .Values.image.pullPolicy | quote }}
+    uid = {{ int $m.runnerUid }}
+    policy_canary = {{ required "microvm.policyCanary is set by ./setup (the API server endpoint)" $m.policyCanary | quote }}
+    handover_claim = {{ $m.handoverClaim | quote }}
+    owner = {{ .Release.Name | quote }}
+    apparmor = {{ .Values.packageFetch.apparmor }}
+{{- end }}

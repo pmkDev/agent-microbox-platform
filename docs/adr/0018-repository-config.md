@@ -18,7 +18,7 @@ agent-microbox v0.2.0 has signed toolchain bundles, pinned by digest in its rele
 - **Every key does something now, or is an error.** Unknown keys are refused. `packages` and `limits.wall_clock` are reserved (`checks` was too, until [ADR-0019](0019-checks-in-a-second-sandbox.md)): refused too, with what they will be for. They can be added later without a new format, and until then nobody believes that something is in force which is not.
 - **A limit above the default needs a reason,** which is in the run's events, and has a ceiling: what fits into the run pod. The ceiling covers `.amp.toml` only; AMP does not check `[limits]` that a repository sets in `.microbox.toml` instead, which only the size of the run pod bounds.
 - **Limits reach agent-microbox through a derived commit.** The runner takes the start commit, adds `[limits]` to its `.microbox.toml`, and gives microbox the result as the base commit. It exists only in the run pod. The events name the start commit, with the derived one as `microbox_commit`, and a patch counts only when it applies to the start commit.
-- **A backend that cannot honour a config refuses it.** Lite mode did so for the whole file until [#206](https://github.com/pmkDev/agent-microbox-platform/issues/206), and does so for lockfiles until [#66](https://github.com/pmkDev/agent-microbox-platform/issues/66).
+- **A backend that cannot honour a config refuses it.** Lite mode did so for the whole file until [#206](https://github.com/pmkDev/agent-microbox-platform/issues/206), and did so for lockfiles until [#66](https://github.com/pmkDev/agent-microbox-platform/issues/66).
 
 ### Why `devcontainer.json` is not read
 

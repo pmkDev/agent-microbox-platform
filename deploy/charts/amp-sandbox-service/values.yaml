@@ -97,6 +97,14 @@ microvm:
   # ask for (disk_mib).
   workSizeLimit: 26Gi
 
-# The API server, which the microVM backend creates its Jobs at (./setup reads it).
+# The pods of the package fetch in lite mode (backend: container). The rest of what they need is
+# above, the same as in full mode: namespace, runnerUid, policyCanary, handoverPath, handoverClaim.
+packageFetch:
+  # Whether the node's kernel has AppArmor: without it, no pod that asks for it starts. Lite mode
+  # does not need it, so ./setup looks.
+  apparmor: true
+
+# The API server, which the container and the microVM backend create their Jobs at (./setup
+# reads it).
 kubeApiServer:
   endpoints: []
