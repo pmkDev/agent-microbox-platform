@@ -19,6 +19,10 @@
 #      (amp follow) holds the call, with the name as the sandbox wrote it, and no tool call
 #      and no key. check-monitoring.sh then looks for the same call in Langfuse.
 #
+#   4. A run on a repository with a lockfile, started as a user starts it: a pod downloads the
+#      package from npm, the container has it offline, and the repository's own check uses it on
+#      the agent's patch. The pod and what it downloaded are gone afterwards.
+#
 # Needs KUBECONFIG, k3s, ip and uv. Run from the repository root.
 set -euo pipefail
 
@@ -161,4 +165,53 @@ assert used["model"] == sys.argv[4] and used["input_tokens"] > 0 and used["outpu
 assert (usage["free_of_charge"], usage["cost_usd"], usage["incomplete"]) == (True, 0, None), usage
 assert "dummy-secret" not in text, "the sandbox's key is in the log"
 EOF
+
+echo "--- a run on a repository with a lockfile"
+mkdir "$scratch/locked"
+git -C "$scratch/locked" init --quiet --initial-branch=main
+cat >"$scratch/locked/.amp.toml" <<'EOF'
+lockfiles = ["package-lock.json"]
+
+[toolchains]
+node = "22.24.0"
+
+[checks]
+padded = "grep -qx 007 padded.txt && node -e 'require(\"left-pad\")(7, 3, 0) === \"007\" || process.exit(1)'"
+EOF
+echo '{"name": "locked", "version": "1.0.0", "dependencies": {"left-pad": "1.3.0"}}' >"$scratch/locked/package.json"
+cat >"$scratch/locked/package-lock.json" <<'EOF'
+{
+  "name": "locked",
+  "version": "1.0.0",
+  "lockfileVersion": 3,
+  "packages": {
+    "": {"name": "locked", "version": "1.0.0", "dependencies": {"left-pad": "1.3.0"}},
+    "node_modules/left-pad": {
+      "version": "1.3.0",
+      "resolved": "https://registry.npmjs.org/left-pad/-/left-pad-1.3.0.tgz",
+      "integrity": "sha512-XI5MPzVNApjAyhQzphX8BkmKsKUxD4LdyK24iZeQGinBN9yTQT3bFlCBy/aVx2HrNcqQGsdot8ghrjyrvMCoEA=="
+    }
+  }
+}
+EOF
+echo node_modules/ >"$scratch/locked/.gitignore"
+git -C "$scratch/locked" add --all
+git -C "$scratch/locked" -c user.name=t2 -c user.email=t2@example.invalid commit --quiet --message base
+amp run --agent scripted --repository "$scratch/locked" --no-wait \
+  --task "node -e 'console.log(require(\"left-pad\")(7, 3, 0))' > padded.txt" >"$scratch/accepted.json"
+locked=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["run_id"])' "$scratch/accepted.json")
+amp follow "$locked" >/dev/null
+curl --fail --silent --show-error "http://127.0.0.1:$port/v1/runs/$locked" >"$scratch/locked.json"
+python3 - "$scratch/locked.json" <<'EOF'
+import json, sys
+run = json.load(open(sys.argv[1]))
+print("--- its status and checks:", run["status"], json.dumps(run["checks"]))
+assert run["status"] == "succeeded", run
+assert [(check["name"], check["result"]) for check in run["checks"]] == [("padded", "passed")], run["checks"]
+EOF
+left=$(kubectl get jobs,pods --namespace amp-runs --selector app.kubernetes.io/name=amp-package-fetch --output name)
+[ -z "$left" ] || { echo "::error::the package fetch left $left"; exit 1; }
+left=$(sudo find /var/lib/amp-handover -mindepth 1 -maxdepth 1 -name 'pkg-*')
+[ -z "$left" ] || { echo "::error::the package fetch left $left"; exit 1; }
+
 echo "a lite sandbox's model call passed the PII service and the key proxy; the sandbox reached no service directly"

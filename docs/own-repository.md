@@ -2,7 +2,7 @@
 
 AMP's own repository has a [repository config](repository-config.md), [`.amp.toml`](../.amp.toml), so that it can be handed to AMP like any other. It names the four lockfiles, Python 3.13.18, Rust 1.97.0 and Node 22.24.0, the checks, and a disk of 10 GiB instead of 5: toolchains, packages and a debug build of the Rust workspace take almost 5 GiB.
 
-It needs full mode. [Lite mode](repository-config.md#lite-mode) refuses a commit with an `.amp.toml`.
+It is tested in full mode only. [Lite mode](repository-config.md#lite-mode) honours the same file, but nobody has run AMP's own checks there.
 
 ## The checks
 

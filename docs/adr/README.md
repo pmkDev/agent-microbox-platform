@@ -24,3 +24,4 @@ One file per decision, `NNNN-short-title.md`, with status, date, context, decisi
 | [0018](0018-repository-config.md) | A repository names its toolchains in `.amp.toml`, read from the start commit; `devcontainer.json` is not read; amended: no hooks, hosts, profiles or secrets in its `.microbox.toml` |
 | [0019](0019-checks-in-a-second-sandbox.md) | A repository's checks run in a second sandbox, from the start commit's commands, and report through their patch |
 | [0020](0020-package-fetch.md) | Locked packages are downloaded by AMP's own code in a pod of its own, and installed in the box; amended: packages are kept for later runs |
+| [0021](0021-lite-modes-toolchains-are-in-its-image.md) | Lite mode has every toolchain in its image, signatures checked at setup, and its sidecar guard sets the limits |

@@ -1,7 +1,8 @@
-{{- if eq .Values.backend "microvm" }}
+{{- if eq (include "amp-sandbox-service.startsJobs" .) "true" }}
 {{- $m := .Values.microvm }}
 {{- $service := printf "%s-handover" .Release.Name }}
-# The hand-over storage: a run's workspace on its way from the service into its run pod.
+# The hand-over storage: a run's workspace on its way from the service into its run pod, and
+# its packages on theirs. In lite mode there are no run pods: the service reads both itself.
 #
 # One directory of the node (created by ./setup, deploy/microvm.sh), which two namespaces
 # claim, because a claim cannot be used from another one: here the service writes, and in the

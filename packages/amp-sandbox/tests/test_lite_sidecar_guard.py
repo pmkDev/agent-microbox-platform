@@ -17,6 +17,7 @@ import pytest
 GUARD = Path(__file__).resolve().parents[3] / "deploy" / "lite-sidecar-guard.sh"
 GUARD_LOG = GUARD.with_name("lite-guard-log.sh")
 SIDECAR = "5" * 64
+SANDBOX = "6" * 64
 NAME = "workerd-amp-sandbox-RunSandbox-1-proxy"
 #: amp-sandbox-prepare gives up after this long (workers/sandbox/container).
 SANDBOX_WAITS_S = 30
@@ -50,9 +51,12 @@ case $command in
     [[ "$*" != *"$SIDECAR"* ]] || [ -e "$FAKE/gone" ] || echo "$SIDECAR"
     ;;
   inspect)
+    if [ "${!#}" = "$SANDBOX" ]; then printf '%s\n' "PATH=/bin" $SIZE; exit; fi
     [ "${!#}" = "$SIDECAR" ] || { echo "Error: No such container: ${!#}" >&2; exit 1; }
     printf '%s\n' 172.17.0.1 --http-egress-port 40001 --docker-gateway-cidr 172.17.0.0/16
     ;;
+  info) echo 4 ;;
+  update) echo "$*" >"$FAKE/updated" ;;
 esac
 """
 
@@ -87,7 +91,9 @@ Start = Callable[..., Guard]
 def start(tmp_path: Path, request: pytest.FixtureRequest) -> Start:
     """``start(<command>=<how often it fails>, pause=<seconds in the middle of the event>)``"""
 
-    def run(pause: float = 0, **fails: int) -> Guard:
+    def run(
+        pause: float = 0, line: str = f"{SIDECAR} {NAME}", size: str = "", **fails: int
+    ) -> Guard:
         docker = tmp_path / "bin" / "docker"
         docker.parent.mkdir()
         docker.write_text(_DOCKER)
@@ -105,7 +111,9 @@ def start(tmp_path: Path, request: pytest.FixtureRequest) -> Start:
                     "PATH": f"{docker.parent}:{os.environ['PATH']}",
                     "FAKE": str(tmp_path),
                     "SIDECAR": SIDECAR,
-                    "LINE": f"{SIDECAR} {NAME}",
+                    "SANDBOX": SANDBOX,
+                    "SIZE": size,
+                    "LINE": line,
                     "PAUSE": str(pause),
                 },
                 start_new_session=True,
@@ -197,3 +205,30 @@ def test_a_missing_log_hides_no_failure_before_it(tmp_path: Path) -> None:
         [str(GUARD_LOG), str(tmp_path / "none.log")], capture_output=True, text=True, check=True
     )
     assert "no line of the guard" in shown.stdout
+
+
+@pytest.mark.parametrize(("vcpus", "given"), [(2, 2), (8, 4)])
+def test_a_sandbox_gets_the_size_its_repository_named(
+    start: Start, tmp_path: Path, vcpus: int, given: int
+) -> None:
+    """On a machine with 4 CPUs, of which Docker gives no more; and again after a failure."""
+    guard = start(
+        line=f"{SANDBOX} {NAME.removesuffix('-proxy')}",
+        size=f"AMP_MEMORY_MIB=5120 AMP_VCPUS={vcpus}",
+        update=1,
+    )
+
+    assert guard.says("] limited: 666666666666, 5120 MiB"), guard.log
+    size = f"--memory 5120m --memory-swap 5120m --cpus {given}"
+    assert (tmp_path / "updated").read_text() == f"update {size} {SANDBOX}\n"
+
+
+def test_a_sandbox_without_a_size_is_left_alone(start: Start, tmp_path: Path) -> None:
+    guard = start(line=f"{SANDBOX} {NAME.removesuffix('-proxy')}")
+
+    deadline = time.monotonic() + 10
+    while guard.calls("inspect") == 0 and time.monotonic() < deadline:
+        time.sleep(0.05)
+    time.sleep(0.5)
+    assert guard.calls("inspect") == 1
+    assert guard.calls("update") == 0

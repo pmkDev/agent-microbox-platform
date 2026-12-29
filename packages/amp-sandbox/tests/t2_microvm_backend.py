@@ -100,9 +100,9 @@ from amp_sandbox.backend import (
     SandboxGoneError,
     SandboxId,
 )
+from amp_sandbox.handover import PACKAGE_CACHE_NAME
 from amp_sandbox.kubernetes import KubernetesApi
 from amp_sandbox.microvm import (
-    PACKAGE_CACHE_NAME,
     MicroVMBackend,
     MicroVMConfig,
     RunnerReport,
@@ -230,13 +230,13 @@ class ServicesStorage:
         "shutil.copyfileobj(sys.stdin.buffer, os.fdopen(file, 'wb'))"
     )
     _PLACE_LOCKFILES = (
-        "import json, pathlib, sys; from amp_sandbox.microvm import HandoverDirectory; "
+        "import json, pathlib, sys; from amp_sandbox.handover import HandoverDirectory; "
         "sent = json.load(sys.stdin); path = pathlib.Path(sys.argv[1]); "
         "files = {name: text.encode() for name, text in sent['lockfiles'].items()}; "
         "HandoverDirectory(path.parent).place_lockfiles(path.name, files, sent['toolchains'])"
     )
     _KEEP_PACKAGES = (
-        "import pathlib, sys; from amp_sandbox.microvm import HandoverDirectory; "
+        "import pathlib, sys; from amp_sandbox.handover import HandoverDirectory; "
         "path = pathlib.Path(sys.argv[1]); HandoverDirectory(path.parent).keep_packages(path.name)"
     )
     _REMOVE = "import shutil, sys; shutil.rmtree(sys.argv[1], ignore_errors=True)"
@@ -290,6 +290,9 @@ class ServicesStorage:
 
     def remove(self, name: SandboxId | PackagesId) -> None:
         self._python(self._REMOVE, f"{self.DIRECTORY}/{name}")
+
+    def fetched(self, packages: PackagesId) -> Path:
+        raise NotImplementedError("the storage is in the cluster")
 
     @property
     def scratch(self) -> Path | None:
@@ -363,7 +366,7 @@ class TestPackages(PackagesContract):
         workspace = Workspace(REPOSITORY.as_uri(), git(REPOSITORY, "rev-parse", "HEAD").strip())
         storage = ServicesStorage()
         storage.empty_package_cache()
-        caplog.set_level(logging.INFO, "amp_sandbox.microvm")
+        caplog.set_level(logging.INFO, "amp_sandbox.package_pods")
 
         def fetch() -> tuple[int, int]:
             caplog.clear()

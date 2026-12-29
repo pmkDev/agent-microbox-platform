@@ -123,6 +123,11 @@
       "prConcurrentLimit": 2
     },
     {
+      "description": "The toolchain bundles in lite mode's image change with agent-microbox's release only (ADR-0021): whoever raises it raises their digests too.",
+      "matchPackageNames": ["ghcr.io/pmkdev/microbox-toolchain-**"],
+      "enabled": false
+    },
+    {
       "description": "An msb version alone never gets green (it needs the microbox release that requires it), so Renovate opens it only when somebody ticks it in the dependency dashboard.",
       "matchPackageNames": ["superradcompany/microsandbox"],
       "dependencyDashboardApproval": true

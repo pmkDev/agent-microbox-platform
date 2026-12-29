@@ -8,6 +8,8 @@ from pathlib import Path
 import pytest
 
 DOCKERFILE = Path(__file__).resolve().parents[1] / "Dockerfile.microvm-runner"
+#: Lite mode's image, with the toolchains of the same release.
+LITE_DOCKERFILE = Path(__file__).resolve().parents[3] / "workers/sandbox/container/Dockerfile"
 RELEASE = "https://github.com/pmkDev/agent-microbox/.github/workflows/release.yml@refs/tags/"
 IMAGE = "ghcr.io/pmkdev/microbox-cli"
 
@@ -37,6 +39,17 @@ def test_the_copied_microbox_image_is_the_verified_one() -> None:
     assert verified == copied, (
         "raise the tag in --certificate-identity and the digest of `cosign verify` in "
         f"{DOCKERFILE.name} together with the COPY line"
+    )
+
+
+def test_both_modes_have_the_toolchains_of_the_same_release() -> None:
+    verified, _ = pins(DOCKERFILE.read_text())
+    release = re.findall(r"^# MICROBOX_RELEASE=(\S+)$", LITE_DOCKERFILE.read_text(), re.MULTILINE)
+
+    assert release == [verified[0]], (
+        "full mode has another agent-microbox: compare images/toolchain-digests.json of that"
+        f" release with the digests and versions in {LITE_DOCKERFILE}, and then raise"
+        " MICROBOX_RELEASE there"
     )
 
 

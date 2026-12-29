@@ -20,7 +20,7 @@ def check_repository_config(start: StartCommit, err: TextIO) -> None:
     would refuse, before anything is packed; which toolchains and how high limits it offers,
     only it knows. The same goes for a `.microbox.toml` with a refused key or one that cannot be
     read (:func:`read_microbox_policy`, the one rule): the command cannot tell the platform's
-    mode, so it refuses in lite mode too, where the file would be ignored."""
+    mode, so it says nothing of what only lite mode refuses."""
     try:
         read_microbox_policy(start.objects.parent, start.commit)
         config = read_repository_config(start.objects.parent, start.commit)

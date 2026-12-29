@@ -12,19 +12,19 @@ from typing import Any, cast
 
 import pytest
 from amp_sandbox.backend import AgentDefinition, BackendError, PackagesId, RunRequest
+from amp_sandbox.jobs import stuck_container
 from amp_sandbox.microvm import (
     FORWARDER_CA_DIR,
     AgentImage,
     AgentUidCollisionError,
     MicroVMConfig,
     MicroVMConfigError,
-    fetch_job_manifest,
     job_manifest,
     new_sandbox_id,
     run_input,
-    stuck_container,
 )
 from amp_sandbox.microvm_runner import RunInput
+from amp_sandbox.package_pods import fetch_job_manifest
 
 CONFIG_TOML = """
 namespace = "amp-runs"
@@ -356,7 +356,7 @@ PACKAGES = PackagesId("pkg-0123456789abcdef")
 
 @pytest.fixture
 def fetch(config: MicroVMConfig) -> dict[str, Any]:
-    return cast(dict[str, Any], fetch_job_manifest(config, PACKAGES))["spec"]["template"]
+    return cast(dict[str, Any], fetch_job_manifest(config.packages, PACKAGES))["spec"]["template"]
 
 
 def test_the_fetch_pod_holds_no_credential_and_nothing_of_the_run_but_its_lockfiles(

@@ -1,6 +1,8 @@
 // The Worker's HTTP API, as the Python ContainerBackend (amp_sandbox.container) calls it.
 // Pure: no Workers runtime APIs, so the node tests check it directly.
 
+import { MAX_PATCH_BYTES } from "./patch.ts";
+
 export const SANDBOX_ID = /^ctr-[0-9a-f]{32}$/;
 /** The model key every agent sees (amp_common.ids.DUMMY_CREDENTIAL): never a real one. */
 export const DUMMY_MODEL_KEY = "dummy-secret-0000";
@@ -11,9 +13,21 @@ const COMMIT = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
 const NAME = /^[a-z0-9][a-z0-9._-]{0,62}$/;
 // A model id, or an Ollama tag (amp_sandbox_service.agents checks the same).
 const MODEL = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/;
+// As amp_sandbox.repository_config reads them: neither can lead out of a directory.
+const TOOLCHAIN_NAME = /^[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?$/;
+const TOOLCHAIN_VERSION = /^(?!.*\.\.)[A-Za-z0-9]([A-Za-z0-9.+_-]{0,62}[A-Za-z0-9])?$/;
+const LIMITS = ["vcpus", "memory_mib", "disk_mib"] as const;
+const MAX_LIMIT = 1024 * 1024;
+const CHECK_DIRECTORY = /^\.amp-checks-[0-9a-f]{16}$/;
 export const MAX_TASK_BYTES = 64 * 1024;
 export const MAX_BUNDLE_BYTES = 32 * 1024 * 1024;
-export const MAX_BODY_BYTES = Math.ceil((MAX_BUNDLE_BYTES * 4) / 3) + 2 * MAX_TASK_BYTES;
+// Where the installation of packages leaves its problem (amp_sandbox.package_folder).
+const PROBLEM_FILE = /^\.amp-packages-[0-9a-f]{16}\/problem$/;
+// The checks of a repository (amp_sandbox.repository_config) and the patch they run on.
+const MAX_CHECKS = 20;
+const MAX_COMMAND_BYTES = 4096;
+export const MAX_BODY_BYTES =
+  Math.ceil(((MAX_BUNDLE_BYTES + MAX_PATCH_BYTES) * 4) / 3) + 2 * (MAX_TASK_BYTES + MAX_CHECKS * MAX_COMMAND_BYTES);
 // The most time a caller of the run interface can give a run (docs/run-interface.md).
 export const MAX_WALL_CLOCK_LIMIT_MS = 60 * 60 * 1000;
 
@@ -25,11 +39,42 @@ export interface AgentSpec {
   model: string | null;
 }
 
+export interface Toolchain {
+  name: string;
+  version: string;
+}
+
+export interface Limit {
+  name: "vcpus" | "memory_mib" | "disk_mib";
+  value: number;
+  reason: string | null;
+}
+
+/** What the start commit's repository config gives the sandbox. */
+export interface BoxConfig {
+  toolchains: Toolchain[];
+  limits: Limit[];
+}
+
+/** A check box: the start commit with this patch, and the start commit's checks. */
+export interface CheckSpec {
+  patch: Uint8Array;
+  /** AMP's directory in the workspace: a file for each command, and the report. */
+  directory: string;
+  commands: string[];
+}
+
 export interface StartRequest {
   runId: string;
   baseCommit: string;
   task: string;
   agent: AgentSpec;
+  /** Null when the caller could not read the start commit's config: one that has it is refused. */
+  config: BoxConfig | null;
+  /** Null for the agent's own sandbox. */
+  check: CheckSpec | null;
+  /** The file in the workspace that says which package ended the agent's sandbox, if one did. */
+  problem: string | null;
   /** A git bundle holding the base commit as refs/amp/base. */
   bundle: Uint8Array;
 }
@@ -71,7 +116,7 @@ function matching(value: unknown, pattern: RegExp, field: string): string {
 
 export function parseStartRequest(body: unknown): StartRequest {
   const record = object(body, "the body");
-  exactly(record, ["run_id", "base_commit", "task", "agent", "workspace_bundle"], "the body");
+  exactly(record, ["run_id", "base_commit", "task", "agent", "config", "check", "problem", "workspace_bundle"], "the body");
   const agent = object(record.agent, "agent");
   exactly(agent, ["name", "image", "profiles", "model"], "agent");
   const profiles = agent.profiles;
@@ -82,19 +127,8 @@ export function parseStartRequest(body: unknown): StartRequest {
   if (typeof task !== "string" || task.length === 0 || utf8Length(task) > MAX_TASK_BYTES) {
     throw new ProtocolError(400, `task must be a non-empty string of at most ${MAX_TASK_BYTES} bytes`);
   }
-  const bundle = record.workspace_bundle;
-  if (typeof bundle !== "string" || bundle.length === 0) {
-    throw new ProtocolError(400, "workspace_bundle must be a base64 git bundle");
-  }
-  let bytes: Uint8Array;
-  try {
-    bytes = fromBase64(bundle);
-  } catch {
-    throw new ProtocolError(400, "workspace_bundle is not base64");
-  }
-  if (bytes.length > MAX_BUNDLE_BYTES) {
-    throw new ProtocolError(413, `workspace_bundle is larger than ${MAX_BUNDLE_BYTES} bytes`);
-  }
+  const bundle = decoded(record.workspace_bundle, MAX_BUNDLE_BYTES, "workspace_bundle");
+  if (bundle.length === 0) throw new ProtocolError(400, "workspace_bundle must be a base64 git bundle");
   return {
     runId: matching(record.run_id, RUN_ID, "run_id"),
     baseCommit: matching(record.base_commit, COMMIT, "base_commit"),
@@ -105,8 +139,72 @@ export function parseStartRequest(body: unknown): StartRequest {
       profiles: profiles.map((profile, index) => matching(profile, NAME, `agent.profiles[${index}]`)),
       model: agent.model === null ? null : matching(agent.model, MODEL, "agent.model"),
     },
-    bundle: bytes,
+    config: record.config === null ? null : parseConfig(record.config),
+    check: record.check === null ? null : parseCheck(record.check),
+    problem: record.problem === null ? null : matching(record.problem, PROBLEM_FILE, "problem"),
+    bundle,
   };
+}
+
+function parseConfig(value: unknown): BoxConfig {
+  const config = object(value, "config");
+  exactly(config, ["toolchains", "limits"], "config");
+  return {
+    toolchains: list(config.toolchains, 16, "config.toolchains").map((entry) => {
+      const toolchain = object(entry, "a toolchain");
+      exactly(toolchain, ["name", "version"], "a toolchain");
+      return {
+        name: matching(toolchain.name, TOOLCHAIN_NAME, "a toolchain's name"),
+        version: matching(toolchain.version, TOOLCHAIN_VERSION, "a toolchain's version"),
+      };
+    }),
+    limits: list(config.limits, LIMITS.length, "config.limits").map((entry) => {
+      const limit = object(entry, "a limit");
+      exactly(limit, ["name", "value", "reason"], "a limit");
+      const name = LIMITS.find((known) => known === limit.name);
+      if (name === undefined) throw new ProtocolError(400, "a limit's name is not valid");
+      const { value, reason } = limit;
+      if (!Number.isInteger(value) || (value as number) < 1 || (value as number) > MAX_LIMIT) {
+        throw new ProtocolError(400, `limits.${name} must be an integer from 1 to ${MAX_LIMIT}`);
+      }
+      if (reason !== null && typeof reason !== "string") throw new ProtocolError(400, `limits.${name}: the reason must be a string`);
+      return { name, value: value as number, reason };
+    }),
+  };
+}
+
+function parseCheck(value: unknown): CheckSpec {
+  const check = object(value, "check");
+  exactly(check, ["patch", "directory", "commands"], "check");
+  return {
+    patch: decoded(check.patch, MAX_PATCH_BYTES, "check.patch"),
+    directory: matching(check.directory, CHECK_DIRECTORY, "check.directory"),
+    commands: list(check.commands, MAX_CHECKS, "check.commands").map((command) => {
+      if (typeof command !== "string" || utf8Length(command) > MAX_COMMAND_BYTES) {
+        throw new ProtocolError(400, `a check's command must be a string of at most ${MAX_COMMAND_BYTES} bytes`);
+      }
+      return command;
+    }),
+  };
+}
+
+function list(value: unknown, most: number, field: string): unknown[] {
+  if (!Array.isArray(value) || value.length > most) {
+    throw new ProtocolError(400, `${field} must be a list of at most ${most} entries`);
+  }
+  return value;
+}
+
+function decoded(value: unknown, most: number, field: string): Uint8Array {
+  if (typeof value !== "string") throw new ProtocolError(400, `${field} must be base64`);
+  let bytes: Uint8Array;
+  try {
+    bytes = fromBase64(value);
+  } catch {
+    throw new ProtocolError(400, `${field} is not base64`);
+  }
+  if (bytes.length > most) throw new ProtocolError(413, `${field} is larger than ${most} bytes`);
+  return bytes;
 }
 
 export function parseExecRequest(body: unknown): ExecRequest {

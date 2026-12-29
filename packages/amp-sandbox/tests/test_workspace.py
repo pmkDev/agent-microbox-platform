@@ -19,7 +19,7 @@ from typing import Any
 
 import pytest
 from amp_sandbox.backend import AgentDefinition, BackendError, RunRequest, SandboxGoneError
-from amp_sandbox.repository_config import CONFIG_NAME, EXAMPLE
+from amp_sandbox.repository_config import CONFIG_NAME, EXAMPLE, MICROBOX_POLICY
 from amp_sandbox.testing.contract import git
 from amp_sandbox.workspace import (
     MAX_FILES,
@@ -538,6 +538,7 @@ class LiteBox:
 
     def __init__(self, root: Path, seconds: int) -> None:
         self.work = root / "workspace"
+        self.toolchains = root / "toolchains"
         self._root, self._bin = root, root / "bin"
         for directory in (self.work, self._bin, root / "opt"):
             directory.mkdir(parents=True)
@@ -550,6 +551,9 @@ class LiteBox:
             "\nPATH=": f"\nPATH={self._bin}:",
             "/opt/amp/": f"{root}/opt/",
             "--work-tree=/workspace": f"--work-tree={self.work}",
+            "cd /workspace": f"cd {self.work}",
+            "=/opt/microbox/toolchains\n": f"={self.toolchains}\n",
+            "/etc/profile.d/": f"{root}/",
             "/etc/cloudflare/certs/cloudflare-containers-ca.crt": f"{root}/ca.crt",
             f" + {MAX_UNPACK_SECONDS}))": f" + {seconds}))",
         }.items():
@@ -562,10 +566,12 @@ class LiteBox:
         (self._bin / name).write_text(f"#!/bin/sh\n{script}\n")
         (self._bin / name).chmod(0o755)
 
-    def prepare(self, bundle: Path, start: str) -> tuple[int, str]:
+    def prepare(self, bundle: Path, start: str, *check: str, **said: str) -> tuple[int, str]:
+        """Run it with what the Worker says: ``check`` as arguments, ``said`` as variables."""
         with bundle.open("rb") as content:
             process = subprocess.Popen(  # noqa: S603
-                ["/bin/sh", str(self._script), start],
+                ["/bin/sh", str(self._script), start, *check],
+                env={**os.environ, **said},
                 stdin=content,
                 stderr=subprocess.PIPE,
                 text=True,
@@ -598,22 +604,93 @@ def test_lite_modes_box_checks_out_the_start_commit(
     assert (lite_box.work / "src" / "main.py").read_text() == "print('hello')\n"
 
 
-def test_lite_modes_box_refuses_a_repository_with_a_config(
-    lite_box: LiteBox, repo: Path, tmp_path: Path
+@pytest.mark.parametrize("name", [CONFIG_NAME, MICROBOX_POLICY])
+def test_lite_modes_box_refuses_a_config_that_the_service_could_not_read(
+    lite_box: LiteBox, repo: Path, tmp_path: Path, name: str
 ) -> None:
-    (repo / CONFIG_NAME).write_text(EXAMPLE)
+    (repo / name).write_text(EXAMPLE)
     start = commit(repo, "configured")
     pack(repo, start, tmp_path / "w.bundle")
 
     code, stderr = lite_box.prepare(tmp_path / "w.bundle", start)
 
     assert code == 6
-    assert f"REPOSITORY_CONFIG_EXIT = {code};" in WORKER.read_text(encoding="utf-8")
-    assert (
-        f"has an {CONFIG_NAME}, and lite mode offers no toolchains, packages or limits yet"
-        in stderr
-    )
+    assert f'{code}: "repository_config"' in WORKER.read_text(encoding="utf-8")
+    assert f"{name} cannot be read in lite mode" in stderr
     assert not any(lite_box.work.iterdir())
+
+
+def test_lite_modes_box_refuses_a_toolchain_it_has_not_and_opens_the_named_one(
+    lite_box: LiteBox, repo: Path, tmp_path: Path
+) -> None:
+    start = pack(repo, "HEAD", tmp_path / "w.bundle")
+    for toolchain in ("node/22.24.0", "python/3.13.18"):
+        (lite_box.toolchains / toolchain).mkdir(parents=True)
+    for name in ("node", "python"):
+        (lite_box.toolchains / name).chmod(0o700)
+
+    code, stderr = lite_box.prepare(
+        tmp_path / "w.bundle", start, AMP_TOOLCHAINS="node@22.24.0 python@3.13.1"
+    )
+
+    assert code == 7
+    assert f'{code}: "toolchain"' in WORKER.read_text(encoding="utf-8")
+    assert "`python@3.13.1` is not available (available: node@22.24.0, python@3.13.18)" in stderr
+    named = lite_box.prepare(tmp_path / "w.bundle", start, AMP_TOOLCHAINS="python@3.13.18")
+    assert named == (0, "")
+    assert stat.S_IMODE((lite_box.toolchains / "python").stat().st_mode) == 0o755
+
+
+def test_lite_modes_check_box_has_the_patch_and_the_checks(
+    lite_box: LiteBox, repo: Path, tmp_path: Path
+) -> None:
+    (repo / MICROBOX_POLICY).write_text("# the repository's\n")
+    start = commit(repo, "with a policy")
+    pack(repo, start, tmp_path / "w.bundle")
+    patch = added("new.txt", "new").encode()
+    stdin = tmp_path / "stdin"
+    stdin.write_bytes(patch + (tmp_path / "w.bundle").read_bytes())
+
+    done = lite_box.prepare(
+        stdin,
+        start,
+        ".amp-checks-0123456789abcdef",
+        "exit 1",
+        "echo 'a b'",
+        AMP_PATCH_BYTES=str(len(patch)),
+        AMP_CONFIG="read",
+    )
+
+    assert done == (0, "")
+    assert (lite_box.work / "new.txt").read_text() == "new\n"
+    assert not (lite_box.work / MICROBOX_POLICY).exists()
+    ours = {
+        file.name: file.read_text()
+        for file in (lite_box.work / ".amp-checks-0123456789abcdef").iterdir()
+    }
+    assert ours == {
+        "0": "exit 1",
+        "1": "echo 'a b'",
+        "report": "",
+        "policy": "# the repository's\n",
+    }
+
+
+def test_lite_modes_check_box_refuses_a_patch_that_leads_out_of_the_workspace(
+    lite_box: LiteBox, repo: Path, tmp_path: Path
+) -> None:
+    start = pack(repo, "HEAD", tmp_path / "w.bundle")
+    patch = added("../out.txt", "new").encode()
+    stdin = tmp_path / "stdin"
+    stdin.write_bytes(patch + (tmp_path / "w.bundle").read_bytes())
+
+    code, stderr = lite_box.prepare(
+        stdin, start, ".amp-checks-0123456789abcdef", "true", AMP_PATCH_BYTES=str(len(patch))
+    )
+
+    assert code != 0
+    assert "invalid path" in stderr
+    assert not (lite_box.work.parent / "out.txt").exists()
 
 
 def test_lite_modes_box_gives_up_a_bundle_that_takes_too_long(

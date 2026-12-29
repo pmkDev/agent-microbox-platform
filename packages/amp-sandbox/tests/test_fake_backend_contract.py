@@ -37,12 +37,13 @@ from amp_sandbox.testing.contract import (
 )
 from amp_sandbox.testing.packages_contract import (
     INICONFIG_URL,
-    PackageHashes,
+    STAND_IN_HASHES,
     PackagesContract,
     config,
     rust_project,
+    stand_in_registry,
 )
-from amp_sandbox.testing.registry import STAND_INS, Answer, Registry, archive, integrity, sha256
+from amp_sandbox.testing.registry import Answer, Registry, archive, sha256
 
 
 class TestFakeBackend(RepositoryConfigContract):
@@ -122,24 +123,11 @@ def stand_in(directories: pytest.TempPathFactory, version: str) -> Path:
 class TestFakeBackendPackages(PackagesContract):
     """With the real pip, npm and cargo of this machine, and a registry on it."""
 
-    packages = PackageHashes(
-        iniconfig=sha256(STAND_INS["iniconfig"]),
-        ms=integrity(STAND_INS["ms"]),
-        esbuild=integrity(STAND_INS["esbuild"]),
-        itoa=sha256(STAND_INS["itoa"]),
-    )
+    packages = STAND_IN_HASHES
 
     @pytest.fixture
     def registry(self, tmp_path_factory: pytest.TempPathFactory) -> Iterator[Registry]:
-        with Registry(tmp_path_factory.mktemp("registry")).serving() as registry:
-            registry.answers = {
-                INICONFIG_URL: Answer(STAND_INS["iniconfig"]),
-                "https://registry.npmjs.org/ms/-/ms-2.1.3.tgz": Answer(STAND_INS["ms"]),
-                "https://registry.npmjs.org/esbuild/-/esbuild-0.8.57.tgz": Answer(
-                    STAND_INS["esbuild"]
-                ),
-                "https://static.crates.io/crates/itoa/itoa-1.0.19.crate": Answer(STAND_INS["itoa"]),
-            }
+        with stand_in_registry(tmp_path_factory.mktemp("registry")) as registry:
             yield registry
 
     @pytest.fixture

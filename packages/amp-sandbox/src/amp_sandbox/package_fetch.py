@@ -7,7 +7,7 @@ package manager runs and no archive is opened, so nothing of a package can run h
 
 :class:`HttpsDownloads` is the way out: HTTPS to the hosts of
 :data:`amp_sandbox.lockfiles.HOSTS`, at public addresses, without following a redirect. It uses
-no proxy and no credential, whatever its environment says. In full mode this runs in a pod of
+no proxy and no credential, whatever its environment says. In both modes this runs in a pod of
 its own (:func:`run_fetch`, ``amp-microvm-runner fetch``), whose NetworkPolicy is what really bounds
 it; the rules here give the same in a message that a person understands.
 

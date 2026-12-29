@@ -26,7 +26,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import BinaryIO
 
-from amp_sandbox.microvm import PACKAGE_CACHE_NAME
+from amp_sandbox.handover import PACKAGE_CACHE_NAME
 from amp_sandbox.workspace import BundleError, bundle_commit, remove_directory
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import ClientDisconnect
@@ -61,9 +61,9 @@ def _unknown(repository_id: str) -> RefusedError:
 
 class Repositories:
     """The repositories in ``directory``, the hand-over storage, each for ``ttl_s`` until a
-    run claims it. The microVM backend keeps its sandboxes' workspaces in the same directory
-    (:class:`amp_sandbox.microvm.HandoverDirectory`); :meth:`clear` deletes those too, so it
-    is only for the service's start and end."""
+    run claims it. The backends keep runs' packages in the same directory, and the microVM backend
+    its sandboxes' workspaces (:class:`amp_sandbox.handover.HandoverDirectory`); :meth:`clear`
+    deletes those too, so it is only for the service's start and end."""
 
     def __init__(self, directory: Path, max_bytes: int, ttl_s: float = REPOSITORY_TTL_S) -> None:
         self._directory = directory

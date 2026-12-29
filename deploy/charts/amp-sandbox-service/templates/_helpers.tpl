@@ -40,3 +40,9 @@ privileged: false
 capabilities:
   drop: ["ALL"]
 {{- end -}}
+
+{{/* Whether the backend starts Jobs in the run namespace: the microVM backend its runs, and
+both that serve real repositories the package fetch (ADR-0020). */}}
+{{- define "amp-sandbox-service.startsJobs" -}}
+{{- or (eq .Values.backend "microvm") (eq .Values.backend "container") -}}
+{{- end }}

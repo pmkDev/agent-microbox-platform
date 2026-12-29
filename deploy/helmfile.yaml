@@ -45,6 +45,9 @@ environments:
         microvm:
           enabled: false
           kvmGroup: 0
+        # Lite mode's package fetch: whether this machine's kernel has AppArmor (./setup looks).
+        packageFetch:
+          apparmor: true
         # The key proxy's upstream (./setup --upstream): mock, or Ollama on the host at the
         # gateway address of k3s's pod-network bridge. ./setup passes it as a state values
         # file.

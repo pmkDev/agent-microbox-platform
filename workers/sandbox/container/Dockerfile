@@ -47,7 +47,29 @@ RUN set -eux; \
     chmod 0755 /out/claude; \
     test "$(/out/claude --version | cut -d' ' -f1)" = "${CLAUDE_CODE_VERSION}"
 
+# The toolchains a repository can name (.amp.toml, ADR-0021): agent-microbox's own bundles, by
+# the digests that its release MICROBOX_RELEASE pins (images/toolchain-digests.json there), as in
+# full mode. ./setup checks their signatures before it builds this image (deploy/lite.sh). They
+# change with agent-microbox's release only: raise that and the digests together
+# (packages/amp-sandbox/tests/test_microbox_pin.py).
+# MICROBOX_RELEASE=v0.3.0
+FROM ghcr.io/pmkdev/microbox-toolchain-node@sha256:3a026aaf976216db68a760cdce79b60eb280088ee85066343d35ec948d47b4b4 AS toolchain-node
+FROM ghcr.io/pmkdev/microbox-toolchain-python@sha256:86aa5932a2a0271a5cffea4a8c7e8da8496b0702b3a4de008dc5fe870f25d43f AS toolchain-python
+FROM ghcr.io/pmkdev/microbox-toolchain-rust@sha256:61b0eba8e35d50a0d5e80a44c61e90a2c586b04649e0fe9331e9a931a999a72b AS toolchain-rust
+
+# As microbox copies them into a box: root's, nobody else can write them, nothing is set-id.
+# Closed: amp-sandbox-prepare opens the ones that the run's repository names.
+FROM scripted AS toolchains
+RUN install -d -m 0755 /opt/microbox /opt/microbox/toolchains \
+    && install -d -m 0700 /opt/microbox/toolchains/node /opt/microbox/toolchains/python \
+        /opt/microbox/toolchains/rust
+COPY --from=toolchain-node --chown=0:0 / /opt/microbox/toolchains/node/22.24.0/
+COPY --from=toolchain-python --chown=0:0 / /opt/microbox/toolchains/python/3.13.18/
+COPY --from=toolchain-rust --chown=0:0 / /opt/microbox/toolchains/rust/1.97.0/
+RUN chmod -R u-s,g-s,go-w /opt/microbox/toolchains
+
 FROM scripted AS claude
+COPY --from=toolchains /opt/microbox/ /opt/microbox/
 COPY --from=claude-code /out/ /usr/local/lib/node_modules/@anthropic-ai/claude-code-linux-x64/
 RUN ln -s ../lib/node_modules/@anthropic-ai/claude-code-linux-x64/claude /usr/local/bin/claude \
     && install -d -m 0755 /etc/claude-code
