@@ -1,12 +1,14 @@
 """Deleting a directory of the hand-over storage (T1). What a package fetch leaves there can be
 anything: its pod parses what the internet sends, and may have been taken over."""
 
+import errno
 import os
 import resource
 import tracemalloc
 from collections.abc import Generator
 from contextlib import contextmanager
 from pathlib import Path
+from typing import Any
 
 import pytest
 from amp_sandbox.workspace import remove_directory
@@ -17,7 +19,7 @@ NAME = "d" * 250
 
 def nest(directory: Path, levels: int) -> None:
     """Directories inside each other, with a file in the innermost."""
-    directory.mkdir(exist_ok=True)
+    directory.mkdir(parents=True, exist_ok=True)
     here = os.open(directory, os.O_RDONLY)
     for _ in range(levels):
         os.mkdir(NAME, dir_fd=here)
@@ -43,7 +45,7 @@ def test_deep_directories_take_only_a_few_open_files(tmp_path: Path) -> None:
     # The limit is on the number of a new descriptor, so it starts at the highest one in use.
     highest = max(int(number) for number in os.listdir("/proc/self/fd"))
 
-    with open_files_limited_to(highest + 10):
+    with open_files_limited_to(highest + 30):
         remove_directory(tmp_path / "left")
 
     assert list(tmp_path.iterdir()) == []
@@ -75,6 +77,42 @@ def test_a_directory_with_very_many_names_is_deleted(tmp_path: Path) -> None:
     assert list(tmp_path.iterdir()) == []
 
 
+def test_a_full_disk_does_not_keep_deep_directories(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for branch in range(5):
+        nest(tmp_path / "left" / f"{branch}", 30)
+    rename, refused = os.rename, list[str]()
+
+    def rename_with_little_room(source: str, target: str, **where: int) -> None:
+        # The directories that are deleted meanwhile make room.
+        if len(refused) < 3:
+            refused.append(source)
+            raise OSError(errno.ENOSPC, "No space left on device")
+        rename(source, target, **where)
+
+    monkeypatch.setattr(os, "rename", rename_with_little_room)
+
+    remove_directory(tmp_path / "left")
+
+    assert refused
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_it_ends_with_the_reason_when_nothing_can_be_deleted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    nest(tmp_path / "left", 30)
+
+    def no_room(*_args: Any, **_kwargs: Any) -> None:
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(os, "rename", no_room)
+
+    with pytest.raises(OSError, match="No space left"):
+        remove_directory(tmp_path / "left")
+
+
 def test_everything_in_it_is_deleted_and_nothing_outside(tmp_path: Path) -> None:
     outside = tmp_path / "outside"
     outside.mkdir()
@@ -102,6 +140,31 @@ def test_a_link_in_its_place_is_not_followed(tmp_path: Path) -> None:
 
     with pytest.raises(NotADirectoryError):
         remove_directory(tmp_path / "link")
+
+    assert (outside / "kept").read_bytes() == b"kept"
+
+
+def test_a_link_that_takes_the_place_of_a_directory_meanwhile_is_not_followed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "kept").write_bytes(b"kept")
+    (tmp_path / "left" / "inner" / "deep").mkdir(parents=True)
+    rmdir = os.rmdir
+
+    def replace_after_rmdir(path: Path | str, *, dir_fd: int | None = None) -> None:
+        try:
+            rmdir(path, dir_fd=dir_fd)
+        finally:
+            if path == "inner":
+                (tmp_path / "left" / "inner").rename(tmp_path / "moved")
+                (tmp_path / "left" / "inner").symlink_to(outside)
+
+    monkeypatch.setattr(os, "rmdir", replace_after_rmdir)
+
+    with pytest.raises(NotADirectoryError):
+        remove_directory(tmp_path / "left")
 
     assert (outside / "kept").read_bytes() == b"kept"
 

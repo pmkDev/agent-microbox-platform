@@ -21,7 +21,6 @@ The commit keeps its id although its parents are missing: it is listed in git's 
 
 import contextlib
 import errno
-import itertools
 import math
 import os
 import re
@@ -369,54 +368,77 @@ def remove_directory(directory: Path) -> None:
     """Delete a directory of the hand-over storage, if it is there. Raises OSError.
 
     A package fetch that was taken over can leave directories thousands of levels deep, and
-    ``shutil.rmtree`` keeps an open file and the full path for each level. So this goes down one
-    level only: what lies deeper is moved up to the top first, each directory once."""
-    with contextlib.suppress(FileNotFoundError):
-        if _remove_if_empty(directory):
-            return
-        prefix, moved = f".deleting-{secrets.token_hex(8)}-", itertools.count()
-        with _opened(directory) as top:
-            # Again until nothing is left: a listing need not show what was moved meanwhile.
-            while found := _unlink_all_but_directories(top):
-                for name in found:
-                    if _remove_if_empty(name, top):
-                        continue
-                    with _opened(name, top) as inner:
-                        while deeper := _unlink_all_but_directories(inner):
-                            for child in deeper:
-                                if not _remove_if_empty(child, inner):
-                                    target = f"{prefix}{next(moved)}"
-                                    os.rename(child, target, src_dir_fd=inner, dst_dir_fd=top)
-                    os.rmdir(name, dir_fd=top)
-        directory.rmdir()
+    ``shutil.rmtree`` keeps an open file and the full path for each level."""
+    while not _remove_if_empty(directory):
+        with contextlib.suppress(FileNotFoundError), _opened(directory) as top:
+            _Emptying(top).run()
 
 
-#: How many names of a directory are looked at together. It can hold any number.
-_NAMES_AT_ONCE = 1000
+class _Emptying:
+    """Empties the open directory ``top`` with a few open files, however deep it is: what lies
+    deeper than ``_LEVELS`` is moved up to the top, and emptied from there."""
 
+    _LEVELS = 10
 
-def _unlink_all_but_directories(directory: int) -> list[str]:
-    """Deletes the files, links and so on among the next names in the open ``directory``, and
-    returns the directories among them. Nothing only if it is empty."""
-    while True:
+    def __init__(self, top: int) -> None:
+        self._top = top
+        self._prefix = f".deleting-{secrets.token_hex(8)}-"
+        self._moved = 0
+        self._deleted = 0
+        self._not_moved: OSError | None = None
+
+    def run(self) -> None:
+        self._empty(self._top, self._LEVELS)
+        # By name, because listing the top again and again takes long when it held many files.
+        emptied = 0
+        while emptied < self._moved:
+            self._remove(f"{self._prefix}{emptied}", self._top, self._LEVELS)
+            emptied += 1
+        # On a full disk there may be no room for another name at the top. What was deleted or
+        # moved made some, so the caller's next try gets further.
+        if self._not_moved is not None and self._deleted + self._moved == 0:
+            raise self._not_moved
+
+    def _empty(self, directory: int, levels: int) -> None:
         with os.scandir(directory) as entries:
-            found = [
-                (entry.name, entry.is_dir(follow_symlinks=False))
-                for entry in itertools.islice(entries, _NAMES_AT_ONCE)
-            ]
-        for name, is_directory in found:
-            if not is_directory:
-                os.unlink(name, dir_fd=directory)
-        directories = [name for name, is_directory in found if is_directory]
-        if directories or not found:
-            return directories
+            for entry in entries:
+                if not entry.is_dir(follow_symlinks=False):
+                    with contextlib.suppress(FileNotFoundError):
+                        os.unlink(entry.name, dir_fd=directory)
+                    self._deleted += 1
+                elif not entry.name.startswith(self._prefix):
+                    self._remove(entry.name, directory, levels)
+
+    def _remove(self, name: str, parent: int, levels: int) -> None:
+        if not _remove_if_empty(name, parent):
+            if levels == 0:
+                self._move_up(name, parent)
+                return
+            with contextlib.suppress(FileNotFoundError), _opened(name, parent) as directory:
+                self._empty(directory, levels - 1)
+            if not _remove_if_empty(name, parent):
+                return  # something in it could not be moved
+        self._deleted += 1
+
+    def _move_up(self, name: str, parent: int) -> None:
+        target = f"{self._prefix}{self._moved}"
+        try:
+            os.rename(name, target, src_dir_fd=parent, dst_dir_fd=self._top)
+        except OSError as error:
+            if error.errno not in (errno.ENOSPC, errno.EDQUOT):
+                raise
+            self._not_moved = error
+        else:
+            self._moved += 1
 
 
 def _remove_if_empty(directory: Path | str, parent: int | None = None) -> bool:
-    """Whether it was empty, and is deleted. An empty one can be the kubelet's, made for a pod
-    whose workspace was already gone: it is root's, so it can be deleted but not looked into."""
+    """Whether it is gone now. An empty one can be the kubelet's, made for a pod whose
+    workspace was already gone: it is root's, so it can be deleted but not looked into."""
     try:
         os.rmdir(directory, dir_fd=parent)
+    except FileNotFoundError:
+        return True
     except OSError as error:
         if error.errno != errno.ENOTEMPTY:
             raise
