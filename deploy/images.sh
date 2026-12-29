@@ -36,12 +36,21 @@ amp_finished_build() {
   done
 }
 
+# The network of the build steps. Lite mode's host firewall (deploy/lite-firewall.sh) closes
+# every private address to Docker's default bridge, also to a build step, and so the DNS server
+# of many machines. Docker's builder offers no other network than the machine's own; build steps
+# get it only while that firewall is in place, whichever mode is being set up.
+amp_build_network() {
+  if amp_sudo iptables -w 10 -S AMP-LITE-FORWARD >/dev/null 2>&1; then echo host; else echo default; fi
+}
+
 # amp_build_images <how many at once> "<name> <dockerfile> <ref>"...: builds the images in
 # parallel and imports each into k3s when it is built. The first build that fails stops
 # the others and setup, with its image's name and the end of its log.
 amp_build_images() {
-  local limit=$1 name dockerfile ref pid status log
+  local limit=$1 name dockerfile ref pid status log network=default
   shift
+  [ $# = 0 ] || network=$(amp_build_network)
   local -A refs=() started=()
   # Also when setup is interrupted or an import fails.
   trap amp_stop_builds EXIT
@@ -52,7 +61,7 @@ amp_build_images() {
       amp_info "building $ref (the first build downloads base images, crates and wheels)"
       # Before the build, so that teardown finds the image however setup ends.
       amp_record_image "$ref"
-      docker build --provenance=false --sbom=false --file "$AMP_ROOT/$dockerfile" --tag "$ref" \
+      docker build --provenance=false --sbom=false --network "$network" --file "$AMP_ROOT/$dockerfile" --tag "$ref" \
         "$AMP_ROOT" >"$AMP_STATE_DIR/build-$name.log" 2>&1 &
       AMP_BUILDS[$!]=$name
       refs[$name]=$ref started[$name]=$SECONDS
