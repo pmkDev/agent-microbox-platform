@@ -21,11 +21,12 @@ The commit keeps its id although its parents are missing: it is listed in git's 
 
 import contextlib
 import errno
+import itertools
 import math
 import os
 import re
+import secrets
 import select
-import shutil
 import signal
 import subprocess
 import tempfile
@@ -365,16 +366,72 @@ def patch_applies(git_dir: Path, commit: str, patch: Path) -> bool:
 
 
 def remove_directory(directory: Path) -> None:
-    """Delete a directory of the hand-over storage, if it is there. Raises OSError."""
+    """Delete a directory of the hand-over storage, if it is there. Raises OSError.
+
+    A package fetch that was taken over can leave directories thousands of levels deep, and
+    ``shutil.rmtree`` keeps an open file and the full path for each level. So this goes down one
+    level only: what lies deeper is moved up to the top first, each directory once."""
     with contextlib.suppress(FileNotFoundError):
-        try:
-            # An empty one can be the kubelet's, made for a pod whose workspace was already
-            # gone: it is root's, so it can be deleted but not looked into.
-            directory.rmdir()
-        except OSError as error:
-            if error.errno != errno.ENOTEMPTY:
-                raise
-            shutil.rmtree(directory)
+        if _remove_if_empty(directory):
+            return
+        prefix, moved = f".deleting-{secrets.token_hex(8)}-", itertools.count()
+        with _opened(directory) as top:
+            # Again until nothing is left: a listing need not show what was moved meanwhile.
+            while found := _unlink_all_but_directories(top):
+                for name in found:
+                    if _remove_if_empty(name, top):
+                        continue
+                    with _opened(name, top) as inner:
+                        while deeper := _unlink_all_but_directories(inner):
+                            for child in deeper:
+                                if not _remove_if_empty(child, inner):
+                                    target = f"{prefix}{next(moved)}"
+                                    os.rename(child, target, src_dir_fd=inner, dst_dir_fd=top)
+                    os.rmdir(name, dir_fd=top)
+        directory.rmdir()
+
+
+#: How many names of a directory are looked at together. It can hold any number.
+_NAMES_AT_ONCE = 1000
+
+
+def _unlink_all_but_directories(directory: int) -> list[str]:
+    """Deletes the files, links and so on among the next names in the open ``directory``, and
+    returns the directories among them. Nothing only if it is empty."""
+    while True:
+        with os.scandir(directory) as entries:
+            found = [
+                (entry.name, entry.is_dir(follow_symlinks=False))
+                for entry in itertools.islice(entries, _NAMES_AT_ONCE)
+            ]
+        for name, is_directory in found:
+            if not is_directory:
+                os.unlink(name, dir_fd=directory)
+        directories = [name for name, is_directory in found if is_directory]
+        if directories or not found:
+            return directories
+
+
+def _remove_if_empty(directory: Path | str, parent: int | None = None) -> bool:
+    """Whether it was empty, and is deleted. An empty one can be the kubelet's, made for a pod
+    whose workspace was already gone: it is root's, so it can be deleted but not looked into."""
+    try:
+        os.rmdir(directory, dir_fd=parent)
+    except OSError as error:
+        if error.errno != errno.ENOTEMPTY:
+            raise
+        return False
+    return True
+
+
+@contextlib.contextmanager
+def _opened(directory: Path | str, parent: int | None = None) -> Generator[int]:
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    descriptor = os.open(directory, flags, dir_fd=parent)
+    try:
+        yield descriptor
+    finally:
+        os.close(descriptor)
 
 
 def _init(git_dir: Path, commit: str, limit: _Limit, work_tree: Path | None = None) -> None:

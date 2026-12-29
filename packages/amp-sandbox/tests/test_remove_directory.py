@@ -65,6 +65,16 @@ def test_deep_directories_take_no_more_memory_than_flat_ones(tmp_path: Path) -> 
     assert peak < 1024 * 1024
 
 
+def test_a_directory_with_very_many_names_is_deleted(tmp_path: Path) -> None:
+    for number in range(2500):
+        (tmp_path / "left" / "inner" / f"{number}" / "deep").mkdir(parents=True)
+        (tmp_path / "left" / "inner" / f"file-{number}").touch()
+
+    remove_directory(tmp_path / "left")
+
+    assert list(tmp_path.iterdir()) == []
+
+
 def test_everything_in_it_is_deleted_and_nothing_outside(tmp_path: Path) -> None:
     outside = tmp_path / "outside"
     outside.mkdir()
