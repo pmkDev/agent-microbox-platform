@@ -224,7 +224,8 @@ def test_a_run_stopped_while_its_packages_are_sent_ends_there_and_its_box_is_des
     with pytest.raises(SandboxGoneError, match="stopped while the packages were sent"):
         backend.start(request)
 
-    assert worker.requests[-1] == "DELETE /v1/sandboxes/ctr-1"
+    # The stub can note the request that was broken off after this one.
+    assert "DELETE /v1/sandboxes/ctr-1" in worker.requests
 
 
 def test_no_box_starts_without_the_packages_that_the_repository_asks_for(
