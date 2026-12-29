@@ -4,7 +4,8 @@
 A directory of the hand-over storage with one file for each package, named by its hash. Only the
 sandbox service writes to it (:class:`PackageCache`). The pod of a package fetch reads it
 (:func:`amp_sandbox.package_fetch.fetch_packages`) and compares each file with the lockfile's
-hash, and the runner does that once more. No run pod and no box sees it.
+hash, and the runner, or in lite mode the service, does that once more. No run pod and no box
+sees it.
 """
 
 import contextlib
@@ -76,8 +77,8 @@ class PackageCache:
 
     def _keep(self, source: Path, entries: dict[str, int]) -> None:
         name, entry = source.name, self._directory / source.name
-        # No link is followed, and no FIFO waits.
-        with open(os.open(source, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as file:
+        # With an opener, so that the descriptor is closed too when this is a directory.
+        with open(source, "rb", opener=_open_what_a_fetch_left) as file:
             found = os.fstat(file.fileno())
             size = found.st_size
             if not stat.S_ISREG(found.st_mode) or size > self._max_bytes:
@@ -115,6 +116,11 @@ class PackageCache:
         """What a service that was killed did not finish."""
         for path in self._directory.glob("partial-*"):
             path.unlink(missing_ok=True)
+
+
+def _open_what_a_fetch_left(path: str, flags: int) -> int:
+    """No link is followed, and no FIFO waits."""
+    return os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK)
 
 
 def _has_the_hash_of_its_name(path: Path, name: str) -> bool:
