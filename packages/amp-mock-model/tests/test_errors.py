@@ -53,6 +53,32 @@ def test_malformed_requests_are_invalid(client: httpx.Client, request_body: dict
     assert_error(client.post("/v1/messages", json=request_body), 400, "invalid_request_error")
 
 
+def test_a_global_cache_entry_after_narrower_content_is_invalid(client: httpx.Client) -> None:
+    """As Anthropic answered Claude Code's call through AMP (#226)."""
+    tool = {"name": "look", "input_schema": {"type": "object"}}
+    prompt = {
+        "type": "text",
+        "text": "Be brief.",
+        "cache_control": {"type": "ephemeral", "scope": "global"},
+    }
+    first = {"type": "text", "text": "You are an agent."}
+
+    for body in (ask("Hi", tools=[tool], system=[prompt]), ask("Hi", system=[first, prompt])):
+        response = client.post("/v1/messages", json=body)
+        assert_error(response, 400, "invalid_request_error")
+        assert "cache_control.scope" in response.json()["error"]["message"]
+    assert client.post("/v1/messages", json=ask("Hi", system=[prompt, first])).is_success
+
+
+def test_a_system_message_is_valid_after_the_first_message(client: httpx.Client) -> None:
+    system = {"role": "system", "content": "The time is noon."}
+    user = {"role": "user", "content": "Hi"}
+
+    assert client.post("/v1/messages", json=ask("", messages=[user, system])).is_success
+    refused = client.post("/v1/messages", json=ask("", messages=[system, user]))
+    assert_error(refused, 400, "invalid_request_error")
+
+
 def test_a_body_that_is_not_json_is_invalid(client: httpx.Client) -> None:
     response = client.post("/v1/messages", content=b"not json")
 

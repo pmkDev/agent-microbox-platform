@@ -85,13 +85,35 @@ def _validate(body: dict[str, Any], *, needs_max_tokens: bool) -> str | None:
         return "messages: at least one message is required"
     for index, item in enumerate(messages):
         message = as_object(item) or {}
-        if message.get("role") not in ("user", "assistant"):
+        # A system message after the first one: what Claude Code sends since 2.1.358.
+        roles = ("user", "assistant") if index == 0 else ("user", "assistant", "system")
+        if message.get("role") not in roles:
             return f"messages.{index}.role: Input should be 'user' or 'assistant'"
         if not isinstance(message.get("content"), str | list):
             return f"messages.{index}.content: Field required"
     if "stream" in body and not isinstance(body["stream"], bool):
         return "stream: Input should be a valid boolean"
+    if _global_after_narrower(body):
+        return (
+            '`cache_control.scope: "global"` is only valid when every preceding block is also'
+            " globally scoped."
+        )
     return None
+
+
+def _global_after_narrower(body: dict[str, Any]) -> bool:
+    """Whether a system block is cached globally after content that is not, tools included.
+
+    Anthropic refused Claude Code's calls through AMP for this (#226).
+    """
+    narrower = bool(as_list(body.get("tools")))
+    for item in as_list(body.get("system")):
+        cache = as_object((as_object(item) or {}).get("cache_control")) or {}
+        if cache.get("scope") != "global":
+            narrower = True
+        elif narrower:
+            return True
+    return False
 
 
 def _last_user_content(body: dict[str, Any]) -> Any:
