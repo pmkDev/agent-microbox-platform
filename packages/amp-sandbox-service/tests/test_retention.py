@@ -150,10 +150,12 @@ def test_a_run_says_when_its_outputs_were_removed(
     started = datetime.now(UTC).replace(microsecond=0)
     with service(run_id=run_id) as client:
         client.post("/v1/runs", json=body)
-        soon(lambda: client.get(f"/v1/runs/{run_id}").json()["outputs_removed_at"])
+        # The run says so before the first output goes, and what its checks printed goes last.
+        checks = f"/v1/runs/{run_id}/outputs/checks"
+        soon(lambda: "output_removed_at" in client.get(checks).text)
         run = client.get(f"/v1/runs/{run_id}").json()
         refusals = [client.get(f"/v1/runs/{run_id}/{path}") for path in REMOVED]
-        [entry, _] = client.get(f"/v1/runs/{run_id}/outputs/checks").text.splitlines()
+        [entry, _] = client.get(checks).text.splitlines()
         never_there = client.get(f"/v1/runs/{run_id}/outputs/nothing")
 
     removed_at = run["outputs_removed_at"]
