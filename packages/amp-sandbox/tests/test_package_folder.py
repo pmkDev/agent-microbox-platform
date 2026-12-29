@@ -1,9 +1,13 @@
 """The folder of prepared packages that a box is given, and what a box says about them (T1)."""
 
 import hashlib
+import os
+import threading
 from pathlib import Path
 
 import pytest
+from amp_sandbox import package_folder
+from amp_sandbox.backend import SandboxGoneError
 from amp_sandbox.lockfiles import LockedPackage
 from amp_sandbox.package_fetch import PackageError
 from amp_sandbox.package_folder import prepare_folder, problem_message
@@ -70,6 +74,42 @@ def test_a_package_that_was_not_fetched_is_named(fetched: Path, tmp_path: Path) 
 
     with pytest.raises(PackageError, match=r"a 1\.0 was not fetched"):
         prepare_folder([WHEEL], ["uv.lock"], fetched, tmp_path / "folder")
+
+
+@pytest.mark.parametrize("kind", ["link", "pipe", "directory"])
+def test_only_a_file_is_taken_from_what_was_fetched(
+    fetched: Path, tmp_path: Path, kind: str
+) -> None:
+    package = fetched / WHEEL.stored_name
+    package.unlink()
+    if kind == "link":
+        # What it names has the right hash, so only the link itself is wrong.
+        (tmp_path / "secret").write_bytes(CONTENT)
+        package.symlink_to(tmp_path / "secret")
+    elif kind == "pipe":
+        os.mkfifo(package)
+    else:
+        package.mkdir()
+
+    with pytest.raises(PackageError, match=r"the fetched a 1\.0 "):
+        prepare_folder([WHEEL], ["uv.lock"], fetched, tmp_path / "folder")
+
+
+def test_a_fetched_file_that_is_too_large_is_not_copied(
+    fetched: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(package_folder, "MAX_BYTES", len(CONTENT) - 1)
+
+    with pytest.raises(PackageError, match="too large"):
+        prepare_folder([WHEEL], ["uv.lock"], fetched, tmp_path / "folder")
+
+
+def test_a_stopped_run_prepares_no_more_packages(fetched: Path, tmp_path: Path) -> None:
+    stopped = threading.Event()
+    stopped.set()
+
+    with pytest.raises(SandboxGoneError):
+        prepare_folder([WHEEL], ["uv.lock"], fetched, tmp_path / "folder", stopped)
 
 
 def test_what_was_fetched_besides_stays_out(fetched: Path, tmp_path: Path) -> None:

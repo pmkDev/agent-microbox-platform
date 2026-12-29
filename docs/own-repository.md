@@ -2,7 +2,7 @@
 
 AMP's own repository has a [repository config](repository-config.md), [`.amp.toml`](../.amp.toml), so that it can be handed to AMP like any other. It names the four lockfiles, Python 3.13.18, Rust 1.97.0 and Node 22.24.0, the checks, and a disk of 10 GiB instead of 5: toolchains, packages and a debug build of the Rust workspace take almost 5 GiB.
 
-It needs full mode. [Lite mode](repository-config.md#lite-mode) refuses a commit with an `.amp.toml`.
+It is tested in full mode only. [Lite mode](repository-config.md#lite-mode) honours the same file, but nobody has run AMP's own checks there.
 
 ## The checks
 
@@ -25,6 +25,8 @@ They run without a model, a network or Docker: `python-lint`, `python-types`, `w
 | `amp eval pii` and `amp eval rag` | The models | Not a check |
 | shellcheck | No toolchain has it | Not a check |
 | `cargo deny`, `pip-audit` | Their advisory databases are online | Not a check |
+| zizmor | A part of its checks is online; CI runs all of it | Not a check |
+| CodeQL | It is not in the box, and its findings go to GitHub | Not a check |
 | Everything that needs KVM or a cluster | A box has neither | Not a check |
 
 `--leave-out=NAME` is this repository's own pytest option ([`conftest.py`](../conftest.py)): it leaves out every test that uses the fixture `NAME` or has `NAME` as a parameter, so a fixture that needs nothing of the kind must not share one of these names. A new test that uses one of these fixtures is left out without a change to `.amp.toml`. A new test that needs a network, Docker or a program that the box does not have fails there, and then belongs in this list. [A test](../packages/amp-sandbox/tests/test_own_repository_config.py) fails when a lockfile is not named, a toolchain differs from what the repository builds with, or a left-out path is gone.

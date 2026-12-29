@@ -12,6 +12,14 @@ from docs/showcase/demo-video-script.md and uploaded as a README attachment (not
 
 AMP is built on [agent-microbox](https://github.com/pmkDev/agent-microbox), which runs one coding agent per task inside a microVM with the box as the only security boundary. AMP adds what running AI features in production needs around it, and every claim below links to a test, an eval or a recorded piece of evidence.
 
+## Status
+
+December 2026: a personal project in active development, not used in production.
+
+- **Works today** ([proof](#what-it-shows-and-the-proof)): the one-command setup, coding agents in microVMs, the RAG agent, PII redaction, evals, monitoring and a [live demo](https://amp-live-demo.philippkoulen.workers.dev) (containers, not microVMs). In full mode an agent also works on a repository of your own with [Python, Rust or Node](docs/repository-config.md), and the platform runs the repository's checks on the patch in a second box.
+- **Still open** in [repository runs](https://github.com/pmkDev/agent-microbox-platform/issues/47): [caching](https://github.com/pmkDev/agent-microbox-platform/issues/63) what every run downloads again today, a lite-mode run of [Claude Code](https://github.com/pmkDev/agent-microbox-platform/issues/65) with a real model (a scripted one is tested), and lite mode for [repositories](https://github.com/pmkDev/agent-microbox-platform/issues/66).
+- **Built on AMP:** the [Agent Microbox Factory](https://github.com/pmkDev/agent-microbox-factory), a separate repository in development. A label on GitHub starts its two factories: one reviews pull requests, one fixes bugs. They have [not yet worked together on a real bug](https://github.com/pmkDev/agent-microbox-factory/issues/14).
+
 ## Highlights
 
 - **No agent ever holds a real key.** Every model call goes through a PII service, which pseudonymizes personal data, and a key proxy, the only component that uses a model credential. Agents see only `dummy-secret-0000`, and so does a developer machine unless you switch on [real Claude](#which-model-answers), whose credential only the key proxy uses.
@@ -181,9 +189,9 @@ uv run --locked amp eval rag
 
 ## Live demo
 
-<!-- LIVE DEMO SLOT: the maintainer adds the demo's URL and one public Langfuse trace of a
-fixed scenario here once it is deployed (docs/live-demo.md). -->
-Lite mode on Cloudflare, with four fixed scenarios behind buttons: (a) forbidden host, (b) key hunt, (c) your text through the PII service and Claude Haiku 5.5, (d) a coding task. It runs containers, not microVMs, behind Turnstile, per-visitor limits, a $1 daily model budget and a kill switch that trips itself ([docs/live-demo.md](docs/live-demo.md)).
+<!-- LIVE DEMO SLOT: the maintainer adds one public Langfuse trace of a fixed scenario here
+(docs/live-demo.md). -->
+**[Try the live demo](https://amp-live-demo.philippkoulen.workers.dev)**: lite mode on Cloudflare, with four fixed scenarios behind buttons: (a) forbidden host, (b) key hunt, (c) your text through the PII service and Claude Haiku 5.5, (d) a coding task. It runs containers, not microVMs, behind Turnstile, per-visitor limits, a $1 daily model budget and a kill switch that trips itself ([docs/live-demo.md](docs/live-demo.md)).
 
 ![The live demo's page, rendered with the tests' fakes behind it](docs/evidence/live-demo/page.png)
 
@@ -219,7 +227,7 @@ AMP is a personal project, designed and decided by its maintainer and implemente
 
 ## Documentation
 
-[Spec](docs/spec/) · [Setup](docs/setup.md) · [Limits](docs/limits.md) · [Evidence](docs/evidence/README.md) · [Evals](docs/evals.md) · [microVM backend](docs/microvm-backend.md) · [Container backend](docs/container-backend.md) · [Sandbox service](docs/sandbox-service.md) · [Run interface](docs/run-interface.md) · [Repository config](docs/repository-config.md) · [Live demo](docs/live-demo.md) · [CI evidence](docs/ci-evidence.md) · [Real Claude](docs/real-claude.md) · [Decisions](docs/adr/) · [Security](SECURITY.md)
+[Spec](docs/spec/) · [Setup](docs/setup.md) · [Limits](docs/limits.md) · [Evidence](docs/evidence/README.md) · [Evals](docs/evals.md) · [microVM backend](docs/microvm-backend.md) · [Container backend](docs/container-backend.md) · [Sandbox service](docs/sandbox-service.md) · [Run interface](docs/run-interface.md) · [Repository config](docs/repository-config.md) · [Live demo](docs/live-demo.md) · [CI evidence](docs/ci-evidence.md) · [Real Claude](docs/real-claude.md) · [Decisions](docs/adr/) · [Regulated companies](docs/regulated-companies.md) · [Security](SECURITY.md) · [Contributing](CONTRIBUTING.md)
 
 ## License
 

@@ -1,14 +1,31 @@
-#!/bin/sh
-# amp-sandbox-diff <base commit>
+#!/bin/bash
+# amp-sandbox-diff <base commit> <max bytes>
 #
 # Run by the Worker as root after the agent exited 0 and every agent process is gone:
-# `git diff --binary` of everything in the workspace against the base commit. External
-# diff drivers and text conversion are off, and the repository configuration is root's,
-# so nothing the agent wrote runs here.
-set -eu
+# `git diff --binary` of the workspace against the base commit, without what the workspace's
+# .gitignore files leave out, as microbox does it: installed packages, a build's files. It ends
+# after <max bytes>. External diff drivers and text conversion are off, and the repository
+# configuration is root's, so nothing the agent wrote runs here. The Worker ends it when it takes
+# too long.
+set -euo pipefail
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
-base=$1
+base=$1 max=$2
 g() { git -c core.hooksPath=/dev/null -c core.fsmonitor=false --git-dir=/opt/amp/baseline.git \
   --work-tree=/workspace "$@"; }
-g add --all --force -- .
-g diff --cached --binary --no-ext-diff --no-textconv "$base"
+# For a submodule that the index knows, git runs `git status` in it, with the configuration that
+# the agent gave it, and that can name programs. So the index forgets each one that is a
+# repository now; `add` then takes it as a new one, of which it reads the commit only.
+# Paths are relative, as git's own are: a longer one would be too long for the test, not for git.
+cd /workspace
+g read-tree "$base"
+g ls-files -z --format='%(objectmode) %(path)' | sed -zn 's/^160000 //p' |
+  while IFS= read -r -d '' path; do
+    if [ -e "$path/.git" ] || [ -L "$path/.git" ]; then printf '%s\0' "$path"; fi
+  done | g update-index -z --force-remove --stdin
+# git never adds a pipe, but would wait forever for one that is called .gitignore.
+find . -type p -delete
+g add --all -- .
+status=0
+g diff --cached --binary --no-ext-diff --no-textconv --ignore-submodules=none "$base" | head -c "$max" || status=$?
+# 141: `head` had enough and git could not go on writing.
+[ "$status" = 0 ] || [ "$status" = 141 ]

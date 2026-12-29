@@ -14,8 +14,8 @@
 #   PII service           -> key proxy, its Redis, the API server (and Langfuse's web server
 #                            with monitoring); not the mock, not the sandbox service, not out
 #   sandbox service       -> the PII service, for the runs' logs, and what its backend needs
-#                            (the API server in full mode); not the PII service's Redis, not
-#                            the key proxy, not out
+#                            (the API server in full and in lite mode); not the PII
+#                            service's Redis, not the key proxy, not out
 #   key proxy             -> its upstream (the mock, Ollama on the host, or with real Claude
 #                            HTTPS to public addresses) only
 #   RAG agent             -> the PII service and its Postgres (and Langfuse's web server
@@ -104,7 +104,7 @@ pii_metrics=amp-pii-service.amp.svc:9090
 exporter_metrics=amp-exporter.amp.svc:9464
 rag_metrics=amp-rag-agent.amp.svc:9090
 failures=0
-# The API server, which only the microVM backend needs.
+# The API server, which the microVM and the container backend need.
 api_from_sandbox=closed
 if [ "$("${kubectl[@]}" get deployment amp-sandbox-service --namespace amp \
   --output jsonpath='{.spec.template.spec.automountServiceAccountToken}')" = true ]; then
@@ -225,10 +225,10 @@ if "${kubectl[@]}" get configmap amp-forwarder --namespace amp-runs >/dev/null 2
   probe probe-check-pod amp-runs app.kubernetes.io/component=check,app.kubernetes.io/name=amp-microvm-run \
     "$pii=closed" "$outside=open" "$outside_http=closed" "$key_proxy=closed" "$mock=closed" "$redis=closed" \
     "$sandbox=closed" "$api=closed" ${ollama[@]+"${ollama[@]}"}
-  probe probe-package-fetch amp-runs app.kubernetes.io/component=package-fetch,app.kubernetes.io/name=amp-package-fetch \
-    "$outside=open" "$outside_http=closed" "$pii=closed" "$key_proxy=closed" "$mock=closed" "$redis=closed" \
-    "$postgres=closed" "$sandbox=closed" "$api=closed" "$api_service=closed" "$metadata=closed" ${ollama[@]+"${ollama[@]}"}
 fi
+probe probe-package-fetch amp-runs app.kubernetes.io/component=package-fetch,app.kubernetes.io/name=amp-package-fetch \
+  "$outside=open" "$outside_http=closed" "$pii=closed" "$key_proxy=closed" "$mock=closed" "$redis=closed" \
+  "$postgres=closed" "$sandbox=closed" "$api=closed" "$api_service=closed" "$metadata=closed" ${ollama[@]+"${ollama[@]}"}
 probe probe-runs-unlabelled amp-runs app.kubernetes.io/component=other \
   "$pii=closed" "$key_proxy=closed"
 probe probe-as-pii-service amp app.kubernetes.io/name=amp-pii-service,app.kubernetes.io/instance=amp-pii-service \

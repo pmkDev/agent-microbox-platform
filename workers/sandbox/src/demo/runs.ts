@@ -5,7 +5,7 @@
 // its alarm. Pure: the node tests check it with a fake sandbox and gate.
 
 import type { ExecOutcome } from "../events.ts";
-import type { AgentSpec } from "../protocol.ts";
+import type { StartRequest } from "../protocol.ts";
 import { fromBase64 } from "../protocol.ts";
 import { type RunOutputs, type SandboxScenarioId, type ScenarioResult, SCRIPTED_AGENT, WALL_CLOCK_LIMIT_MS, checkOutcome, taskOf } from "./catalog.ts";
 import type { Turn } from "./gate.ts";
@@ -42,7 +42,7 @@ type Outcome<T> = { ok: true; value: T } | { ok: false; error: string; message: 
 export interface SandboxApi {
   start(
     sandbox: string,
-    request: { runId: string; baseCommit: string; task: string; agent: AgentSpec; bundle: Uint8Array },
+    request: StartRequest,
     containerImage: string,
   ): Promise<Outcome<null>>;
   exec(wallClockLimitMs: number): Promise<Outcome<ExecOutcome>>;
@@ -107,6 +107,9 @@ export async function runScenario(sandbox: SandboxApi, record: RunRecord): Promi
         baseCommit: SCENARIO_BASE_COMMIT,
         task: taskOf(record.scenario),
         agent: SCRIPTED_AGENT,
+        config: { toolchains: [], limits: [] },
+        check: null,
+        problem: null,
         bundle: fromBase64(SCENARIO_BUNDLE_BASE64),
       },
       SANDBOX_IMAGE,

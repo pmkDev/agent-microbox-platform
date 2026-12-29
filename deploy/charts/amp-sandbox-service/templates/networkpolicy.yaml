@@ -2,8 +2,8 @@
 # NetworkPolicies. So it gets no ingress. It reaches the PII service, where it collects its
 # runs' logs, and what its backend needs: nothing with the fake one (only amp-base's DNS);
 # the Worker on the node, and only that address and port, with the container backend; the API
-# server, where it creates and watches the run Jobs, with the microVM backend. The run pods
-# are never called.
+# server, where it creates and watches its Jobs, with the container and the microVM backend. The
+# Jobs' pods are never called.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -24,7 +24,8 @@ spec:
         - ipBlock: {cidr: {{ printf "%s/32" .Values.worker.address | quote }}}
       ports:
         - {protocol: TCP, port: {{ .Values.worker.port }}}
-    {{- else if eq .Values.backend "microvm" }}
+    {{- end }}
+    {{- if eq (include "amp-sandbox-service.startsJobs" .) "true" }}
     {{- range required "kubeApiServer.endpoints is set by ./setup" .Values.kubeApiServer.endpoints }}
     - to:
         - ipBlock: {cidr: {{ printf "%s/32" .address }}}

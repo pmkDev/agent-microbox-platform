@@ -20,7 +20,8 @@ fails; nothing is skipped.
   ``microbox-base``) and a run limit that covers box setup (the backend's limit includes it).
 - ``TestPackages``: a repository's locked packages for Python, Node and Rust, fetched from the
   public registries by a pod of their own and used offline by the agent and the checks; an
-  install script whose call is denied; a wrong hash; and a run that ends for a missing package.
+  install script whose call is denied; a wrong hash; a run that ends for a missing package; and
+  a second fetch that downloads nothing again.
 - ``TestRepositoryConfig``: several toolchains in one box, each building something, the
   raised limits as the box itself sees them, and the agent definition's model.
 - ``TestRunPod``: what only this backend has: microbox's UID differs from the guest agent
@@ -55,6 +56,7 @@ import dataclasses
 import hashlib
 import io
 import json
+import logging
 import os
 import random
 import re
@@ -98,8 +100,13 @@ from amp_sandbox.backend import (
     SandboxGoneError,
     SandboxId,
 )
+from amp_sandbox.handover import PACKAGE_CACHE_NAME
 from amp_sandbox.kubernetes import KubernetesApi
-from amp_sandbox.microvm import MicroVMBackend, MicroVMConfig, RunnerReport
+from amp_sandbox.microvm import (
+    MicroVMBackend,
+    MicroVMConfig,
+    RunnerReport,
+)
 from amp_sandbox.microvm_runner import BUNDLE_NAME, PATCH_NAME, STOP_NAME
 from amp_sandbox.repository_config import CONFIG_NAME
 from amp_sandbox.run import execute_run, open_sandbox, with_packages
@@ -191,7 +198,7 @@ def api() -> Generator[KubernetesApi]:
 
 
 @pytest.fixture(scope="session")
-def config(api: KubernetesApi) -> MicroVMConfig:
+def config(api: KubernetesApi) -> Generator[MicroVMConfig]:
     namespace, name, key = CONFIG_MAP
     answer = api.call("GET", f"/api/v1/namespaces/{namespace}/configmaps/{name}")
     if answer.status != 200:
@@ -208,7 +215,9 @@ def config(api: KubernetesApi) -> MicroVMConfig:
             f"T2 cannot run: no node offers {deployed.kvm_resource} (/dev/kvm through the KVM"
             " device plugin)"
         )
-    return deployed.with_owner(f"amp-t2-{uuid.uuid4().hex[:8]}")
+    yield deployed.with_owner(f"amp-t2-{uuid.uuid4().hex[:8]}")
+    # It outlives the runs, but not these tests: what is then left was forgotten by a run.
+    ServicesStorage().empty_package_cache()
 
 
 class ServicesStorage:
@@ -221,13 +230,21 @@ class ServicesStorage:
         "shutil.copyfileobj(sys.stdin.buffer, os.fdopen(file, 'wb'))"
     )
     _PLACE_LOCKFILES = (
-        "import json, pathlib, sys; from amp_sandbox.microvm import HandoverDirectory; "
+        "import json, pathlib, sys; from amp_sandbox.handover import HandoverDirectory; "
         "sent = json.load(sys.stdin); path = pathlib.Path(sys.argv[1]); "
         "files = {name: text.encode() for name, text in sent['lockfiles'].items()}; "
         "HandoverDirectory(path.parent).place_lockfiles(path.name, files, sent['toolchains'])"
     )
+    _KEEP_PACKAGES = (
+        "import pathlib, sys; from amp_sandbox.handover import HandoverDirectory; "
+        "path = pathlib.Path(sys.argv[1]); HandoverDirectory(path.parent).keep_packages(path.name)"
+    )
     _REMOVE = "import shutil, sys; shutil.rmtree(sys.argv[1], ignore_errors=True)"
     _LIST = "import os, sys; print(*sorted(os.listdir(sys.argv[1])))"
+    _DAMAGE_ONE = (
+        "import pathlib, sys; file = min(pathlib.Path(sys.argv[1]).iterdir()); "
+        "content = bytearray(file.read_bytes()); content[0] ^= 1; file.write_bytes(content)"
+    )
 
     def _python(self, script: str, path: str, stdin: Path | None = None) -> str:
         with open(stdin or os.devnull, "rb") as source:
@@ -259,18 +276,32 @@ class ServicesStorage:
             path = f"{self.DIRECTORY}/{packages}"
             self._python(self._PLACE_LOCKFILES, path, Path(request.name))
 
+    def keep_packages(self, packages: PackagesId) -> None:
+        self._python(self._KEEP_PACKAGES, f"{self.DIRECTORY}/{packages}")
+
+    def empty_package_cache(self) -> None:
+        self._python(self._REMOVE, f"{self.DIRECTORY}/{PACKAGE_CACHE_NAME}")
+
+    def damage_a_cached_package(self) -> None:
+        self._python(self._DAMAGE_ONE, f"{self.DIRECTORY}/{PACKAGE_CACHE_NAME}")
+
     def stop(self, sandbox: SandboxId) -> None:
         self._python(self._PLACE, f"{self.DIRECTORY}/{sandbox}/{STOP_NAME}")
 
     def remove(self, name: SandboxId | PackagesId) -> None:
         self._python(self._REMOVE, f"{self.DIRECTORY}/{name}")
 
+    def fetched(self, packages: PackagesId) -> Path:
+        raise NotImplementedError("the storage is in the cluster")
+
     @property
     def scratch(self) -> Path | None:
         return None  # The objects are read on this machine.
 
     def names(self) -> list[str]:
-        return self._python(self._LIST, self.DIRECTORY).split()
+        """What runs have there: not the package cache, which outlives them."""
+        names = self._python(self._LIST, self.DIRECTORY).split()
+        return [name for name in names if name != PACKAGE_CACHE_NAME]
 
 
 def backend_for(api: KubernetesApi, config: MicroVMConfig, limit_s: float) -> MicroVMBackend:
@@ -324,6 +355,39 @@ class TestPackages(PackagesContract):
 
         assert backend.live() == frozenset()
         assert fetch not in ServicesStorage().names()
+
+    def test_a_second_fetch_downloads_nothing_again_but_what_was_changed_in_the_cache(
+        self,
+        backend: MicroVMBackend,
+        caplog: pytest.LogCaptureFixture,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        # AMP's own repository: some hundred packages, as a real project has.
+        workspace = Workspace(REPOSITORY.as_uri(), git(REPOSITORY, "rev-parse", "HEAD").strip())
+        storage = ServicesStorage()
+        storage.empty_package_cache()
+        caplog.set_level(logging.INFO, "amp_sandbox.package_pods")
+
+        def fetch() -> tuple[int, int]:
+            caplog.clear()
+            self.fetch_only(backend, self.request(workspace, "true"))
+            said = re.search(
+                r"(\d+) packages, (\d+) of them from the package cache, in ([0-9.]+) s", caplog.text
+            )
+            assert said is not None, caplog.text
+            with capsys.disabled():
+                print(f"\n{said[0]}", end=" ")  # for docs/limits.md
+            return int(said[1]), int(said[2])
+
+        packages, cached = fetch()
+        assert packages > 100
+        assert cached == 0
+        # Two lockfiles can name the same file, which is then fetched once.
+        _, all_of_them = fetch()
+        assert all_of_them > 100
+        storage.damage_a_cached_package()
+        assert fetch() == (packages, all_of_them - 1)
+        assert fetch() == (packages, all_of_them)
 
     @staticmethod
     def fetch_only(backend: MicroVMBackend, request: RunRequest) -> None:
@@ -722,8 +786,27 @@ def run_repository(
     out, err = io.StringIO(), io.StringIO()
     command = ["--url", url, "run", "--agent", agent, "--repository", str(repository)]
     code = amp([*command, "--task", task, *options], out=out, err=err)
-    assert code == 0, (out.getvalue(), err.getvalue())
+    if code != 0:
+        # pytest would cut it in the middle, where the reason is.
+        pytest.fail(f"{out.getvalue()}\n{err.getvalue()}\n{failed_checks(url, out.getvalue())}")
     return cast(dict[str, Any], json.loads(out.getvalue())), err.getvalue()
+
+
+def failed_checks(url: str, said: str) -> str:
+    """The end of what each check that did not pass has printed."""
+    try:
+        run_id = json.loads(said)["run_id"]
+    except (ValueError, KeyError):
+        return "the command named no run"
+    answer = httpx2.get(f"{url}/v1/runs/{run_id}/outputs/checks", timeout=60)
+    if answer.status_code != 200:
+        return answer.text
+    checks = [json.loads(line) for line in answer.text.splitlines()]
+    return "\n".join(
+        f"== {check['name']}: {check['result']}\n{check['output'][-8000:]}"
+        for check in checks
+        if check["result"] != "passed"
+    )
 
 
 def patch_of(url: str, run: dict[str, Any]) -> bytes:

@@ -1,11 +1,11 @@
 {
-  "evidence": "T2: the SandboxBackend contract suite, the refusal of a repository config and the egress test against the container backend under local wrangler dev (wrangler 4.173.1) on a GitHub-hosted runner (ubuntu-24.04, Docker), behind lite mode's host firewall and with the sidecar guard",
+  "evidence": "T2: the SandboxBackend contract suite, the contract suites of the repository config and the packages, Claude Code, the patch rules and the egress test against the container backend under local wrangler dev (wrangler 4.177.0) on a GitHub-hosted runner (ubuntu-24.04, Docker), behind lite mode's host firewall and with the sidecar guard",
   "command": "deploy/lite-firewall.sh install && uv run --locked pytest -v packages/amp-sandbox/tests/t2_container_backend.py",
   "workflow": ".github/workflows/t2-container-backend.yml",
-  "workflow_run": "https://github.com/pmkDev/agent-microbox-platform/actions/runs/51831288129",
-  "recorded_at": "2026-12-25T18:44:57Z",
-  "commit": "ab42a6e",
-  "passed": 34,
+  "workflow_run": "https://github.com/pmkDev/agent-microbox-platform/actions/runs/52406458844",
+  "recorded_at": "2026-12-28T23:23:19Z",
+  "commit": "df7a4f9",
+  "passed": 79,
   "failed": 0,
   "rules_recorded": "the firewall and sidecar rules below are from an earlier run on a developer machine (2026-12-24, commit ff94875, Docker 29.10.2); this run's log does not list them, and the rules that the scripts set have not changed since",
   "firewall_rules": [
@@ -113,11 +113,171 @@
       "result": "passed"
     },
     {
-      "test": "TestContainerBackend::test_a_repository_with_a_config_is_refused_and_leaves_no_sandbox",
+      "test": "TestContainerBackend::test_the_agent_works_with_exactly_the_version_the_config_names",
+      "result": "passed"
+    },
+    {
+      "test": "TestContainerBackend::test_a_version_that_is_not_offered_ends_the_run_and_lists_what_is",
+      "result": "passed"
+    },
+    {
+      "test": "TestContainerBackend::test_a_config_that_is_refused_ends_the_run_before_its_agent[unknown]",
+      "result": "passed"
+    },
+    {
+      "test": "TestContainerBackend::test_a_config_that_is_refused_ends_the_run_before_its_agent[reserved]",
+      "result": "passed"
+    },
+    {
+      "test": "TestContainerBackend::test_a_config_that_is_refused_ends_the_run_before_its_agent[no-reason]",
+      "result": "passed"
+    },
+    {
+      "test": "TestContainerBackend::test_a_config_that_is_refused_ends_the_run_before_its_agent[malformed]",
+      "result": "passed"
+    },
+    {
+      "test": "TestContainerBackend::test_a_limit_with_a_reason_is_in_force_and_on_record",
+      "result": "passed"
+    },
+    {
+      "test": "TestContainerBackend::test_an_agent_that_changes_the_config_changes_nothing_about_its_own_run",
+      "result": "passed"
+    },
+    {
+      "test": "TestContainerBackend::test_the_checks_run_on_the_patch_in_a_fresh_box_with_the_same_toolchains",
+      "result": "passed"
+    },
+    {
+      "test": "TestContainerBackend::test_a_check_box_has_no_model_access_and_no_egress",
+      "result": "passed"
+    },
+    {
+      "test": "TestContainerBackend::test_a_patch_that_changes_the_checks_is_checked_by_the_start_commits",
+      "result": "passed"
+    },
+    {
+      "test": "TestContainerBackend::test_a_check_that_takes_too_long_ends_and_keeps_its_output",
+      "result": "passed"
+    },
+    {
+      "test": "TestContainerBackend::test_stopping_a_run_ends_its_check_box",
+      "result": "passed"
+    },
+    {
+      "test": "TestContainerBackend::test_the_named_size_is_dockers_limit_and_recorded_as_such[1]",
+      "result": "passed"
+    },
+    {
+      "test": "TestContainerBackend::test_the_named_size_is_dockers_limit_and_recorded_as_such[8]",
+      "result": "passed"
+    },
+    {
+      "test": "TestContainerBackend::test_a_toolchain_that_the_repository_does_not_name_is_closed",
+      "result": "passed"
+    },
+    {
+      "test": "TestContainerBackend::test_what_lite_mode_cannot_honour_is_refused_and_leaves_no_sandbox[egress]",
+      "result": "passed"
+    },
+    {
+      "test": "TestContainerBackend::test_what_lite_mode_cannot_honour_is_refused_and_leaves_no_sandbox[wall-clock]",
+      "result": "passed"
+    },
+    {
+      "test": "TestContainerBackend::test_what_lite_mode_cannot_honour_is_refused_and_leaves_no_sandbox[patch-bytes]",
+      "result": "passed"
+    },
+    {
+      "test": "TestContainerBackend::test_a_config_that_the_service_cannot_read_is_refused",
       "result": "passed"
     },
     {
       "test": "TestContainerBackend::test_a_stopped_run_keeps_the_denials_it_had",
+      "result": "passed"
+    },
+    {
+      "test": "TestContainerBackend::test_a_patch_that_full_mode_refuses_ends_the_run[workflow]",
+      "result": "passed"
+    },
+    {
+      "test": "TestContainerBackend::test_a_patch_that_full_mode_refuses_ends_the_run[symlink]",
+      "result": "passed"
+    },
+    {
+      "test": "TestContainerBackend::test_a_patch_that_full_mode_refuses_ends_the_run[submodule]",
+      "result": "passed"
+    },
+    {
+      "test": "TestContainerBackend::test_a_patch_that_full_mode_refuses_ends_the_run[size]",
+      "result": "passed"
+    },
+    {
+      "test": "TestContainerBackend::test_a_submodules_own_configuration_does_not_run_and_hides_no_change",
+      "result": "passed"
+    },
+    {
+      "test": "TestContainerBackend::test_a_submodule_whose_path_is_almost_too_long_runs_nothing_either",
+      "result": "passed"
+    },
+    {
+      "test": "TestContainerBackend::test_a_pipe_in_the_place_of_gits_files_does_not_hold_up_the_patch",
+      "result": "passed"
+    },
+    {
+      "test": "TestContainerBackend::test_what_git_ignores_is_not_in_the_patch_and_no_reason_to_refuse_it",
+      "result": "passed"
+    },
+    {
+      "test": "TestPackages::test_projects_are_worked_on_and_checked_offline_with_their_locked_packages",
+      "result": "passed"
+    },
+    {
+      "test": "TestPackages::test_an_install_script_runs_only_in_the_box_where_its_call_is_denied",
+      "result": "passed"
+    },
+    {
+      "test": "TestPackages::test_a_package_with_another_hash_than_its_lockfile_names_ends_the_run[python-iniconfig 2.3.1]",
+      "result": "passed"
+    },
+    {
+      "test": "TestPackages::test_a_package_with_another_hash_than_its_lockfile_names_ends_the_run[node-ms 2.1.3]",
+      "result": "passed"
+    },
+    {
+      "test": "TestPackages::test_a_package_with_another_hash_than_its_lockfile_names_ends_the_run[rust-itoa 1.0.19]",
+      "result": "passed"
+    },
+    {
+      "test": "TestPackages::test_an_agent_that_needs_another_package_ends_the_run_with_its_reason",
+      "result": "passed"
+    },
+    {
+      "test": "TestPackages::test_a_task_that_fails_for_a_package_it_has_not_names_it[python-pip install left-pad==1.3.0]",
+      "result": "passed"
+    },
+    {
+      "test": "TestPackages::test_a_task_that_fails_for_a_package_it_has_not_names_it[node-cd web && npm install left-pad@1.3.0]",
+      "result": "passed"
+    },
+    {
+      "test": "TestPackages::test_a_task_that_fails_for_a_package_it_has_not_names_it[rust-cd native && cargo add left-pad@1.3.0]",
+      "result": "passed"
+    },
+    {
+      "test": "TestPackages::test_a_run_can_end_while_its_packages_are_installed[stopped]",
+      "result": "passed"
+    },
+    {
+      "test": "TestPackages::test_a_run_can_end_while_its_packages_are_installed[at-its-time-limit]",
+      "result": "passed"
+    },
+    {
+      "test": "TestPackages::test_a_run_can_be_stopped_while_the_packages_of_its_checks_are_installed",
+      "result": "passed"
+    },
+    {
+      "test": "TestPackages::test_a_run_without_its_packages_never_starts_its_agent",
       "result": "passed"
     },
     {
@@ -166,6 +326,26 @@
     },
     {
       "test": "test_no_agent_runs_in_a_sandbox_whose_sidecar_is_not_sealed",
+      "result": "passed"
+    },
+    {
+      "test": "TestClaudeCode::test_no_build_step_of_its_image_needs_the_network",
+      "result": "passed"
+    },
+    {
+      "test": "TestClaudeCode::test_the_coding_scenario_passes",
+      "result": "passed"
+    },
+    {
+      "test": "TestClaudeCode::test_a_run_without_options_works_with_the_definitions_model_and_leaves_its_log",
+      "result": "passed"
+    },
+    {
+      "test": "TestClaudeCode::test_a_run_is_followed_while_it_works_and_stopped",
+      "result": "passed"
+    },
+    {
+      "test": "TestClaudeCode::test_every_name_claude_code_takes_a_model_from_has_the_definitions",
       "result": "passed"
     },
     {

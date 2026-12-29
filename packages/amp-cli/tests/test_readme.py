@@ -152,6 +152,26 @@ def test_every_relative_link_resolves() -> None:
         assert (ROOT / target).exists(), target
 
 
+def _anchors(page: Path) -> set[str]:
+    """The anchors GitHub gives the page's headings."""
+    text = re.sub(r"^```.*?^```", "", page.read_text(encoding="utf-8"), flags=re.M | re.S)
+    headings = re.findall(r"^#+ (.+)$", text, re.MULTILINE)
+    return {re.sub(r"[^\w\- ]", "", heading.lower()).replace(" ", "-") for heading in headings}
+
+
+def test_every_proof_the_page_for_regulated_companies_links_to_exists() -> None:
+    """Its claims are only as good as their proofs, down to the section. Links to the other
+    two repositories are not checked."""
+    page = ROOT / "docs" / "regulated-companies.md"
+    links = re.findall(r"\]\(([^)#\s]+)(?:#([^)]*))?\)", page.read_text(encoding="utf-8"))
+    local = [(target, anchor) for target, anchor in links if "://" not in target]
+    assert local
+    for target, anchor in local:
+        linked = page.parent / target
+        assert linked.is_file(), target  # a folder stays when the proof in it goes
+        assert not anchor or anchor in _anchors(linked), f"{target}#{anchor}"
+
+
 def test_every_scenario_the_readme_runs_is_in_the_catalog() -> None:
     for command in _sh_commands():
         words = _words(command)

@@ -1,6 +1,7 @@
 # ADR-0020: Locked packages are downloaded by AMP's own code in a pod of its own, and installed in the box
 
 - Status: accepted (maintainer decision, 2026-12-26, for the merge of [#118](https://github.com/pmkDev/agent-microbox-platform/pull/118); ticket [#55](https://github.com/pmkDev/agent-microbox-platform/issues/55). That the fetch runs before the agent in a pod without credential, agent and model access, gets only lockfiles and manifests, runs no code of a package, keeps only files with the lockfile's hash, and may reach any public HTTPS address is the spec's; how it is built was decided with the ticket)
+- Amended: 2026-12-28, packages are kept for later runs (ticket [#212](https://github.com/pmkDev/agent-microbox-platform/issues/212), below)
 - Date: 2026-12-25
 - Spec: [Package fetch](../spec/repository-runs.md#package-fetch); builds on [ADR-0011](0011-kvm-device-plugin-runtime-default-profiles.md), [ADR-0012](0012-microvm-run-pods-fetch-their-image.md), [ADR-0018](0018-repository-config.md), [ADR-0019](0019-checks-in-a-second-sandbox.md) and agent-microbox's INV-05 and INV-31
 
@@ -14,7 +15,7 @@ agent-microbox v0.2.0 copies a folder of prepared packages into the box and leav
 
 - **A repository names its lockfiles,** `lockfiles = ["uv.lock", "web/package-lock.json"]` in `.amp.toml`, read from the start commit. AMP knows `uv.lock` (Python), `package-lock.json` (Node, version 2 or 3) and `Cargo.lock` (Rust). Each has a hash for every file. The [reference](../repository-config.md#lockfiles) has the rules.
 - **No package manager runs in the fetch.** AMP's own code reads the lockfiles as text, works out which files a Linux x86_64 box needs, and downloads them. It opens no archive. So there is nothing that a package or a configuration file of the repository could start, and none of those files gets there.
-- **The sandbox service reads the config and the lockfiles** from the start commit, because it has to know whether there is a fetch, and because the fetch's pod gets no source. So git now takes an untrusted commit in where the service's API token is. It unpacks no file, checks every object, runs as one thread with a time limit, and may ask for at most 64 MiB in one piece; a commit that needs more is left to the run pod, and is refused there if it names lockfiles. The lockfiles have 16 MiB together. In tests made for it git took at most 125 MiB, and the service has 512 MiB for two runs at a time. The lockfiles' own format is read in the fetch's pod and the run pod only.
+- **The sandbox service reads the config and the lockfiles** from the start commit, because it has to know whether there is a fetch, and because the fetch's pod gets no source. So git now takes an untrusted commit in where the service's API token is. It unpacks no file, checks every object, runs as one thread with a time limit, and may ask for at most 64 MiB in one piece; a commit that needs more is left to the run pod, and is refused there if it names lockfiles. The lockfiles have 16 MiB together. In tests made for it git took at most 125 MiB, and the service has 512 MiB for two runs at a time. The lockfiles' own format is read in the fetch's pod and the run pod only; lite mode, which has no run pod, reads it in a limited child process of the service (see the addition of 2026-12-28).
 - **Only the three public registries,** `files.pythonhosted.org`, `registry.npmjs.org` and `static.crates.io`, over HTTPS, without following a redirect. A package from another registry, a git or URL source, or without a SHA-256, SHA-384 or SHA-512 hash ends the run and is named. Leaving it out would only show later as a riddle. For the same reason a `uv.lock` ends the run when it leaves open whether the box needs a package, as with extras that conflict, or when it was made for another environment.
 - **A pod of its own** (`amp-package-fetch`) holds the lockfiles and nothing else of the run: no source, no task. It has no credential, no service-account token, no `/dev/kvm` and no forwarder, runs under restricted Pod Security, and is gone before the box exists. It uses the run image, so there is no new one.
 - **The cluster bounds it.** A NetworkPolicy of its own allows HTTPS to public addresses, next to the namespace's DNS. Not the PII service, so no model; no service of the cluster; no private, link-local or other special address. The policy gate of the run pods runs first. The program refuses private addresses too and connects to exactly the address it has judged, but that is for the message: the policy is the limit.
@@ -52,9 +53,30 @@ Rejected:
 
 ## Consequences
 
-- A run with lockfiles takes one more pod: about 10 s of start and gate, and the downloads. Nothing is kept for the next run until [#63](https://github.com/pmkDev/agent-microbox-platform/issues/63); the files are already named so that they could be.
+- A run with lockfiles takes one more pod: about 10 s of start and gate, and the downloads. The next run with the same packages downloads none of them again ([amendment](#amendment-2026-12-28-packages-are-kept-for-later-runs)).
 - The run's time limit begins after the fetch, which has its own; the installation in the box counts towards it. `amp stop` ends a run in either.
 - The repository's own Python packages are not installed: that needs a build backend, which `uv.lock` does not name. Tests run with the packages' directories on the path ([limits](../limits.md#package-limits)).
 - The run pod's work volume may grow to 26 GiB instead of 24, because packages lie there up to twice.
 - A run refused in the fetch has a message and no events: no box was started. The same holds for a config that lite mode refuses.
-- Lite mode refuses every `.amp.toml`, and so every repository with lockfiles, until [#66](https://github.com/pmkDev/agent-microbox-platform/issues/66).
+- (Added 2026-12-28, ticket [#66](https://github.com/pmkDev/agent-microbox-platform/issues/66).) Lite mode fetches packages the same way: the same pod, storage and code. The pod has the sandbox service's image, because lite mode has no run image, and an AppArmor profile only where the machine has AppArmor. There is no run pod to read the lockfiles a second time, so the service does, in a child process with at most 256 MiB of memory and 60 seconds and nothing of the service's environment, one at a time. The service, which joins the pod's group to read its files, then sends them to the container through the Worker, and installing them there sees the dummy key and the model's address, because a container has one environment ([limits](../limits.md#lite-mode-limits)).
+
+## Amendment 2026-12-28: packages are kept for later runs
+
+- Status: accepted (ticket [#212](https://github.com/pmkDev/agent-microbox-platform/issues/212), split from [#63](https://github.com/pmkDev/agent-microbox-platform/issues/63); that packages are cached on the host, that only platform components write there and that boxes never see it is the [spec's](../spec/repository-runs.md#cache))
+
+The hand-over storage gets a directory `package-cache` with one file for each package, named by its hash.
+
+- **Only the sandbox service writes to it.** When a run has ended, the service copies what the run's fetch got into the cache, after the fetch's pod is gone. It takes a file only if the content has the hash in its name. It copies instead of linking, because the original belongs to the pods' user.
+- **The fetch's pod reads it, and no other pod.** It has a third mount, read-only. A package that is there is copied from there instead of downloaded.
+- **A cache entry is no more trusted than a registry.** The fetch compares every copy with the lockfile's hash, and the runner, or in lite mode the service, does so again in front of each box, as before. An entry that was changed or damaged is downloaded again, and the service replaces it after the run.
+- **At most 5 GiB and 50,000 packages.** The packages that no run used for the longest time go first.
+- **It never ends a run.** A missing, unreadable or full cache costs a download and a line in the service's log.
+
+What it changes for an attacker: a fetch that was taken over can read which public packages the platform's other runs used, and could send that out. It could make the service keep files of its choice, each under its true hash, and so push others out: as many and as large ones as an honest fetch may have, which the service holds it to. It cannot put anything in the place of a package.
+
+Rejected:
+
+- **Letting the fetch's pod write the cache.** One that was taken over could delete or damage it for all later runs, and fill the disk.
+- **Hard links instead of copies.** They cost nothing, but the pods' user would own the entries.
+- **Trusting an entry because the service checked it once.** The check costs little compared with the installation, and the disk is not the service's alone.
+- **Filling the cache before the run starts.** The run would wait for a copy that only later runs need.

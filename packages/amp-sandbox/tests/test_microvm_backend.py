@@ -30,14 +30,12 @@ from amp_sandbox.backend import (
     RunStatus,
     SandboxGoneError,
 )
+from amp_sandbox.handover import HandoverDirectory
+from amp_sandbox.jobs import LABEL_OWNER, LABEL_SANDBOX, input_name
 from amp_sandbox.kubernetes import Answer, KubernetesApi, KubernetesError
 from amp_sandbox.microvm import (
-    LABEL_OWNER,
-    LABEL_SANDBOX,
-    HandoverDirectory,
     MicroVMBackend,
     MicroVMConfig,
-    input_name,
 )
 from amp_sandbox.microvm_runner import Outcome, result_line
 from amp_sandbox.package_fetch import run_fetch
@@ -614,13 +612,17 @@ class FetchingApi(FakeApi):
             return ended_pod(name)
         self.fetches.append(name)
         spec = self.jobs[name]["spec"]["template"]["spec"]
-        lockfiles, packages = (
+        lockfiles, packages, cache = (
             self.storage / mount["subPath"] for mount in spec["containers"][0]["volumeMounts"]
         )
+        # The kubelet would make a missing one, and it would be root's.
+        assert cache.is_dir()
         # The pod's group may write there, and only there.
         assert packages.stat().st_mode & 0o070 == 0o070
         assert lockfiles.stat().st_mode & 0o027 == 0
-        self.forwarder_log = result_line(run_fetch(lockfiles, packages, self.registry.downloads()))
+        self.forwarder_log = result_line(
+            run_fetch(lockfiles, packages, self.registry.downloads(), cache)
+        )
         return {
             "status": {
                 "containerStatuses": [{"name": "fetch", "state": {"terminated": {"exitCode": 0}}}]
@@ -659,12 +661,45 @@ def test_the_packages_are_fetched_by_a_pod_of_their_own_and_stay_until_they_are_
     # The pod is gone, and so are the objects of the start commit.
     assert not api.jobs
     assert not api.pods
-    assert [path.name for path in storage.iterdir()] == [packages]
+    assert runs_leftovers(storage) == [packages]
 
     microvm.remove_packages(packages)
 
-    assert not list(storage.iterdir())
+    assert not runs_leftovers(storage)
     microvm.remove_packages(packages)  # idempotent
+
+
+def runs_leftovers(storage: Path) -> list[str]:
+    """What is in the storage besides the package cache, which outlives the runs."""
+    return [path.name for path in storage.iterdir() if path.name != "package-cache"]
+
+
+def test_a_second_run_takes_its_packages_from_the_cache_and_checks_them_again(
+    backend: MakeBackend, storage: Path, registry: Registry, request_: RunRequest
+) -> None:
+    wheel = STAND_INS["iniconfig"]
+    microvm = backend(FetchingApi(storage, registry))
+    request = with_lockfile(request_, sha256(wheel))
+
+    def run() -> bytes:
+        packages = microvm.fetch_packages(request)
+        assert packages is not None
+        [fetched] = (storage / packages / "packages").iterdir()
+        content = fetched.read_bytes()
+        microvm.remove_packages(packages)
+        return content
+
+    assert run() == wheel
+    assert run() == wheel
+    assert registry.requests == [INICONFIG_URL]
+
+    [entry] = (storage / "package-cache").iterdir()
+    entry.write_bytes(b"another package")
+    assert run() == wheel
+    assert registry.requests == [INICONFIG_URL] * 2
+    assert entry.read_bytes() == wheel
+    assert run() == wheel
+    assert registry.requests == [INICONFIG_URL] * 2
 
 
 def test_a_package_with_another_hash_refuses_the_run_and_leaves_nothing(
@@ -677,7 +712,7 @@ def test_a_package_with_another_hash_refuses_the_run_and_leaves_nothing(
 
     assert refused.value.status is RunStatus.PACKAGES_REJECTED
     assert not api.jobs
-    assert not list(storage.iterdir())
+    assert not runs_leftovers(storage)
 
 
 @pytest.mark.parametrize(
@@ -707,7 +742,7 @@ def test_without_a_lockfile_there_is_no_fetch_and_a_bad_config_is_left_to_the_ru
     assert backend(api).fetch_packages(request_) is None
 
     assert api.calls == []
-    assert not list(storage.iterdir())
+    assert not runs_leftovers(storage)
 
 
 def test_a_repository_with_large_similar_files_is_not_refused_by_the_fetch(
@@ -721,7 +756,7 @@ def test_a_repository_with_large_similar_files_is_not_refused_by_the_fetch(
     request = dataclasses.replace(request_, base_commit=commit)
     assert backend(FetchingApi(storage, registry)).fetch_packages(request) is None
 
-    assert not list(storage.iterdir())
+    assert not runs_leftovers(storage)
 
 
 def test_a_fetch_without_a_result_is_an_error_and_leaves_nothing(
@@ -737,7 +772,7 @@ def test_a_fetch_without_a_result_is_an_error_and_leaves_nothing(
         backend(api).fetch_packages(with_lockfile(request_, "0" * 64))
 
     assert not api.jobs
-    assert not list(storage.iterdir())
+    assert not runs_leftovers(storage)
 
 
 def test_a_fetch_that_was_taken_over_cannot_fill_the_services_memory_with_its_log(
@@ -790,4 +825,4 @@ def test_a_stopped_run_ends_its_fetch_and_leaves_nothing(
     assert len(seen) == 1
     assert not api.jobs
     assert not api.pods
-    assert not list(storage.iterdir())
+    assert not runs_leftovers(storage)

@@ -13,11 +13,18 @@ import pytest
 ROOT = Path(__file__).resolve().parents[3]
 
 #: A stand-in docker: a build takes $BUILD_SECONDS, or as long as $SLOW says for its
-#: image, and fails for the image $BROKEN names. It logs each start, end and stop.
+#: image, and fails for the image $BROKEN names. It logs each start, end and stop, and prints
+#: the network of its build steps.
 DOCKER = """#!/bin/bash
 case "$1" in
   build)
-    while [ $# -gt 0 ]; do [ "$1" = --tag ] && ref=$2; shift; done
+    network=default
+    while [ $# -gt 0 ]; do
+      [ "$1" = --tag ] && ref=$2
+      [ "$1" = --network ] && network=$2
+      shift
+    done
+    echo "network $network"
     name=${ref#localhost/amp/} name=${name%%:*}
     echo "start $name" >>"$STUB_LOG"
     trap 'echo "stop $name" >>"$STUB_LOG"; kill $!; exit 143' TERM
@@ -33,6 +40,11 @@ K3S = """#!/bin/bash
 ref=$(cat)
 [ "$ref" = "$NOT_IMPORTED" ] && { echo "ctr: no space left" >&2; exit 1; }
 echo "import $ref" >>"$STUB_LOG"
+"""
+
+#: Lite mode's firewall is in place when $FIREWALL is its chain.
+IPTABLES = """#!/bin/bash
+[ "${*: -2}" = "-S $FIREWALL" ]
 """
 
 SCRIPT = """
@@ -57,7 +69,7 @@ class Setup:
         self.log = tmp_path / "stub.log"
         self.bin = tmp_path / "bin"
         self.bin.mkdir()
-        for name, text in (("docker", DOCKER), ("k3s", K3S)):
+        for name, text in (("docker", DOCKER), ("k3s", K3S), ("iptables", IPTABLES)):
             (self.bin / name).write_text(text)
             (self.bin / name).chmod(0o755)
 
@@ -72,6 +84,7 @@ class Setup:
             "BROKEN": "",
             "SLOW": "",
             "NOT_IMPORTED": "",
+            "FIREWALL": "none",
             **stub,
         }
         # lib.sh puts AMP's own tools first in PATH; the state directory has none here.
@@ -117,6 +130,20 @@ def test_the_images_build_in_parallel_up_to_the_limit(setup: Setup, limit: int) 
         assert re.search(rf"\[done\] localhost/amp/{name}:src-1 imported into k3s \(built", out)
     assert len(events) == 3 * len(NAMES)
     assert sorted(setup.recorded()) == sorted(f"localhost/amp/{name}:src-1" for name in NAMES)
+
+
+@pytest.mark.parametrize(
+    ("firewall", "network"), [("none", "default"), ("AMP-LITE-FORWARD", "host")]
+)
+def test_behind_lite_modes_firewall_build_steps_use_this_machines_network(
+    setup: Setup, firewall: str, network: str
+) -> None:
+    run = setup.start(4, FIREWALL=firewall)
+    _, err = run.communicate(timeout=30)
+
+    assert run.returncode == 0, err
+    for name in NAMES:
+        assert f"network {network}\n" in (setup.state / f"build-{name}.log").read_text()
 
 
 def test_a_failed_build_names_its_image_shows_its_error_and_stops_the_others(

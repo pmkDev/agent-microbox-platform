@@ -12,19 +12,19 @@ from typing import Any, cast
 
 import pytest
 from amp_sandbox.backend import AgentDefinition, BackendError, PackagesId, RunRequest
+from amp_sandbox.jobs import stuck_container
 from amp_sandbox.microvm import (
     FORWARDER_CA_DIR,
     AgentImage,
     AgentUidCollisionError,
     MicroVMConfig,
     MicroVMConfigError,
-    fetch_job_manifest,
     job_manifest,
     new_sandbox_id,
     run_input,
-    stuck_container,
 )
 from amp_sandbox.microvm_runner import RunInput
+from amp_sandbox.package_pods import fetch_job_manifest
 
 CONFIG_TOML = """
 namespace = "amp-runs"
@@ -356,7 +356,7 @@ PACKAGES = PackagesId("pkg-0123456789abcdef")
 
 @pytest.fixture
 def fetch(config: MicroVMConfig) -> dict[str, Any]:
-    return cast(dict[str, Any], fetch_job_manifest(config, PACKAGES))["spec"]["template"]
+    return cast(dict[str, Any], fetch_job_manifest(config.packages, PACKAGES))["spec"]["template"]
 
 
 def test_the_fetch_pod_holds_no_credential_and_nothing_of_the_run_but_its_lockfiles(
@@ -384,7 +384,29 @@ def test_the_fetch_pod_holds_no_credential_and_nothing_of_the_run_but_its_lockfi
             "mountPath": "/var/run/amp/packages",
             "subPath": f"{PACKAGES}/packages",
         },
+        {
+            "name": "handover",
+            "mountPath": "/var/run/amp/package-cache",
+            "subPath": "package-cache",
+            "readOnly": True,
+        },
     ]
+
+
+@pytest.mark.parametrize("request_", [REQUEST, CHECK_REQUEST], ids=["run", "check"])
+def test_no_run_pod_sees_the_package_cache(config: MicroVMConfig, request_: RunRequest) -> None:
+    sandbox = new_sandbox_id()
+    with_packages = dataclasses.replace(request_, packages=PACKAGES)
+    job = cast(dict[str, Any], job_manifest(config, sandbox, with_packages, 60_000))
+
+    mounts = [
+        mount
+        for container in containers(job["spec"]["template"]["spec"]).values()
+        for mount in container.get("volumeMounts", [])
+        if mount["name"] == "workspace"
+    ]
+    # Two directories of its own run, never the storage as a whole.
+    assert {mount["subPath"] for mount in mounts} == {sandbox, f"{PACKAGES}/packages"}
 
 
 def test_the_fetch_pod_is_confined_and_starts_behind_its_policy(

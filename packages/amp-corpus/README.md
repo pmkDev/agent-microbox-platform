@@ -14,6 +14,8 @@ for posting in load_postings():  # the committed corpus
 
 `src/amp_corpus/data/postings.jsonl`, one posting per line: `id` (`de-001` ... `en-100`), `language`, `title`, `company`, `location`, `remote_policy` (`onsite`, `hybrid`, `remote`), `salary` (`minimum`, `maximum`, `currency` per year, or `null`), `description`, `tasks`, `requirements`, `contact`, `text` and `pii`. The structured fields repeat parts of `text`; the labels point into `text`. Entity types are named as the PII service names them: `PERSON`, `EMAIL_ADDRESS`, `PHONE_NUMBER`, `IBAN_CODE`.
 
+The reader splits records at LF, CRLF or CR. Unicode line breaks (U+0085, U+2028 and U+2029) inside a JSON string stay in the posting text.
+
 ## The generator
 
 `amp-corpus-generate` (`src/amp_corpus/generate.py`) writes the file from invented lists of names, companies, cities and streets with a fixed seed, so the same code always writes the same corpus. A test checks that the committed file is exactly what it writes: change the generator, never the file, and move the eval baseline in the same pull request.

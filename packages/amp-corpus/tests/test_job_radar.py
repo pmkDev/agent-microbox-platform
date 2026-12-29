@@ -93,6 +93,23 @@ def test_a_document_that_is_no_snapshot_is_refused(document: object) -> None:
         import_snapshot(document)
 
 
+@pytest.mark.parametrize("separator", ["\u2028", "\u2029", "\u0085"])
+def test_unicode_line_breaks_survive_import_and_reload(tmp_path: Path, separator: str) -> None:
+    document = json.loads(FIXTURE.read_text(encoding="utf-8"))
+    description = f"Your tasks{separator}Your profile"
+    document["jobs"][0]["descriptionText"] = description
+    source = tmp_path / "snapshot.json"
+    source.write_text(json.dumps(document, ensure_ascii=False), encoding="utf-8")
+    output = tmp_path / "corpus.jsonl.gz"
+
+    assert main([str(source), "--output", str(output)]) == 0
+
+    postings = load_postings(output)
+    assert len(postings) == 4
+    assert postings[0].description == description
+    assert description in postings[0].text
+
+
 def test_the_command_writes_a_compressed_corpus_and_prints_no_posting_text(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

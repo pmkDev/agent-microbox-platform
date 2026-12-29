@@ -10,8 +10,9 @@ URL source, a missing or weak hash. Leaving such a package out would only show l
 box, as a riddle. The repository's own packages and those from a path in it have no download:
 their files are in the box anyway.
 
-It runs twice for each run: where the packages are fetched, and again in each run pod, which
-takes from the fetched files only what the start commit's lockfiles name.
+It runs twice for each run: where the packages are fetched, and again for each box, in the run
+pod or, in lite mode, in a process next to the sandbox service (:mod:`amp_sandbox.lockfile_reader`).
+That one takes from the fetched files only what the start commit's lockfiles name.
 """
 
 import base64

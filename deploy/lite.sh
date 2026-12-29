@@ -77,6 +77,50 @@ amp_lite_packages() {
   amp_did "the Worker's packages installed (npm ci in workers/sandbox)"
 }
 
+# The toolchain bundles that the sandbox image is built with, by digest: every image of
+# agent-microbox's that the Dockerfile names.
+amp_lite_toolchain_images() {
+  grep -oE 'ghcr\.io/pmkdev/microbox-toolchain-[^[:space:]]+' "$AMP_LITE_WORKER_DIR/container/Dockerfile" | sort -u
+}
+
+# Check their signatures before wrangler builds the image, as microbox does before a box in full
+# mode: signed keyless by agent-microbox's image workflow on its main. Docker takes exactly the
+# bytes of a digest, so what was checked once stays checked (ADR-0021).
+amp_lite_toolchains() {
+  local images image scratch try want
+  local identity=https://github.com/pmkDev/agent-microbox/.github/workflows/images.yml@refs/heads/main
+  local issuer=https://token.actions.githubusercontent.com
+  local cosign="$AMP_TOOLS_DIR/bin/cosign" checked="$AMP_LITE_DIR/toolchains-verified"
+  images=$(amp_lite_toolchain_images) || amp_die "workers/sandbox/container/Dockerfile names no toolchains"
+  # With another cosign they are checked again: it may be raised for a flaw in its check. With
+  # another signer too.
+  want="cosign $COSIGN_SHA256 $identity $issuer"$'\n'"$images"
+  if [ "$(cat "$checked" 2>/dev/null)" = "$want" ]; then
+    amp_already "the signatures of the sandbox image's toolchains"
+    return
+  fi
+  if ! printf '%s  %s\n' "$COSIGN_SHA256" "$cosign" | sha256sum --check --status 2>/dev/null; then
+    scratch=$(mktemp -d)
+    amp_fetch "https://github.com/sigstore/cosign/releases/download/$COSIGN_VERSION/cosign-linux-amd64" \
+      "$scratch/cosign" "$COSIGN_SHA256"
+    install -D -m 0755 "$scratch/cosign" "$cosign"
+    rm -rf "$scratch"
+  fi
+  mkdir -p "$AMP_LITE_DIR"
+  while IFS= read -r image; do
+    # The registry or Sigstore can be out for a moment; a wrong signature stays wrong.
+    for try in 1 2 3; do
+      TUF_ROOT="$AMP_LITE_DIR/sigstore" "$cosign" verify \
+        --certificate-identity "$identity" --certificate-oidc-issuer "$issuer" \
+        "$image" </dev/null >"$AMP_LITE_DIR/cosign.log" 2>&1 && continue 2
+      [ "$try" = 3 ] || sleep "${AMP_LITE_COSIGN_PAUSE_S:-10}"
+    done
+    amp_die "the signature of $image could not be verified" "Look: $AMP_LITE_DIR/cosign.log"
+  done <<<"$images"
+  printf '%s\n' "$want" >"$checked"
+  amp_did "the signatures of the sandbox image's toolchains checked (cosign $COSIGN_VERSION)"
+}
+
 # Remove the mock model's container an older lite mode ran outside k3s, if it is there.
 amp_lite_legacy_model_down() {
   docker inspect "$AMP_LITE_MODEL_CONTAINER" >/dev/null 2>&1 || return 1

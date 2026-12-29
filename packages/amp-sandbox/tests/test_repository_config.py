@@ -17,6 +17,7 @@ from amp_sandbox.repository_config import (
     read_lockfiles,
     read_microbox_policy,
     read_repository_config,
+    with_microbox_policy,
 )
 from amp_sandbox.testing.contract import commit_all, git
 
@@ -338,6 +339,47 @@ def test_the_microbox_policy_is_the_start_commits_not_the_working_trees(repo: Pa
         read_microbox_policy(repo / ".git", hooks)
     assert read_microbox_policy(repo / ".git", limits).sets_limits
     assert not read_microbox_policy(repo / ".git", none).sets_limits
+
+
+@pytest.mark.parametrize(
+    ("policy", "said"),
+    [
+        ("[limits]\npatch_bytes = 1000\n", "`limits.patch_bytes` does not hold in lite mode"),
+        ('[limits]\nidle = "5m"\n', "`limits.idle` does not hold"),
+        ("[limits]\nmemroy_mib = 512\n", "`limits.memroy_mib` does not hold"),
+        ('[limits]\nvcpus = { value = 9, reason = "many" }\n', "`limits.vcpus` = 9 is more"),
+        ("[limits]\nvcpus = 4\n", "limits.vcpus"),
+        ("limits = 5\n", "must be tables"),
+        ("toolchains = 5\n", "must be tables"),
+        ('[toolchains]\npython = "3.13.18"\n', "`toolchains.python` must have a `version`"),
+        ('[toolchains.python]\nversion = "3.13.18"\nimage = "x"\n', "`toolchains.python` must"),
+    ],
+)
+def test_where_microbox_does_not_read_its_policy_nothing_in_it_is_ignored(
+    repo: Path, policy: str, said: str
+) -> None:
+    (repo / ".microbox.toml").write_text(policy)
+    commit = commit_all(repo, "policy")
+
+    with pytest.raises(RepositoryConfigError) as refused:
+        with_microbox_policy(RepositoryConfig(), repo / ".git", commit, {"vcpus": 8})
+
+    assert str(refused.value).startswith(".microbox.toml: ")
+    assert ".amp.toml" not in str(refused.value)
+    assert said in str(refused.value)
+
+
+def test_a_microbox_policy_gives_the_box_its_size_and_toolchains(repo: Path) -> None:
+    (repo / ".microbox.toml").write_text(
+        '[limits]\nvcpus = 1\npatch_bytes = 9\n[toolchains.node]\nversion = "22.24.0"\n'
+    )
+    commit = commit_all(repo, "policy")
+
+    # In full mode microbox reads it too, and enforces the rest of it.
+    config = with_microbox_policy(RepositoryConfig(), repo / ".git", commit)
+
+    assert [str(toolchain) for toolchain in config.toolchains] == ["node@22.24.0"]
+    assert [(limit.name, limit.value) for limit in config.limits] == [("vcpus", 1)]
 
 
 def test_a_microbox_policy_that_is_no_text_file_is_refused(repo: Path) -> None:

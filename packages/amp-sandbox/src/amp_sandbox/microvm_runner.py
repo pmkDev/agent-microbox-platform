@@ -649,6 +649,7 @@ class Runner:
         context: ssl.SSLContext | None = None
         if self.forwarder_ca.exists():
             context = ssl.create_default_context(cafile=str(self.forwarder_ca))
+            context.minimum_version = ssl.TLSVersion.TLSv1_2
             context.set_alpn_protocols(["http/1.1"])
         deadline = time.monotonic() + self.forwarder_wait_s
         while True:

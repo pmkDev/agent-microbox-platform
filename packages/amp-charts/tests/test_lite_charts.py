@@ -10,15 +10,18 @@ Ollama: the Worker's path does not depend on the upstream.
 """
 
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
-from amp_charts import Address, Policies, Renderer, helm_binary, state_values, workload_pods
+from amp_charts import Address, Pod, Policies, Renderer, helm_binary, state_values, workload_pods
 from amp_rag_agent.app import HOSTS as RAG_AGENT_HOSTS
+from amp_sandbox.backend import PackagesId
+from amp_sandbox.package_pods import PackagePodConfig, fetch_job_manifest
 from amp_sandbox_service.interface import HOSTS
 
 API = Address("10.0.0.4")
 API_PORT = 6443
+OUTSIDE = Address("1.1.1.1")
 #: k3s's cni0 address on the node, where the Worker listens and connects from.
 NODE_BRIDGE = Address("10.42.0.1")
 #: A sandbox on Docker's default bridge (it never reaches the cluster: the host firewall
@@ -64,6 +67,83 @@ def test_in_lite_mode_the_worker_on_the_node_reaches_the_pii_service_and_nothing
     assert not policies.ingress_allows(SANDBOX, pods["amp-pii-service"], 8080)
     for other in ("amp-key-proxy", "amp-mock-model", "amp-rag-agent"):
         assert not policies.ingress_allows(NODE_BRIDGE, pods[other], 8080), other
+
+
+def fetch_job(manifests: list[Manifest]) -> Manifest:
+    """The Job of a package fetch, made from the configuration that the chart renders."""
+    configmap = find(manifests, "ConfigMap", "amp-sandbox-service-packages")
+    config = PackagePodConfig.from_toml(configmap["data"]["packages.toml"])
+    return cast(Manifest, fetch_job_manifest(config, PackagesId("pkg-0123456789abcdef")))
+
+
+def test_lite_modes_package_fetch_runs_in_the_services_own_image_on_the_shared_storage(
+    lite: list[Manifest],
+) -> None:
+    pod = fetch_job(lite)["spec"]["template"]["spec"]
+    service = find(lite, "Deployment", "amp-sandbox-service")["spec"]["template"]["spec"]
+
+    [image] = {c["image"] for c in [*pod["initContainers"], *pod["containers"]]}
+    assert image == service["containers"][0]["image"]
+    assert pod["initContainers"][0]["command"][-1] == f"--canary={API.ip}:{API_PORT}"
+    [claim] = [v["persistentVolumeClaim"]["claimName"] for v in pod["volumes"]]
+    fetch_claim = find(lite, "PersistentVolumeClaim", claim)
+    assert fetch_claim["metadata"]["namespace"] == "amp-runs"
+    # Both sides' claims are the same directory of the node.
+    [handover] = [v for v in service["volumes"] if v["name"] == "handover"]
+    own_claim = find(lite, "PersistentVolumeClaim", handover["persistentVolumeClaim"]["claimName"])
+    paths = {
+        find(lite, "PersistentVolume", c["spec"]["volumeName"])["spec"]["hostPath"]["path"]
+        for c in (fetch_claim, own_claim)
+    }
+    assert paths == {"/var/lib/amp-handover"}
+    # The pod's files are readable by its group (amp_sandbox.package_fetch).
+    assert service["securityContext"]["supplementalGroups"] == [
+        pod["securityContext"]["runAsGroup"]
+    ]
+    assert "supplementalGroups" not in pod["securityContext"]
+
+
+@pytest.mark.parametrize("apparmor", [True, False])
+def test_lite_modes_package_fetch_asks_for_apparmor_only_where_the_node_has_it(
+    helm: Path, apparmor: bool
+) -> None:
+    chosen = values(sandbox=LITE, packageFetch={"apparmor": apparmor})
+    pod = fetch_job(Renderer(helm, state_values(chosen)).platform())["spec"]["template"]["spec"]
+    assert ("appArmorProfile" in pod["securityContext"]) is apparmor
+    assert pod["securityContext"]["seccompProfile"] == {"type": "RuntimeDefault"}
+
+
+def test_lite_modes_package_fetch_reaches_public_https_and_nothing_else(
+    lite: list[Manifest],
+) -> None:
+    policies, pods = Policies(lite), workload_pods(lite)
+    pod = Pod("package-fetch", "amp-runs", fetch_job(lite)["metadata"]["labels"])
+
+    assert policies.connects(pod, OUTSIDE, 443)
+    assert not policies.connects(pod, OUTSIDE, 80)
+    assert not policies.connects(pod, API, API_PORT)
+    assert not policies.connects(pod, NODE_BRIDGE, 443)
+    for name, other in pods.items():
+        for port in (443, 5432, 6379, 8080, 9090):
+            assert not policies.connects(pod, other, port), (name, port)
+            assert not policies.connects(other, pod, port), (name, port)
+    # Only the sandbox service creates such a pod.
+    assert policies.connects(pods["amp-sandbox-service"], API, API_PORT)
+    assert not policies.connects(pods["amp-sandbox-service"], OUTSIDE, 443)
+
+
+def test_lite_modes_sandbox_service_may_manage_jobs_and_create_nothing_else(
+    lite: list[Manifest],
+) -> None:
+    role = find(lite, "Role", "amp-sandbox-service-runs")
+    assert role["metadata"]["namespace"] == "amp-runs"
+    created = {
+        resource
+        for rule in role["rules"]
+        for resource in rule["resources"]
+        if {"create", "update", "patch", "*"} & set(rule["verbs"])
+    }
+    assert created == {"jobs"}
 
 
 def test_without_lite_mode_the_node_is_not_a_pii_service_caller(helm: Path) -> None:
@@ -171,7 +251,7 @@ def test_the_pii_service_knows_the_sandbox_service_by_a_token_of_its_own(
     helm: Path, backend: str
 ) -> None:
     """In every mode: the runs' logs come from there. The token is for the PII service only;
-    the API server's is mounted for the microVM backend alone."""
+    the API server's is mounted only for the backends that start Jobs."""
     manifests = Renderer(
         helm,
         state_values(
@@ -188,7 +268,7 @@ def test_the_pii_service_knows_the_sandbox_service_by_a_token_of_its_own(
 
     assert f"--sandbox-service-account={account}" in pii_service["args"]
     assert find(manifests, "ServiceAccount", pod["serviceAccountName"])
-    assert pod["automountServiceAccountToken"] is (backend == "microvm")
+    assert pod["automountServiceAccountToken"] is (backend != "fake")
     [token] = [v["projected"]["sources"] for v in pod["volumes"] if v["name"] == "pii-token"]
     assert [source["serviceAccountToken"]["audience"] for source in token] == ["amp-pii-service"]
     [mount] = [m["mountPath"] for m in service["volumeMounts"] if m["name"] == "pii-token"]

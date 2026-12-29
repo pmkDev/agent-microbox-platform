@@ -211,3 +211,58 @@ def test_the_firewall_closes_the_sidecars_control_port_to_forwarded_traffic(
     assert six.stdout.splitlines() == [
         f"INPUT ! -i lo -p tcp -m tcp --dport {low}:{high} -m conntrack --ctstate NEW {tag} -j DROP"
     ]
+
+
+# Fakes for the download and for cosign, which refuses the image that $REFUSED names.
+_COSIGN = r"""
+amp_fetch() {
+  echo fetched >>"$SECRETS/fetches"
+  printf '#!/bin/sh\nfor image; do :; done\necho "$*" >>"$SECRETS/verified"\n%s\n' \
+    'case $image in *"$REFUSED"*) exit 1 ;; esac' >"$2"
+}
+AMP_LITE_COSIGN_PAUSE_S=0
+"""
+
+
+def test_the_toolchains_signatures_are_checked_once(tmp_path: Path) -> None:
+    dockerfile = (REPOSITORY / "workers/sandbox/container/Dockerfile").read_text()
+    built = re.findall(r"^FROM (ghcr\.io/\S+) AS toolchain-", dockerfile, re.MULTILINE)
+    assert len(built) == 3
+    assert all(re.search(r"@sha256:[0-9a-f]{64}$", image) for image in built)
+
+    first = bash(tmp_path, _COSIGN + "amp_lite_toolchains", REFUSED="none")
+    second = bash(tmp_path, _COSIGN + "amp_lite_toolchains", REFUSED="none")
+
+    assert first.returncode == 0, first.stderr
+    assert "[already done]" in second.stdout
+    calls = (tmp_path / "secrets" / "verified").read_text().splitlines()
+    assert sorted(call.split()[-1] for call in calls) == sorted(built)
+    identity = "https://github.com/pmkDev/agent-microbox/.github/workflows/images.yml"
+    assert all(f"--certificate-identity {identity}@refs/heads/main " in call for call in calls)
+
+
+def test_another_cosign_checks_the_signatures_again(tmp_path: Path) -> None:
+    for version in ("the first", "the first", "a newer"):
+        done = bash(
+            tmp_path,
+            _COSIGN + f"COSIGN_SHA256='{version}'; amp_lite_toolchains",
+            REFUSED="none",
+        )
+        assert done.returncode == 0, done.stderr
+
+    assert len((tmp_path / "secrets" / "verified").read_text().splitlines()) == 6
+
+
+def test_a_toolchain_whose_signature_is_refused_stops_setup_every_time(tmp_path: Path) -> None:
+    for _ in range(2):
+        done = bash(tmp_path, _COSIGN + "amp_lite_toolchains", REFUSED="toolchain-python")
+
+        assert done.returncode != 0
+        assert "the signature of ghcr.io/pmkdev/microbox-toolchain-python@" in done.stderr
+    assert not (tmp_path / "lite" / "toolchains-verified").exists()
+
+
+def test_setup_checks_the_toolchains_before_the_image_is_built() -> None:
+    setup = (REPOSITORY / "setup").read_text()
+
+    assert 0 < setup.index("\n  amp_lite_toolchains\n") < setup.index("\n  amp_lite_worker ")

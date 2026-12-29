@@ -14,5 +14,7 @@ microvm:
   # The policy gate's canary: the API server, which every run pod is denied.
   policyCanary: {{ printf "%s:%v" (index . 0).address (index . 0).port | quote }}
   {{- end }}
+packageFetch:
+  apparmor: {{ .Values.packageFetch.apparmor }}
 kubeApiServer:
   endpoints: {{ .Values.kubeApiServer.endpoints | toJson }}

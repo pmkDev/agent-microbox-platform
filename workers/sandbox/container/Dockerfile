@@ -31,25 +31,47 @@ COPY --chmod=0755 amp-sandbox-prepare amp-sandbox-diff /usr/local/bin/
 WORKDIR /workspace
 CMD ["sleep", "infinity"]
 
-# Claude Code from npm, which checks every package against the registry's integrity hash and
-# runs no install script here. Only the program itself goes on, which needs no Node.js, with
-# its package.json, by which the image scan knows it.
-FROM docker.io/library/node:26.15.1-trixie-slim@sha256:a74d637856659a6f5bb7e8e815a0c9c0be1901711ae0d0279c1e8a53e8d0c27e AS claude-code
+# Claude Code from npm: the package that holds the program for this platform, which needs no
+# Node.js. Docker fetches it itself, not a build step: those run behind lite mode's host
+# firewall, where a DNS server with a private address cannot be reached.
+FROM scripted AS claude-code
 # The version that microbox-claude has in full mode at the time of the pin; Renovate moves
-# each on its own.
-# renovate: datasource=npm depName=@anthropic-ai/claude-code
+# each on its own. The checksum is updated by hand.
+# renovate: datasource=npm depName=@anthropic-ai/claude-code-linux-x64
 ARG CLAUDE_CODE_VERSION=2.1.358
+ADD --checksum=sha256:2da49c7c61ec87f27789f9f2e0cbd40b39a1dffa156f10df74c3e674cd83368a \
+  https://registry.npmjs.org/@anthropic-ai/claude-code-linux-x64/-/claude-code-linux-x64-${CLAUDE_CODE_VERSION}.tgz /tmp/claude.tgz
 RUN set -eux; \
-    cd /tmp; \
-    npm install --ignore-scripts --no-fund --no-audit --no-update-notifier \
-      "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}"; \
-    install -D -m 0755 node_modules/@anthropic-ai/claude-code-linux-x64/claude /out/claude; \
-    install -m 0644 node_modules/@anthropic-ai/claude-code/package.json /out/package.json; \
+    mkdir /out; \
+    tar -xzf /tmp/claude.tgz -C /out --strip-components 1 --no-same-owner; \
+    chmod 0755 /out/claude; \
     test "$(/out/claude --version | cut -d' ' -f1)" = "${CLAUDE_CODE_VERSION}"
 
+# The toolchains a repository can name (.amp.toml, ADR-0021): agent-microbox's own bundles, by
+# the digests that its release MICROBOX_RELEASE pins (images/toolchain-digests.json there), as in
+# full mode. ./setup checks their signatures before it builds this image (deploy/lite.sh). They
+# change with agent-microbox's release only: raise that and the digests together
+# (packages/amp-sandbox/tests/test_microbox_pin.py).
+# MICROBOX_RELEASE=v0.3.0
+FROM ghcr.io/pmkdev/microbox-toolchain-node@sha256:3a026aaf976216db68a760cdce79b60eb280088ee85066343d35ec948d47b4b4 AS toolchain-node
+FROM ghcr.io/pmkdev/microbox-toolchain-python@sha256:86aa5932a2a0271a5cffea4a8c7e8da8496b0702b3a4de008dc5fe870f25d43f AS toolchain-python
+FROM ghcr.io/pmkdev/microbox-toolchain-rust@sha256:61b0eba8e35d50a0d5e80a44c61e90a2c586b04649e0fe9331e9a931a999a72b AS toolchain-rust
+
+# As microbox copies them into a box: root's, nobody else can write them, nothing is set-id.
+# Closed: amp-sandbox-prepare opens the ones that the run's repository names.
+FROM scripted AS toolchains
+RUN install -d -m 0755 /opt/microbox /opt/microbox/toolchains \
+    && install -d -m 0700 /opt/microbox/toolchains/node /opt/microbox/toolchains/python \
+        /opt/microbox/toolchains/rust
+COPY --from=toolchain-node --chown=0:0 / /opt/microbox/toolchains/node/22.24.0/
+COPY --from=toolchain-python --chown=0:0 / /opt/microbox/toolchains/python/3.13.18/
+COPY --from=toolchain-rust --chown=0:0 / /opt/microbox/toolchains/rust/1.97.0/
+RUN chmod -R u-s,g-s,go-w /opt/microbox/toolchains
+
 FROM scripted AS claude
-COPY --from=claude-code /out/ /usr/local/lib/node_modules/@anthropic-ai/claude-code/
-RUN ln -s ../lib/node_modules/@anthropic-ai/claude-code/claude /usr/local/bin/claude \
+COPY --from=toolchains /opt/microbox/ /opt/microbox/
+COPY --from=claude-code /out/ /usr/local/lib/node_modules/@anthropic-ai/claude-code-linux-x64/
+RUN ln -s ../lib/node_modules/@anthropic-ai/claude-code-linux-x64/claude /usr/local/bin/claude \
     && install -d -m 0755 /etc/claude-code
 # As in microbox-claude: no permission prompts and no sandbox of Claude Code's own, because
 # the container is the boundary; no self-update and no other traffic than the model's. Root's,

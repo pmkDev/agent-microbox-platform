@@ -12,6 +12,7 @@ from collections.abc import Iterable
 from dataclasses import asdict, dataclass
 from importlib import resources
 from importlib.resources.abc import Traversable
+from io import StringIO
 from pathlib import Path
 from typing import Any
 
@@ -75,7 +76,8 @@ def dumps(postings: Iterable[Posting]) -> str:
 
 def loads(text: str) -> list[Posting]:
     """Postings from JSON lines, as :func:`dumps` writes them."""
-    return [_posting(json.loads(line)) for line in text.splitlines() if line.strip()]
+    # str.splitlines() also splits on Unicode separators inside JSON strings.
+    return [_posting(json.loads(line)) for line in StringIO(text, newline=None) if line.strip()]
 
 
 def load_postings(path: Path | None = None) -> list[Posting]:

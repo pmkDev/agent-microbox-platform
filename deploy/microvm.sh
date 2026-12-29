@@ -1,6 +1,7 @@
 # shellcheck shell=bash
-# Full mode's microVM backend, for ./setup and ./teardown (docs/microvm-backend.md). Sourced after
-# deploy/lib.sh.
+# Full mode's microVM backend, for ./setup and ./teardown (docs/microvm-backend.md), and what lite
+# mode's package fetch shares with it: the hand-over storage and the look at AppArmor. Sourced
+# after deploy/lib.sh.
 #
 # - amp_microvm_kvm_group: the GID that owns /dev/kvm, for the run pods'
 #   supplementalGroups (the device plugin passes the node in with the host's owner and

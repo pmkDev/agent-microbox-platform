@@ -7,9 +7,12 @@ package manager runs and no archive is opened, so nothing of a package can run h
 
 :class:`HttpsDownloads` is the way out: HTTPS to the hosts of
 :data:`amp_sandbox.lockfiles.HOSTS`, at public addresses, without following a redirect. It uses
-no proxy and no credential, whatever its environment says. In full mode this runs in a pod of
+no proxy and no credential, whatever its environment says. In both modes this runs in a pod of
 its own (:func:`run_fetch`, ``amp-microvm-runner fetch``), whose NetworkPolicy is what really bounds
 it; the rules here give the same in a message that a person understands.
+
+A package that the package cache has (:mod:`amp_sandbox.package_cache`) is copied from there
+instead, under the same condition: the copy has the lockfile's hash.
 """
 
 import contextlib
@@ -51,6 +54,8 @@ _CHUNK = 256 * 1024
 #: says what they are, and where the packages go.
 LOCKFILES_DIR = Path("/var/run/amp/lockfiles")
 PACKAGES_DIR = Path("/var/run/amp/packages")
+#: The package cache, read-only.
+CACHE_DIR = Path("/var/run/amp/package-cache")
 REQUEST_NAME = "fetch.json"
 
 
@@ -74,15 +79,27 @@ def fetch_packages(
     max_seconds: float = MAX_FETCH_SECONDS,
     pause_s: float = 1.0,
     check: Callable[[], None] = lambda: None,
-) -> None:
-    """Put the file of each of ``packages`` into ``directory``. ``check`` is called now and then
-    and may raise. Raises :class:`PackageError`, and OSError when it cannot write."""
+    cache: Path | None = None,
+) -> int:
+    """Put the file of each of ``packages`` into ``directory``; how many of them came from
+    ``cache``. ``check`` is called now and then and may raise. Raises :class:`PackageError`, and
+    OSError when it cannot write."""
     end = time.monotonic() + max_seconds
     left = max_bytes
+    cached = 0
     for package in packages:
         check()
         if (directory / package.stored_name).exists():
             continue
+        if cache is not None:
+            # Missing, deleted meanwhile, damaged or changed: the download decides.
+            with contextlib.suppress(OSError, PackageError):
+                with (cache / package.stored_name).open("rb") as file:
+                    chunks = iter(lambda: file.read(_CHUNK), b"")
+                    size = _store(package, chunks, "the package cache", directory, left, end, check)
+                left -= size + _FILE_OVERHEAD
+                cached += 1
+                continue
         for attempt in range(1, _ATTEMPTS + 1):
             try:
                 left -= _fetch(package, directory, downloads, left, end, check) + _FILE_OVERHEAD
@@ -91,6 +108,7 @@ def fetch_packages(
                 if attempt == _ATTEMPTS:
                     raise PackageError(f"{package} cannot be downloaded: {error!r}") from error
                 time.sleep(pause_s * attempt)
+    return cached
 
 
 def _fetch(
@@ -102,9 +120,23 @@ def _fetch(
     check: Callable[[], None],
 ) -> int:
     """Download one file; its size."""
+    with downloads.read(package.url) as chunks:
+        return _store(package, chunks, package.url, directory, left, end, check)
+
+
+def _store(
+    package: LockedPackage,
+    chunks: Iterator[bytes],
+    source: str,
+    directory: Path,
+    left: int,
+    end: float,
+    check: Callable[[], None],
+) -> int:
+    """Write one file, if it is the lockfile's; its size."""
     found, size = hashlib.new(package.algorithm), 0
     partial = directory / "partial"
-    with partial.open("wb") as file, downloads.read(package.url) as chunks:
+    with partial.open("wb") as file:
         for chunk in chunks:
             check()
             size += len(chunk)
@@ -119,10 +151,13 @@ def _fetch(
             file.write(chunk)
     if found.hexdigest() != package.digest:
         raise PackageError(
-            f"{package} from {package.url} does not have the hash that the lockfile names"
+            f"{package} from {source} does not have the hash that the lockfile names"
             f" ({package.algorithm} {package.digest}, not {found.hexdigest()})"
         )
-    partial.chmod(0o640)
+    # For others too: the sandbox service, which takes it over into the package cache, has another
+    # UID, and in full mode another group. Who else may enter the directory is the
+    # hand-over storage's group only.
+    partial.chmod(0o644)
     partial.rename(directory / package.stored_name)
     return size
 
@@ -224,14 +259,23 @@ def run_fetch(
     request: Path = LOCKFILES_DIR,
     directory: Path = PACKAGES_DIR,
     downloads: Downloads | None = None,
+    cache: Path = CACHE_DIR,
 ) -> dict[str, object]:
-    """What the pod of a fetch does. The answer has the ``error`` that ended it, or none."""
+    """What the pod of a fetch does. The answer has the ``error`` that ended it, or none, and how
+    long the packages took."""
     document = cast(dict[str, object], json.loads((request / REQUEST_NAME).read_text()))
     names = cast(list[str], document["lockfiles"])
     lockfiles = {name: (request / str(i)).read_bytes() for i, name in enumerate(names)}
     try:
         packages = locked_packages(lockfiles, cast(dict[str, str], document["toolchains"]))
-        fetch_packages(packages, directory, downloads or HttpsDownloads())
+        begun = time.monotonic()
+        cached = fetch_packages(packages, directory, downloads or HttpsDownloads(), cache=cache)
     except (PackageError, LockfileError) as error:
         return {"uid": os.getuid(), "error": str(error)}
-    return {"uid": os.getuid(), "error": None, "packages": len(packages)}
+    return {
+        "uid": os.getuid(),
+        "error": None,
+        "packages": len(packages),
+        "from_cache": cached,
+        "seconds": round(time.monotonic() - begun, 3),
+    }

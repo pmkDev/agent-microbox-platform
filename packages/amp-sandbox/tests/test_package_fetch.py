@@ -58,6 +58,51 @@ def test_a_package_with_the_hash_of_its_lockfile_is_kept_under_that_hash(
     assert registry.requests == [MS, other]
 
 
+def test_the_service_can_read_what_the_fetch_pod_wrote(registry: Registry, tmp_path: Path) -> None:
+    # It has another UID and is not in the pod's group, so only the mode for others lets it take
+    # the package over into the package cache.
+    registry.answers[MS] = Answer(CONTENT)
+    fetch(registry, tmp_path, package())
+    [file] = tmp_path.iterdir()
+    assert file.stat().st_mode & 0o777 == 0o644
+
+
+def test_a_package_comes_from_the_cache_only_when_it_has_the_hash_of_its_lockfile(
+    registry: Registry, tmp_path: Path
+) -> None:
+    registry.answers[MS] = Answer(CONTENT)
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    cached = cache / package().stored_name
+    for number, (content, requests) in enumerate(
+        [(CONTENT, 0), (b"x" + CONTENT[1:], 1), (CONTENT + b"x", 1), (b"", 1), (None, 1)]
+    ):
+        cached.unlink(missing_ok=True)
+        if content is not None:
+            cached.write_bytes(content)
+        registry.requests.clear()
+        directory = tmp_path / str(number)
+        directory.mkdir()
+
+        fetch(registry, directory, package(), cache=cache, max_bytes=len(CONTENT))
+
+        assert {f.name: f.read_bytes() for f in directory.iterdir()} == {cached.name: CONTENT}
+        assert len(registry.requests) == requests, content
+
+
+def test_cached_packages_count_towards_the_size_limit(registry: Registry, tmp_path: Path) -> None:
+    other = "https://registry.npmjs.org/other/-/other-1.0.0.tgz"
+    registry.answers[other] = Answer(b"other")
+    cache, directory = tmp_path / "cache", tmp_path / "packages"
+    cache.mkdir()
+    directory.mkdir()
+    (cache / package().stored_name).write_bytes(CONTENT)
+
+    packages = (package(), package("other", other, b"other"))
+    with pytest.raises(PackageError, match=r"larger than the limit .* other 2\.1\.3"):
+        fetch(registry, directory, *packages, cache=cache, max_bytes=len(CONTENT))
+
+
 def test_a_package_with_another_hash_is_not_kept_and_named(
     registry: Registry, tmp_path: Path
 ) -> None:

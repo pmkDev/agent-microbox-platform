@@ -28,7 +28,9 @@ import {
   toJsonl,
 } from "./events.ts";
 import { forwardToPiiService, takePiiDetections } from "./model.ts";
+import { MAX_PATCH_BYTES, type Violation, patchRejected, rejection, violations } from "./patch.ts";
 import {
+  type BoxConfig,
   DUMMY_MODEL_KEY,
   MAX_BODY_BYTES,
   ProtocolError,
@@ -68,9 +70,14 @@ interface SandboxProps {
 const CA_PATH = "/etc/cloudflare/certs/cloudflare-containers-ca.crt";
 const AGENT_USER = "agent";
 const WORKSPACE = "/workspace";
-/** How amp-sandbox-prepare says that the repository has a repository config (.amp.toml). */
-const REPOSITORY_CONFIG_EXIT = 6;
-const MAX_PATCH_BYTES = 16 * 1024 * 1024;
+/** What amp-sandbox-prepare refuses the repository for, by its exit code. */
+const REFUSALS: Partial<Record<number, "repository_config" | "toolchain">> = { 6: "repository_config", 7: "toolchain" };
+/** Where the image has each toolchain, as agent-microbox puts it into a box. */
+const TOOLCHAINS = "/opt/microbox/toolchains";
+/** Where the scripts that install a repository's packages look for them (amp_sandbox.package_folder). */
+const PACKAGES_DIR = "/opt/microbox/packages";
+/** What a check box may put into its report (amp_sandbox.checks, MAX_REPORT_BYTES). */
+const MAX_REPORT_BYTES = 1024 * 1024;
 // A container without a request for this long is stopped, or for longer than its run's limit
 // plus the margin when that is more.
 const INACTIVITY_MS = 40 * 60 * 1000;
@@ -85,18 +92,26 @@ const MODEL_VARIABLES = [
   "ANTHROPIC_SMALL_FAST_MODEL",
 ];
 
-// The environment of every agent command. exec() inherits nothing from start(). The image
-// trusts the Cloudflare CA system-wide once amp-sandbox-prepare ran; Node and Claude Code
-// read only this. `model` stands under every name Claude Code asks for a model by, so that
-// its helpers and subagents use it too, as in full mode (amp_sandbox.microvm_runner).
-function agentEnvironment(env: Env, model: string | null): Record<string, string> {
+// The environment of every command in the sandbox. exec() inherits nothing from start(). The
+// image trusts the Cloudflare CA system-wide once amp-sandbox-prepare ran; Node and Claude
+// Code read only this. The repository's toolchains come first on PATH.
+function boxEnvironment(config: BoxConfig | null): Record<string, string> {
+  const toolchains = (config?.toolchains ?? []).map(({ name, version }) => `${TOOLCHAINS}/${name}/${version}/bin`);
   return {
     HOME: "/home/agent",
-    PATH: "/usr/local/bin:/usr/bin:/bin",
+    PATH: [...toolchains, "/usr/local/bin", "/usr/bin", "/bin"].join(":"),
     LANG: "C.UTF-8",
+    NODE_EXTRA_CA_CERTS: CA_PATH,
+  };
+}
+
+// What the agent has besides, and a check has not. `model` stands under every name Claude
+// Code asks for a model by, so that its helpers and subagents use it too, as in full mode
+// (amp_sandbox.microvm_runner).
+function modelEnvironment(env: Env, model: string | null): Record<string, string> {
+  return {
     ANTHROPIC_API_KEY: DUMMY_MODEL_KEY,
     ANTHROPIC_BASE_URL: `https://${env.MODEL_HOST}`,
-    NODE_EXTRA_CA_CERTS: CA_PATH,
     ...(model === null ? {} : Object.fromEntries(MODEL_VARIABLES.map((name) => [name, model]))),
   };
 }
@@ -149,6 +164,11 @@ interface Meta {
   baseCommit: string;
   task: string;
   model: string | null;
+  config: BoxConfig | null;
+  /** AMP's directory in the workspace of a check box; null in the agent's sandbox. */
+  checks: string | null;
+  /** Where a package that ended the agent's sandbox is named; null without packages. */
+  problem: string | null;
   containerImage: string;
   startedAt: number;
 }
@@ -157,7 +177,7 @@ interface ExecRecord extends ExecOutcome {
   wallClockLimitMs: number;
 }
 
-export type Result<T> = { ok: true; value: T } | { ok: false; error: "gone" | "conflict" | "start_failed" | "repository_config"; message: string };
+export type Result<T> = { ok: true; value: T } | { ok: false; error: "gone" | "conflict" | "start_failed" | "repository_config" | "toolchain"; message: string };
 
 /** The model requests the PII service scanned for a run, and the PII values it detected. */
 export interface PiiCounts {
@@ -165,8 +185,18 @@ export interface PiiCounts {
   detections: number;
 }
 
+interface Ran {
+  exitCode: number;
+  stdout: Uint8Array;
+  stderr: string;
+}
+
 export interface Outputs {
   patch: string;
+  /** What a check box says of its checks, base64; only there, and after an exit 0. */
+  report?: string;
+  /** Which package ended the agent's sandbox, base64, if one did (amp_sandbox.package_folder). */
+  problem?: string;
   events: string;
   summary: RunSummary;
   /** Locally, where the model path goes through the PII service; absent without a request. */
@@ -208,31 +238,54 @@ export class RunSandbox extends DurableObject<Env> {
       baseCommit: request.baseCommit,
       task: request.task,
       model: request.agent.model,
+      config: request.config,
+      checks: request.check?.directory ?? null,
+      problem: request.problem,
       containerImage,
       startedAt: Date.now(),
     };
     this.ctx.storage.kv.put("meta", meta);
+    let cpus: number;
     try {
       this.#container.start({
         image,
         enableInternet: false,
         labels: { "amp-sandbox": sandbox },
+        env: size(request.config),
         ...(this.env.SANDBOX_INSTANCE === undefined ? {} : { instance: this.env.SANDBOX_INSTANCE }),
       });
-      // Before any command runs: one handler per allowed host, then everything else.
+      // Before any command runs: one handler per allowed host, then everything else. A check
+      // box has no allowed host.
       const props = { props: { sandbox } };
-      await this.#container.interceptOutboundHttps(this.env.MODEL_HOST, this.#exports.ModelOutbound(props));
+      if (request.check === null) {
+        await this.#container.interceptOutboundHttps(this.env.MODEL_HOST, this.#exports.ModelOutbound(props));
+      }
       await this.#container.interceptOutboundHttps("*", this.#exports.DeniedOutbound(props));
       await this.#container.interceptAllOutboundHttp(this.#exports.DeniedOutbound(props));
       await this.#container.setInactivityTimeout(INACTIVITY_MS);
-      const prepared = await this.#run(["/usr/local/bin/amp-sandbox-prepare", request.baseCommit], "root", "/", {}, request.bundle);
-      if (prepared.exitCode === REPOSITORY_CONFIG_EXIT) {
+      const { check, config } = request;
+      const prepared = await this.#run(
+        ["/usr/local/bin/amp-sandbox-prepare", request.baseCommit, ...(check === null ? [] : [check.directory, ...check.commands])],
+        "root",
+        "/",
+        {
+          AMP_CONFIG: config === null ? "unread" : "read",
+          AMP_TOOLCHAINS: (config?.toolchains ?? []).map(({ name, version }) => `${name}@${version}`).join(" "),
+          ...size(config),
+          AMP_PATCH_BYTES: String(check?.patch.length ?? 0),
+        },
+        ...(check === null ? [] : [check.patch]),
+        request.bundle,
+      );
+      const refusal = REFUSALS[prepared.exitCode];
+      if (refusal !== undefined) {
         await this.destroy();
-        return { ok: false, error: "repository_config", message: prepared.stderr.trim().slice(-2000) };
+        return { ok: false, error: refusal, message: prepared.stderr.trim().slice(-2000) };
       }
       if (prepared.exitCode !== 0) {
         throw new Error(`the workspace could not be prepared: ${prepared.stderr.slice(-2000)}`);
       }
+      cpus = Number(new TextDecoder().decode(prepared.stdout).trim());
     } catch (cause) {
       await this.destroy();
       return { ok: false, error: "start_failed", message: describe(cause) };
@@ -240,17 +293,36 @@ export class RunSandbox extends DurableObject<Env> {
     this.record(
       event(request.runId, "run_started", new Date(), {
         policy: {
-          profiles: request.agent.profiles,
+          profiles: request.check === null ? request.agent.profiles : ["offline"],
           project_policy: { commit: request.baseCommit },
-          egress_allow: [this.env.MODEL_HOST],
+          egress_allow: request.check === null ? [this.env.MODEL_HOST] : [],
           tls_interception: true,
           secrets: [],
+          ...configured(request.config, cpus),
         },
         image: request.agent.image,
         backend: "container",
         container_image: containerImage,
       }),
     );
+    return { ok: true, value: null };
+  }
+
+  /**
+   * Unpack the packages of the repository's lockfiles, which AMP has fetched and checked, before
+   * the task runs. They are the agent's, as in a box of microbox: npm writes next to its cache.
+   * They are not read into memory here: there can be 1000 MiB.
+   */
+  async packages(archive: ReadableStream<Uint8Array>): Promise<Result<null>> {
+    if (this.#meta() === undefined || !this.#container.running) return gone(this.ctx.id.name);
+    if (this.ctx.storage.kv.get("exec") !== undefined) {
+      return { ok: false, error: "conflict", message: "the task already ran" };
+    }
+    const unpack = `tar --extract --no-same-owner --directory ${PACKAGES_DIR} && chown -R -h ${AGENT_USER}: ${PACKAGES_DIR}`;
+    const unpacked = await this.#exec(["/bin/sh", "-c", `umask 022; mkdir -p ${PACKAGES_DIR} && ${unpack}`], "root", "/", {}, archive);
+    if (unpacked.exitCode !== 0) {
+      return { ok: false, error: "start_failed", message: `the packages could not be unpacked: ${unpacked.stderr.slice(-2000)}` };
+    }
     return { ok: true, value: null };
   }
 
@@ -280,7 +352,7 @@ export class RunSandbox extends DurableObject<Env> {
       const process = await this.#container.exec(["/bin/sh", "-c", meta.task], {
         cwd: WORKSPACE,
         user: AGENT_USER,
-        env: agentEnvironment(this.env, meta.model),
+        env: { ...boxEnvironment(meta.config), ...(meta.checks === null ? modelEnvironment(this.env, meta.model) : {}) },
         stdout: "ignore",
         stderr: "ignore",
         signal: abort.signal,
@@ -323,21 +395,66 @@ export class RunSandbox extends DurableObject<Env> {
       return { ok: false, error: "conflict", message: "the task has not run" };
     }
     let patch: Uint8Array = new Uint8Array();
-    if (!outcome.limitReached && outcome.exitCode === 0) {
-      // Like microbox: a patch is collected only after the agent exited 0.
-      const diff = await this.#run(["/usr/local/bin/amp-sandbox-diff", meta.baseCommit], "root", "/", {});
-      if (diff.exitCode !== 0) throw new Error(`the patch could not be collected: ${diff.stderr.slice(-2000)}`);
-      if (diff.stdout.length > MAX_PATCH_BYTES) throw new Error("the patch is larger than 16 MiB");
-      patch = diff.stdout;
+    let refused: Violation[] = [];
+    let report: Uint8Array | undefined;
+    let problem: Uint8Array | undefined;
+    if (meta.checks !== null) {
+      // All that leaves a check box: its report, whatever the checks made of the workspace.
+      if (!outcome.limitReached && outcome.exitCode === 0) report = await this.#read(`${meta.checks}/report`);
+    } else if (!outcome.limitReached && outcome.exitCode === 0) {
+      // Like microbox: a patch is collected only after the agent exited 0, and none of it is
+      // kept when it changes what no run may change.
+      patch = await this.#diff(meta.baseCommit);
+      refused = violations(patch);
+      if (refused.length > 0) patch = new Uint8Array();
+      // Such a sandbox has nothing but this file in its workspace that is new, and its patch is
+      // dropped by the caller.
+      if (meta.problem !== null && (await this.#exists(meta.problem))) problem = await this.#read(meta.problem);
     }
     let summary = this.ctx.storage.kv.get<RunSummary>("summary");
     if (summary === undefined) {
+      if (refused.length > 0) {
+        outcome.patchRejected = rejection(refused);
+        this.record(patchRejected(meta.runId, refused, new Date()));
+      }
       summary = summarize(meta.runId, this.#events(), outcome, Date.now() - meta.startedAt, outcome.wallClockLimitMs);
       this.record(runFinished(summary, new Date()));
       this.ctx.storage.kv.put("summary", summary);
     }
     const pii = this.ctx.storage.kv.get<PiiCounts>("pii");
-    return { ok: true, value: { patch: toBase64(patch), events: toJsonl(this.#events()), summary, ...(pii === undefined ? {} : { pii }) } };
+    return {
+      ok: true,
+      value: {
+        patch: toBase64(patch),
+        events: toJsonl(this.#events()),
+        summary,
+        ...(report === undefined ? {} : { report: toBase64(report) }),
+        ...(problem === undefined ? {} : { problem: toBase64(problem) }),
+        ...(pii === undefined ? {} : { pii }),
+      },
+    };
+  }
+
+  async #exists(file: string): Promise<boolean> {
+    const look = await this.#run(["/bin/sh", "-c", '[ -e "$1" ] || [ -L "$1" ] || echo no', "sh", file], AGENT_USER, WORKSPACE, {});
+    if (look.exitCode !== 0) throw new Error(`${file} could not be looked for: ${look.stderr.slice(-2000)}`);
+    return look.stdout.length === 0;
+  }
+
+  /** Read as the agent's user, because a check may have put a link in the report's place. */
+  async #read(file: string): Promise<Uint8Array> {
+    const read = ["/usr/bin/timeout", "30", "/usr/bin/head", "-c", String(MAX_REPORT_BYTES), file];
+    const report = await this.#run(read, AGENT_USER, WORKSPACE, {});
+    if (report.exitCode !== 0) throw new Error(`${file} could not be read: ${report.stderr.slice(-2000)}`);
+    return report.stdout;
+  }
+
+  /** The patch, or so much of it that it is too large. */
+  async #diff(baseCommit: string): Promise<Uint8Array> {
+    const collect = ["/usr/bin/timeout", "--kill-after=5", "240", "/usr/local/bin/amp-sandbox-diff"];
+    const diff = await this.#run([...collect, baseCommit, String(MAX_PATCH_BYTES + 1)], "root", "/", {});
+    if (diff.exitCode !== 0) throw new Error(`the patch could not be collected: ${diff.stderr.slice(-2000)}`);
+    return diff.stdout;
   }
 
   /** Stop the container and forget the run. Idempotent; safe while exec runs. */
@@ -393,22 +510,69 @@ export class RunSandbox extends DurableObject<Env> {
     return Array.from(this.ctx.storage.kv.list<EventRecord>({ prefix: "event:" }), ([, record]) => record);
   }
 
-  async #run(
+  #run(argv: string[], user: string, cwd: string, env: Record<string, string>, ...stdin: Uint8Array[]): Promise<Ran> {
+    return this.#exec(argv, user, cwd, env, stdin.length === 0 ? null : new Blob(stdin).stream());
+  }
+
+  async #exec(
     argv: string[],
     user: string,
     cwd: string,
     env: Record<string, string>,
-    stdin?: Uint8Array,
-  ): Promise<{ exitCode: number; stdout: Uint8Array; stderr: string }> {
+    stdin: ReadableStream | null,
+  ): Promise<Ran> {
     const process = await this.#container.exec(argv, {
       cwd,
       user,
       env: { PATH: "/usr/local/bin:/usr/bin:/bin", ...env },
-      ...(stdin === undefined ? {} : { stdin: new Blob([stdin]).stream() }),
+      ...(stdin === null ? {} : { stdin }),
     });
     const output = await process.output();
     return { exitCode: output.exitCode, stdout: new Uint8Array(output.stdout), stderr: new TextDecoder().decode(output.stderr) };
   }
+}
+
+// --- The repository config --------------------------------------------------------------------
+
+/** A box's size in full mode (amp_sandbox.repository_config, DEFAULT_LIMITS). */
+const DEFAULT_MEMORY_MIB = 4096;
+const DEFAULT_VCPUS = 2;
+
+/**
+ * The size of the container in its environment, both values when the repository names one of
+ * them. workerd's own way to a size (`instance`) does nothing under wrangler dev, and it does
+ * not pass labels on to Docker, so deploy/lite-sidecar-guard.sh reads these and sets them with
+ * Docker; amp-sandbox-prepare waits for that.
+ */
+function size(config: BoxConfig | null): Record<string, string> {
+  const value = (name: string): number | undefined => config?.limits.find((limit) => limit.name === name)?.value;
+  const [memory, vcpus] = [value("memory_mib"), value("vcpus")];
+  if (memory === undefined && vcpus === undefined) return {};
+  return { AMP_MEMORY_MIB: String(memory ?? DEFAULT_MEMORY_MIB), AMP_VCPUS: String(vcpus ?? DEFAULT_VCPUS) };
+}
+
+/**
+ * What the repository config did, for the run's events, as microbox records it. The container
+ * has `cpus` CPUs, which are fewer than it asks for on a machine that has not as many.
+ */
+function configured(config: BoxConfig | null, cpus: number): Record<string, unknown> {
+  const toolchains = config?.toolchains ?? [];
+  const limits = config?.limits ?? [];
+  return {
+    ...(toolchains.length === 0 ? {} : { toolchains: toolchains.map((toolchain) => ({ ...toolchain, origin: "caller" })) }),
+    ...(limits.length === 0
+      ? {}
+      : {
+          limits: limits.map(({ name, value, reason }) => ({
+            limit: name,
+            value,
+            reason,
+            origin: "project",
+            // Docker cannot bound a container's disk on every machine (docs/limits.md).
+            ...(name === "disk_mib" || (name === "vcpus" && cpus !== value) ? { enforced: false } : {}),
+          })),
+        }),
+  };
 }
 
 function gone(sandbox: string | undefined): { ok: false; error: "gone"; message: string } {
@@ -434,7 +598,7 @@ export class Registry extends DurableObject<Env> {
 
 // --- HTTP API -------------------------------------------------------------------------------
 
-const ROUTE = /^\/v1\/sandboxes(?:\/([^/]+)(?:\/(exec|stop|outputs))?)?$/;
+const ROUTE = /^\/v1\/sandboxes(?:\/([^/]+)(?:\/(exec|stop|outputs|packages))?)?$/;
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
@@ -461,6 +625,11 @@ export default {
           exit_code: outcome.exitCode,
           limit_reached: outcome.limitReached,
         }));
+      }
+      if (resource === "packages" && request.method === "PUT") {
+        if (request.body === null) throw new ProtocolError(400, "the packages are a tar archive");
+        const taken = await stub.packages(request.body);
+        return taken.ok ? new Response(null, { status: 204 }) : answer(taken, (value) => value);
       }
       if (resource === "stop" && request.method === "POST") {
         const stopped = await stub.stop();

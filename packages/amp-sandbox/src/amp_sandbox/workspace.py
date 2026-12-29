@@ -24,8 +24,8 @@ import errno
 import math
 import os
 import re
+import secrets
 import select
-import shutil
 import signal
 import subprocess
 import tempfile
@@ -365,16 +365,95 @@ def patch_applies(git_dir: Path, commit: str, patch: Path) -> bool:
 
 
 def remove_directory(directory: Path) -> None:
-    """Delete a directory of the hand-over storage, if it is there. Raises OSError."""
-    with contextlib.suppress(FileNotFoundError):
+    """Delete a directory of the hand-over storage, if it is there. Raises OSError.
+
+    A package fetch that was taken over can leave directories thousands of levels deep, and
+    ``shutil.rmtree`` keeps an open file and the full path for each level."""
+    while not _remove_if_empty(directory):
+        # When somebody else deletes in there too, the next try goes on from what is left.
+        with contextlib.suppress(FileNotFoundError), _opened(directory) as top:
+            _Emptying(top).run()
+
+
+class _Emptying:
+    """Empties the open directory ``top`` with a few open files, however deep it is: what lies
+    deeper than ``_LEVELS`` is moved up to the top, and emptied from there."""
+
+    _LEVELS = 10
+
+    def __init__(self, top: int) -> None:
+        self._top = top
+        self._prefix = f".deleting-{secrets.token_hex(8)}-"
+        self._moved = 0
+        self._deleted = 0
+        self._not_moved: OSError | None = None
+
+    def run(self) -> None:
+        self._empty(self._top, self._LEVELS)
+        # By name, because listing the top again and again takes long when it held many files.
+        emptied = 0
+        while emptied < self._moved:
+            self._remove(f"{self._prefix}{emptied}", self._top, self._LEVELS)
+            emptied += 1
+        # On a full disk there may be no room for another name at the top. What was deleted or
+        # moved made some, so the caller's next try gets further.
+        if self._not_moved is not None and self._deleted + self._moved == 0:
+            raise self._not_moved
+
+    def _empty(self, directory: int, levels: int) -> None:
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                if not entry.is_dir(follow_symlinks=False):
+                    os.unlink(entry.name, dir_fd=directory)
+                    self._deleted += 1
+                elif not entry.name.startswith(self._prefix):
+                    self._remove(entry.name, directory, levels)
+
+    def _remove(self, name: str, parent: int, levels: int) -> None:
+        if not _remove_if_empty(name, parent):
+            if levels == 0:
+                self._move_up(name, parent)
+                return
+            with _opened(name, parent) as directory:
+                self._empty(directory, levels - 1)
+            if not _remove_if_empty(name, parent):
+                return  # something in it could not be moved
+        self._deleted += 1
+
+    def _move_up(self, name: str, parent: int) -> None:
+        target = f"{self._prefix}{self._moved}"
         try:
-            # An empty one can be the kubelet's, made for a pod whose workspace was already
-            # gone: it is root's, so it can be deleted but not looked into.
-            directory.rmdir()
+            os.rename(name, target, src_dir_fd=parent, dst_dir_fd=self._top)
         except OSError as error:
-            if error.errno != errno.ENOTEMPTY:
+            if error.errno not in (errno.ENOSPC, errno.EDQUOT):
                 raise
-            shutil.rmtree(directory)
+            self._not_moved = error
+        else:
+            self._moved += 1
+
+
+def _remove_if_empty(directory: Path | str, parent: int | None = None) -> bool:
+    """Whether it is gone now. An empty one can be the kubelet's, made for a pod whose
+    workspace was already gone: it is root's, so it can be deleted but not looked into."""
+    try:
+        os.rmdir(directory, dir_fd=parent)
+    except FileNotFoundError:
+        return True
+    except OSError as error:
+        if error.errno != errno.ENOTEMPTY:
+            raise
+        return False
+    return True
+
+
+@contextlib.contextmanager
+def _opened(directory: Path | str, parent: int | None = None) -> Generator[int]:
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    descriptor = os.open(directory, flags, dir_fd=parent)
+    try:
+        yield descriptor
+    finally:
+        os.close(descriptor)
 
 
 def _init(git_dir: Path, commit: str, limit: _Limit, work_tree: Path | None = None) -> None:

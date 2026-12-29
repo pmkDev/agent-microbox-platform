@@ -18,10 +18,10 @@ from amp_charts.render import DEPLOY
 from amp_sandbox.backend import AgentDefinition, PackagesId, RunRequest
 from amp_sandbox.microvm import (
     MicroVMConfig,
-    fetch_job_manifest,
     job_manifest,
     new_sandbox_id,
 )
+from amp_sandbox.package_pods import fetch_job_manifest
 
 API = Address("10.0.0.4")
 API_PORT = 6443
@@ -223,7 +223,7 @@ def test_the_pod_of_a_check_box_reaches_public_https_and_no_model_path(
 
 
 def fetch_pod(config: MicroVMConfig) -> Pod:
-    job = cast(Manifest, fetch_job_manifest(config, PackagesId("pkg-0123456789abcdef")))
+    job = cast(Manifest, fetch_job_manifest(config.packages, PackagesId("pkg-0123456789abcdef")))
     labels = cast(dict[str, str], job["spec"]["template"]["metadata"]["labels"])
     return Pod("package-fetch", config.namespace, labels)
 
