@@ -370,6 +370,7 @@ def remove_directory(directory: Path) -> None:
     A package fetch that was taken over can leave directories thousands of levels deep, and
     ``shutil.rmtree`` keeps an open file and the full path for each level."""
     while not _remove_if_empty(directory):
+        # When somebody else deletes in there too, the next try goes on from what is left.
         with contextlib.suppress(FileNotFoundError), _opened(directory) as top:
             _Emptying(top).run()
 
@@ -403,8 +404,7 @@ class _Emptying:
         with os.scandir(directory) as entries:
             for entry in entries:
                 if not entry.is_dir(follow_symlinks=False):
-                    with contextlib.suppress(FileNotFoundError):
-                        os.unlink(entry.name, dir_fd=directory)
+                    os.unlink(entry.name, dir_fd=directory)
                     self._deleted += 1
                 elif not entry.name.startswith(self._prefix):
                     self._remove(entry.name, directory, levels)
@@ -414,7 +414,7 @@ class _Emptying:
             if levels == 0:
                 self._move_up(name, parent)
                 return
-            with contextlib.suppress(FileNotFoundError), _opened(name, parent) as directory:
+            with _opened(name, parent) as directory:
                 self._empty(directory, levels - 1)
             if not _remove_if_empty(name, parent):
                 return  # something in it could not be moved
