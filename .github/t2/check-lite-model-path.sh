@@ -71,7 +71,7 @@ if grep -q ' 000$' <<<"$control"; then
   exit 1
 fi
 
-task="curl -sS --max-time 120 -D model.headers -o model.json -w '%{http_code}' https://api.anthropic.com/v1/messages \
+task="curl -sS --max-time 120 -D model.headers -o model.json -w '%{http_code}' \"\$ANTHROPIC_BASE_URL/v1/messages\" \
   -H \"x-api-key: \$ANTHROPIC_API_KEY\" -H 'anthropic-version: 2023-06-01' -H 'content-type: application/json' \
   -d '{\"model\": \"$model\", \"max_tokens\": 64, \"messages\": [{\"role\": \"user\", \"content\": \"Echo: Bitte an $name weiterleiten.\"}]}' \
   > model.status || true; { $probe } > reach.txt 2>&1; exit 0"
@@ -97,7 +97,7 @@ assert "x-amp-pii-detections" not in files["model.headers"].lower(), files["mode
 assert run["pii"] == {"model_requests": 1, "detections": 1}, run["pii"]
 print("--- the run's PII counts:", run["pii"])
 allowed = [e["destination"] for e in run["events"] if e["type"] == "egress_allowed"]
-assert allowed == ["api.anthropic.com"], run["events"]
+assert allowed == ["model.amp.internal"], run["events"]
 print("--- what the sandbox reached directly:")
 print(files["reach.txt"])
 reach = dict(line.split() for line in files["reach.txt"].splitlines())
@@ -142,7 +142,7 @@ git -C "$scratch/repo" add README.md
 git -C "$scratch/repo" -c user.name=t2 -c user.email=t2@example.invalid commit --quiet --message base
 amp() { uv run --locked --no-dev --package amp-cli amp --url "http://127.0.0.1:$port" "$@"; }
 task="echo '{\"type\": \"tool_use\", \"id\": \"toolu_printed\", \"name\": \"bash\", \"input\": {}}'
-curl -sS --fail --max-time 120 -o /dev/null \"\${ANTHROPIC_BASE_URL:-https://api.anthropic.com}/v1/messages\" \\
+curl -sS --fail --max-time 120 -o /dev/null \"\$ANTHROPIC_BASE_URL/v1/messages\" \\
   -H \"x-api-key: \$ANTHROPIC_API_KEY\" -H 'anthropic-version: 2023-06-01' -H 'content-type: application/json' \\
   -d '{\"model\": \"$model-log\", \"max_tokens\": 64, \"messages\": [{\"role\": \"user\", \"content\": \"Echo: Bitte an $name weiterleiten.\"}]}'"
 amp run --agent scripted --repository "$scratch/repo" --task "$task" --no-wait >"$scratch/accepted.json"

@@ -8,8 +8,10 @@
   "main": "src/index.ts",
   "compatibility_date": "2026-09-15",
   "vars": {
-    // The host the agent calls for the model: its only allowed host.
-    "MODEL_HOST": "api.anthropic.com",
+    // The host the agent calls for the model: its only allowed host. A name of AMP's own that
+    // exists nowhere else, as in full mode: called api.anthropic.com, Claude Code sends more
+    // than to any other host, which Anthropic refuses when it comes through AMP (#226).
+    "MODEL_HOST": "model.amp.internal",
     // Where the model handler forwards to: the PII service in the cluster, which ./setup
     // and the tests set. Empty here, so a Worker started without it refuses every model
     // call instead of sending its token anywhere else.

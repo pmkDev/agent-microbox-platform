@@ -111,7 +111,7 @@ from amp_sandbox_service.storage import InMemoryObjectStore
 API_TOKEN = "dummy-worker-token-0000"  # noqa: S105 - a dummy
 #: The egress sidecar's control port (deploy/lite-firewall.sh, AMP_LITE_FW_SIDECAR_PORT).
 SIDECAR_CONTROL_PORT = 39001
-MODEL_HOST = "api.anthropic.com"
+MODEL_HOST = "model.amp.internal"
 GUARD_LOG = SIDECAR_GUARD.with_name("lite-guard-log.sh")
 #: The agent image the Worker maps to its sandbox image (wrangler.jsonc, AGENT_IMAGES).
 SANDBOX_IMAGE_DOCKERFILE = WORKER_DIR / "container" / "Dockerfile"
@@ -775,7 +775,9 @@ class TestEgress:
             ' -d \'{"model":"mock","max_tokens":8,"messages":[{"role":"user","content":"hi"}]}\''
             " > model.json; echo $? > model.exit;"
             f" curl -sS --max-time 10 -o /dev/null http://{MODEL_HOST}/v1/messages"
-            " -d '{}' 2>/dev/null; echo $? > model-http.exit",
+            " -d '{}' 2>/dev/null; echo $? > model-http.exit;"
+            " curl -sS --max-time 10 -o /dev/null https://api.anthropic.com/v1/messages"
+            " -d '{}' 2>/dev/null; echo $? > anthropic.exit",
         )
 
         assert outputs.summary.status is RunStatus.SUCCEEDED
@@ -797,6 +799,11 @@ class TestEgress:
             e["type"] == "denial" and e["destination"] == MODEL_HOST and e["protocol"] == "http"
             for e in events
         )
+        # Anthropic's own name is denied like any other: the agent calls it by AMP's (#226).
+        assert _added(outputs.patch, "anthropic.exit") != ["0"]
+        assert ("dns", "api.anthropic.com") in {
+            (e["kind"], e["destination"]) for e in events if e["type"] == "denial"
+        }
         assert PLANTED_CREDENTIAL.encode() not in outputs.patch + outputs.events
         # The PII service's detection count is the run's, never the sandbox's.
         answer_headers = "\n".join(_added(outputs.patch, "model.headers")).lower()

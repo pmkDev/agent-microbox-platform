@@ -73,7 +73,7 @@ fi
 # sandbox_model_call <run id>: the HTTP status of one model call from a lite sandbox; its
 # answer goes to $answer.
 sandbox_model_call() {
-  local task="curl -sS --max-time 60 -o model.json -w '%{http_code}' https://api.anthropic.com/v1/messages \
+  local task="curl -sS --max-time 60 -o model.json -w '%{http_code}' \"\$ANTHROPIC_BASE_URL/v1/messages\" \
     -H \"x-api-key: \$ANTHROPIC_API_KEY\" -H 'anthropic-version: 2023-06-01' -H 'content-type: application/json' \
     -d '{\"model\": \"claude-haiku-5-5\", \"max_tokens\": 16, \"messages\": [{\"role\": \"user\", \"content\": \"Echo: kill switch\"}]}' \
     > model.status || true; exit 0"
