@@ -7,6 +7,7 @@ import os
 import shutil
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from typing import IO
 
 import pytest
 from amp_sandbox import package_cache
@@ -69,6 +70,36 @@ def test_it_takes_nothing_that_is_not_what_its_name_says(
     PackageCache(directory).keep(fetched)
 
     assert names(directory) == {good.name}
+
+
+def test_what_a_fetch_left_there_leaves_no_file_open(
+    fetched: Path, directory: Path, tmp_path: Path
+) -> None:
+    # The service lives long: what stays open adds up over the runs until it can open nothing.
+    for number in range(20):
+        (fetched / name_of(b"directory %d" % number)).mkdir()
+    os.mkfifo(fetched / name_of(b"fifo"))
+    (fetched / name_of(b"link")).symlink_to(tmp_path)
+    before = set(os.listdir("/proc/self/fd"))
+
+    PackageCache(directory).keep(fetched)
+
+    assert set(os.listdir("/proc/self/fd")) == before
+
+
+def test_a_copy_that_differs_from_what_was_checked_is_not_kept(
+    fetched: Path, directory: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    put(fetched, b"content")
+
+    def copy_something_else(_source: IO[bytes], copy: IO[bytes]) -> None:
+        copy.write(b"CONTENT")
+
+    monkeypatch.setattr(shutil, "copyfileobj", copy_something_else)
+
+    PackageCache(directory).keep(fetched)
+
+    assert names(directory) == set()
 
 
 def test_it_replaces_an_entry_that_was_changed(fetched: Path, directory: Path) -> None:
