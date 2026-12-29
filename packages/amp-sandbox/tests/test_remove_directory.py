@@ -169,5 +169,34 @@ def test_a_link_that_takes_the_place_of_a_directory_meanwhile_is_not_followed(
     assert (outside / "kept").read_bytes() == b"kept"
 
 
+def test_what_somebody_else_deletes_meanwhile_is_no_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    left = tmp_path / "left"
+    (left / "inner" / "deep").mkdir(parents=True)
+    (left / "file").touch()
+    rmdir, unlink = os.rmdir, os.unlink
+
+    def rmdir_and_lose_it(path: Path | str, *, dir_fd: int | None = None) -> None:
+        try:
+            rmdir(path, dir_fd=dir_fd)
+        except OSError:
+            if path == "inner":
+                rmdir(left / "inner" / "deep")
+                rmdir(left / "inner")
+            raise
+
+    def lose_it_and_unlink(path: str, *, dir_fd: int) -> None:
+        unlink(path, dir_fd=dir_fd)
+        unlink(path, dir_fd=dir_fd)
+
+    monkeypatch.setattr(os, "rmdir", rmdir_and_lose_it)
+    monkeypatch.setattr(os, "unlink", lose_it_and_unlink)
+
+    remove_directory(left)
+
+    assert list(tmp_path.iterdir()) == []
+
+
 def test_a_directory_that_is_gone_is_no_error(tmp_path: Path) -> None:
     remove_directory(tmp_path / "gone")
