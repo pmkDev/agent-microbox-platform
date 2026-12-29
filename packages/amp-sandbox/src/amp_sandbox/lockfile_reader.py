@@ -9,6 +9,7 @@ time. In full mode the run pod reads them itself.
 import contextlib
 import dataclasses
 import json
+import os
 import resource
 import signal
 import subprocess
@@ -76,14 +77,15 @@ def _turn(stopped: threading.Event) -> Generator[None]:
 
 def _run(request: bytes, stopped: threading.Event) -> tuple[int, bytes, bytes]:
     end = time.monotonic() + MAX_SECONDS
-    # -I: nothing of the working directory or the environment decides what runs.
-    command = [sys.executable, "-I", "-m", "amp_sandbox.lockfile_reader"]
+    # The child finds modules where this process does; -P: and not also in the working directory.
+    command = [sys.executable, "-P", "-s", "-m", "amp_sandbox.lockfile_reader"]
+    environment = {"PYTHONPATH": os.pathsep.join(path for path in sys.path if path)}
     with subprocess.Popen(  # noqa: S603 - this module
         command,
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
-        env={},
+        env=environment,
     ) as child:
         try:
             rest: bytes | None = request

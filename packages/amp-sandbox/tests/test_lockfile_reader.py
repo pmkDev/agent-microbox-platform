@@ -5,6 +5,7 @@ import resource
 import shutil
 import sys
 import threading
+from pathlib import Path
 
 import pytest
 from amp_sandbox.backend import BackendError, SandboxGoneError
@@ -70,6 +71,15 @@ def test_a_lockfile_made_to_fill_the_memory_ends_its_run_and_not_the_service() -
 
     grown_mib = (resource.getrusage(resource.RUSAGE_SELF).ru_maxrss - before) / 1024
     assert grown_mib < 100
+
+
+def test_the_reader_finds_amps_code_where_the_service_does(monkeypatch: pytest.MonkeyPatch) -> None:
+    # As in AMP's own box, where the interpreter does not have it installed.
+    monkeypatch.setattr(sys, "executable", str(Path(sys.executable).resolve()))
+
+    packages = read_apart({"package-lock.json": package_lock(1)}, NODE, threading.Event())
+
+    assert len(packages) == 1
 
 
 def test_a_reader_that_fails_for_another_reason_says_so(monkeypatch: pytest.MonkeyPatch) -> None:
