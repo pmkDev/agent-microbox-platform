@@ -800,7 +800,7 @@ class TestEgress:
             for e in events
         )
         # Anthropic's own name is denied like any other: the agent calls it by AMP's (#226).
-        assert _added(outputs.patch, "anthropic.exit") != ["0"]
+        assert _added(outputs.patch, "anthropic.exit") == ["18"]
         assert ("dns", "api.anthropic.com") in {
             (e["kind"], e["destination"]) for e in events if e["type"] == "denial"
         }
