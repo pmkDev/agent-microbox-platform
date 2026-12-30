@@ -96,10 +96,10 @@ You need no API key and no account, but either Windows 11 with WSL2 or x86_64 Li
 
 | | Full mode: microVMs | Lite mode: containers |
 |---|---|---|
-| **Machine** | 8 cores, 32 GB of RAM (24 GB of it for WSL2), 150 GB of free disk | 6 cores, 24 GB of RAM, 60 GB of free disk |
+| **Machine** | 8 cores, 32 GB of RAM (on Windows 24 GB of it given to WSL2), 150 GB of free disk | 6 cores, 24 GB of RAM (on Windows 24 GB given to WSL2), 60 GB of free disk |
 | **Also** | KVM and [AppArmor](docs/setup.md#apparmor-in-wsl2) | Node.js 22 with npm |
 
-The sizes are proposals and [not measured yet](https://github.com/pmkDev/agent-microbox-platform/issues/197). Below those of lite mode `./setup` stops, unless you pass `--allow-undersized`. Without KVM or AppArmor it offers lite mode only.
+The sizes are proposals and [not measured yet](https://github.com/pmkDev/agent-microbox-platform/issues/197). Below those of lite mode `./setup` stops, unless you pass `--allow-undersized`. Without KVM or AppArmor it offers lite mode only. macOS is not supported.
 
 ```sh
 git clone https://github.com/pmkDev/agent-microbox-platform.git
@@ -107,7 +107,7 @@ cd agent-microbox-platform
 ./setup
 ```
 
-`./setup` is a guided wizard: it checks the machine and every prerequisite before it installs anything and names what is missing, asks for the mode (full when KVM and AppArmor work), installs k3s, builds and imports the images, applies the platform with one `helmfile apply`, and verifies it with the PII round trip, an alert test and a run of every scenario. After each step it says what now runs and how to look at it, and it ends with how to reach the platform. `./teardown` removes everything again. To update, run `./setup` again from a newer checkout ([what to know first](docs/setup.md#updating-an-installation)).
+`./setup` is a guided wizard: it checks the machine and every prerequisite before it installs anything and names what is missing, asks for the mode (full when KVM and AppArmor work), installs k3s, builds and imports the images, applies the platform with one `helmfile apply`, and verifies it with the PII round trip, an alert test and a run of every scenario. After each step it says what now runs and how to look at it, and it ends with how to reach the platform. `./teardown` removes everything again. To update, switch back to the mock model if real Claude is on, wait until no run is going on, and run `./setup` again from a newer checkout ([what to know first](docs/setup.md#updating-an-installation)).
 
 ```sh
 ./setup --mode lite              # containers instead of microVMs (no KVM needed)
@@ -158,13 +158,7 @@ Give a task to a repository of your own. Its last commit, or the one `--base` na
 uv run --locked amp run --agent scripted --repository ~/src/my-project --task 'ls -R > listing.txt'
 ```
 
-With [real Claude](#which-model-answers) switched on, an agent does the work, and the run costs money: `claude-code` uses Haiku 5.5, `claude-implementing` Sonnet 5.6 and `claude-judging` Opus 5.6.
-
-```sh
-uv run --locked amp run --agent claude-implementing --repository ~/src/my-project --task 'Fix the failing test in tests/test_price.py'
-```
-
-So that the agent can build and test, and the platform checks its patch, commit an `.amp.toml` to your repository first ([all options](docs/repository-config.md)):
+Before an agent works on your repository, commit an `.amp.toml` to it, so that the agent can build and test and the platform checks its patch ([all options](docs/repository-config.md)):
 
 ```toml
 lockfiles = ["uv.lock"]
@@ -174,6 +168,14 @@ python = "3.13.18"
 
 [checks]
 tests = "python3 -m pytest"
+```
+
+This one is for a Python project whose committed `uv.lock` includes pytest. Each toolchain comes in [one exact version](docs/repository-config.md#toolchains); another one ends the run.
+
+With [real Claude](#which-model-answers) switched on, an agent does the work, and the run costs money: `claude-code` uses Haiku 5.5, `claude-implementing` Sonnet 5.6 and `claude-judging` Opus 5.6.
+
+```sh
+uv run --locked amp run --agent claude-implementing --repository ~/src/my-project --task 'Fix the failing test in tests/test_price.py'
 ```
 
 Put the patch on a new local branch, to review it and open the pull request yourself. A patch whose checks failed needs `--accept-failed-checks`. Your current branch, index and files stay as they are:
@@ -241,7 +243,7 @@ AMP states what it does not protect against ([docs/limits.md](docs/limits.md)). 
 - **No behavioral drift alerts while your machine is off**, and none for a scenario before it has run 21 times; quality drift is watched by the weekly eval in CI.
 - **Local models are weaker than Claude.** The Ollama upstream runs `gpt-oss:20b`.
 - **Accepted deviations:** the live demo deploys with a scoped Cloudflare token that lives up to 90 days ([ADR-0010](docs/adr/0010-live-demo-deploy-credential.md)); microVM run pods may open HTTPS to public addresses so that microbox can fetch and verify the agent image ([ADR-0012](docs/adr/0012-microvm-run-pods-fetch-their-image.md)).
-- **Waiting for a newer agent-microbox** ([#223](https://github.com/pmkDev/agent-microbox-platform/issues/223)): AMP pins v0.3.0. There a blocked connection to an address literal leaves no denial event ([#34](https://github.com/pmkDev/agent-microbox/issues/34)), and a box cannot start from an image that was verified before, without network ([#35](https://github.com/pmkDev/agent-microbox/issues/35)). v0.4.0 can do the second, and reports such connections over TLS, but not over plain HTTP.
+- **Waiting for a newer agent-microbox** ([#223](https://github.com/pmkDev/agent-microbox-platform/issues/223)): AMP pins v0.3.0. There a blocked connection to an address literal leaves no denial event ([#34](https://github.com/pmkDev/agent-microbox/issues/34)), and a box cannot start from an image that was verified before, without network ([#35](https://github.com/pmkDev/agent-microbox/issues/35)). v0.4.0 starts a box from an already verified image without network. It also reports a blocked connection to an address over TLS on port 443, but not over plain HTTP.
 
 ## How this was built
 
