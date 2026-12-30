@@ -80,6 +80,13 @@ _ENGLISH = frozenset(
     ]
 )
 _WORDS = re.compile(r"\w+")
+_SURROGATE = re.compile(r"[\ud800-\udfff]")
+_REPLACEMENT = "\ufffd"
+
+
+def _clean(value: str) -> str:
+    """Replace lone UTF-16 surrogates so the text can be written as UTF-8."""
+    return _SURROGATE.sub(_REPLACEMENT, value)
 
 
 class SnapshotError(ValueError):
@@ -97,7 +104,7 @@ class Imported:
 
 def _text_field(job: dict[str, Any], name: str) -> str | None:
     value = job.get(name)
-    return value.strip() if isinstance(value, str) and value.strip() else None
+    return _clean(value.strip()) if isinstance(value, str) and value.strip() else None
 
 
 def _language(*texts: str) -> str:
@@ -119,7 +126,7 @@ def _posting(job: dict[str, Any]) -> Posting | None:
     raw_locations = job.get("locations")
     locations = (
         [
-            item.strip()
+            _clean(item.strip())
             for item in cast(list[Any], raw_locations)
             if isinstance(item, str) and item.strip()
         ]
