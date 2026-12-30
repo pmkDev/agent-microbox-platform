@@ -613,8 +613,9 @@ def test_a_failed_agent_keeps_no_patch(
 def test_the_wall_clock_limit_stops_the_box_and_is_recorded(
     tmp_path: Path, bundle: tuple[Path, str], microbox: Path, forwarder: tuple[str, int]
 ) -> None:
+    # Long enough for the box to start on a busy machine: with 1 s the limit could pass before it.
     runner = make_runner(
-        tmp_path, bundle, microbox, forwarder, task="sleep", wall_clock_limit_ms=1000
+        tmp_path, bundle, microbox, forwarder, task="sleep", wall_clock_limit_ms=5000
     )
     started = time.monotonic()
 
@@ -627,7 +628,7 @@ def test_the_wall_clock_limit_stops_the_box_and_is_recorded(
     limit, finished = events[1], events[2]
     assert (limit["limit"], limit["limit_ms"], limit["recorded_by"]) == (
         "wall_clock",
-        1000,
+        5000,
         RECORDED_BY,
     )
     assert (finished["status"], finished["exit_code"]) == ("limit_reached", 5)

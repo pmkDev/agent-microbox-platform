@@ -831,7 +831,9 @@ def until(condition: Callable[[], bool], what: str, timeout_s: float = 180) -> N
 
 @pytest.mark.usefixtures("config")  # which fails it without T2
 class TestHandedOverRepository:
-    def test_amps_own_repository_is_handed_over_whole_and_nothing_else_is_in_the_box(self) -> None:
+    def test_amps_own_repository_is_handed_over_whole_and_nothing_else_is_in_the_box(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
         # Nothing of the runs before is left either. In CI the contract suite, whose runs fail,
         # are killed and run into their time limit, runs in another part, which checks it itself.
         assert ServicesStorage().names() == []
@@ -866,6 +868,10 @@ class TestHandedOverRepository:
             )
             patch = patch_of(url, run)
 
+        with capsys.disabled():
+            # For docs/own-repository.md: how long the checks take in a real box.
+            for check in run["checks"]:
+                print(f"\n{check['name']}: {check['duration_ms'] / 1000:.1f} s", end=" ")
         assert run["base_commit"] == git(REPOSITORY, "rev-parse", "HEAD").strip()
         assert f"start commit {run['base_commit']}" in said
         assert added(patch, "count.txt") == [str(len(files))]
