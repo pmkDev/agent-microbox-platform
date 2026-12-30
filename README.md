@@ -16,16 +16,18 @@ AMP is built on [agent-microbox](https://github.com/pmkDev/agent-microbox), whic
 
 December 2026: a personal project in active development, not used in production.
 
-- **Works today** ([proof](#what-it-shows-and-the-proof)): the one-command setup, coding agents in microVMs, the RAG agent, PII redaction, evals, monitoring and a [live demo](https://amp-live-demo.philippkoulen.workers.dev) (containers, not microVMs). An agent also works on a repository of your own with [Python, Rust or Node](docs/repository-config.md), and the platform runs the repository's checks on the patch in a second box, or in lite mode in a second container.
-- **Still open** in [repository runs](https://github.com/pmkDev/agent-microbox-platform/issues/47): [caching](https://github.com/pmkDev/agent-microbox-platform/issues/63) what every run still downloads again in full mode.
-- **Built on AMP:** the [Agent Microbox Factory](https://github.com/pmkDev/agent-microbox-factory), a separate repository in development. A label on GitHub starts its two factories: one reviews pull requests, one fixes bugs. They have [not yet worked together on a real bug](https://github.com/pmkDev/agent-microbox-factory/issues/14).
+- **Works today** ([proof](#what-it-shows-and-the-proof)): the one-command setup, coding agents in microVMs, the RAG agent, PII redaction, evals, monitoring and a [live demo](https://amp-live-demo.philippkoulen.workers.dev) (containers, not microVMs). An agent also works on a repository of your own with [Python, Rust or Node](docs/repository-config.md), and the platform runs the repository's checks on the patch in a second box, or in lite mode in a second container. Real Claude Code has worked in both modes.
+- **Still open** in [repository runs](https://github.com/pmkDev/agent-microbox-platform/issues/47): [caching](https://github.com/pmkDev/agent-microbox-platform/issues/63) the box image and the toolchains, which every run in full mode still downloads again. The packages of lockfiles are kept between runs.
+- **Built on AMP:** the [Agent Microbox Factory](https://github.com/pmkDev/agent-microbox-factory), a separate repository in development. A label on GitHub starts its two factories: one reviews pull requests, one fixes bugs. Together they have fixed and reviewed [one real bug of AMP](https://github.com/pmkDev/agent-microbox-factory/blob/main/docs/acceptance.md) with real Claude, merged as [PR #231](https://github.com/pmkDev/agent-microbox-platform/pull/231).
 
 ## Highlights
 
 - **No agent ever holds a real key.** Every model call goes through a PII service, which pseudonymizes personal data, and a key proxy, the only component that uses a model credential. Agents see only `dummy-secret-0000`, and so does a developer machine unless you switch on [real Claude](#which-model-answers), whose credential only the key proxy uses.
 - **Agents run in microVMs with deny-by-default egress.** A malicious agent that tries to send the workspace out or hunts for the key is stopped, and the platform records the attempt.
+- **A patch comes back tested.** A repository names its toolchains, lockfiles and checks in [`.amp.toml`](docs/repository-config.md). The agent works with them offline, and a second sandbox without model or network runs the checks on its patch.
+- **You see what an agent did.** Every run has a [log](docs/run-interface.md#the-run-log) of its model calls and tool calls, in full mode also of the programs it started, and its tokens with their estimated cost.
 - **One command from a fresh machine.** `./setup` installs k3s, builds the images, deploys the platform and verifies it end to end; a second run changes nothing.
-- **Quality is measured, not assumed.** A PII eval and a RAG eval gate every pull request; a weekly real-model eval on Claude and behavioral drift alerts watch what the gate cannot.
+- **Quality is measured, not assumed.** A PII eval and a RAG eval gate every pull request; a weekly eval on real Claude, which runs once the maintainer approves it, and behavioral drift alerts watch what the gate cannot.
 - **Supply chain you can verify.** Every published image is scanned, signed keyless, and carries an SBOM and build provenance.
 
 ## Architecture
@@ -57,7 +59,7 @@ flowchart LR
       rag -. "pseudonymized traces" .-> monitoring
       pii -. "pseudonymized traces of runs" .-> monitoring
     end
-    lite["lite mode: wrangler dev<br>one container per run"]
+    lite["lite mode: wrangler dev<br>one container per run,<br>a second for its checks"]
     ollama["Ollama on an NVIDIA GPU<br>optional upstream"]
     sandbox -. "lite mode, instead of microVMs" .-> lite
     lite -- "model calls, as a forwarder" --> pii
@@ -69,7 +71,7 @@ flowchart LR
   monitoring --> slack
 ```
 
-- **Full mode** (KVM present): each run is a Kubernetes Job whose pod runs agent-microbox with the forwarder ([microVM backend](docs/microvm-backend.md)); the repository's [checks](docs/repository-config.md#checks) run in a second one. Model calls pass the PII service and the key proxy; on your machine the credential is a dummy and the upstream is a deterministic mock model, or Ollama on your GPU, unless you switch on real Claude ([ADR-0002](docs/adr/0002-model-path-forwarder-pii-service-key-proxy.md), [ADR-0006](docs/adr/0006-no-real-credential-on-developer-machine.md)).
+- **Full mode** (KVM present): each run is a Kubernetes Job whose pod runs agent-microbox with the forwarder ([microVM backend](docs/microvm-backend.md)); the repository's [checks](docs/repository-config.md#checks) run in a second one, and a pod of its own downloads the packages of its [lockfiles](docs/repository-config.md#lockfiles) before the run. Model calls pass the PII service and the key proxy; on your machine the credential is a dummy and the upstream is a deterministic mock model, or Ollama on your GPU, unless you switch on real Claude ([ADR-0002](docs/adr/0002-model-path-forwarder-pii-service-key-proxy.md), [ADR-0006](docs/adr/0006-no-real-credential-on-developer-machine.md)).
 - **Lite mode** (no KVM): the same platform, but runs are containers through the Cloudflare Sandbox SDK under `wrangler dev`, and their model calls take the same path ([container backend](docs/container-backend.md), [ADR-0014](docs/adr/0014-lite-mode-worker-calls-the-pii-service.md)). **Containers share the host kernel and isolate less than microVMs.**
 
 ## What it shows, and the proof
@@ -83,13 +85,21 @@ flowchart LR
 | A run that suddenly tries a new host raises a drift alert | the drift that `t2-setup` provokes in every run |
 | Every published image is scanned, signed by this repository's workflow on `main`, with SBOM and provenance | [`images`](.github/workflows/images.yml) and its `verify` job ([published images](docs/setup.md#published-images)) |
 | Real Claude Code works in a microVM through the whole model path with a short-lived federated token | [CI evidence](docs/ci-evidence.md) ([Claude run](docs/evidence/ci-evidence/claude-run.json), [mock run](docs/evidence/ci-evidence/mock-run.json)) |
+| Real Claude Code works in lite mode too | one run by hand on the maintainer's machine, not in CI, on 2026-12-30 ([record](https://github.com/pmkDev/agent-microbox-platform/issues/65#issuecomment-8215820119)); in CI the same Claude Code runs with a scripted model ([container backend](docs/container-backend.md#claude-code)) |
 | AMP solves a real ticket of its own repository: the ticket goes in, a patch that passes the repository's seven checks comes out | [one run](docs/evidence/own-repository/README.md) on the maintainer's machine, not in CI, on 2026-12-26 (AMP `3119a86`, `claude-sonnet-5-5`); merged as [PR #129](https://github.com/pmkDev/agent-microbox-platform/pull/129) after [fixes from the review](docs/own-repository.md#what-did-not-work). [Repeat it](docs/own-repository.md#the-proof-run) |
 
 All evidence, block by block: [docs/evidence/README.md](docs/evidence/README.md).
 
 ## Set it up
 
-You need no API key and no account: Docker Engine, about 24 GB of RAM, and either Windows 11 with WSL2 or x86_64 Linux. Full mode also needs KVM and [AppArmor](docs/setup.md#apparmor-in-wsl2); without them `./setup` offers lite mode.
+You need no API key and no account, but either Windows 11 with WSL2 or x86_64 Linux, with Docker Engine and [uv](https://docs.astral.sh/uv/) for the `amp` command, and:
+
+| | Full mode: microVMs | Lite mode: containers |
+|---|---|---|
+| **Machine** | 8 cores, 32 GB of RAM (24 GB of it for WSL2), 150 GB of free disk | 6 cores, 24 GB of RAM, 60 GB of free disk |
+| **Also** | KVM and [AppArmor](docs/setup.md#apparmor-in-wsl2) | Node.js 22 with npm |
+
+The sizes are proposals and [not measured yet](https://github.com/pmkDev/agent-microbox-platform/issues/197). Below those of lite mode `./setup` stops, unless you pass `--allow-undersized`. Without KVM or AppArmor it offers lite mode only.
 
 ```sh
 git clone https://github.com/pmkDev/agent-microbox-platform.git
@@ -97,7 +107,7 @@ cd agent-microbox-platform
 ./setup
 ```
 
-`./setup` is a guided wizard: it checks the machine and every prerequisite before it installs anything and names what is missing, asks for the mode (full when KVM and AppArmor work), installs k3s, builds and imports the images, applies the platform with one `helmfile apply`, and verifies it with the PII round trip, an alert test and a run of every scenario. After each step it says what now runs and how to look at it, and it ends with how to reach the platform. `./teardown` removes everything again.
+`./setup` is a guided wizard: it checks the machine and every prerequisite before it installs anything and names what is missing, asks for the mode (full when KVM and AppArmor work), installs k3s, builds and imports the images, applies the platform with one `helmfile apply`, and verifies it with the PII round trip, an alert test and a run of every scenario. After each step it says what now runs and how to look at it, and it ends with how to reach the platform. `./teardown` removes everything again. To update, run `./setup` again from a newer checkout ([what to know first](docs/setup.md#updating-an-installation)).
 
 ```sh
 ./setup --mode lite              # containers instead of microVMs (no KVM needed)
@@ -106,7 +116,7 @@ cd agent-microbox-platform
 ./setup --help
 ```
 
-Machine sizes, timings, the prerequisites on Linux and every step: [docs/setup.md](docs/setup.md#before-you-start).
+Timings, the prerequisites on Linux and every step: [docs/setup.md](docs/setup.md#before-you-start).
 
 ### Windows 11 with WSL2
 
@@ -125,7 +135,7 @@ The mock model, until you switch. There are three ways, and `deploy/upstream.sh`
 | **Real credential on your machine** | none | a token valid for 20 minutes at most, in memory only | **the key itself, on disk in the cluster, valid until you delete it: the less secure way** |
 | **Switching back** (`deploy/upstream.sh mock`) | | removes the token | removes the key from the cluster; delete it at Anthropic too if you do not need it any more |
 
-In all three only the key proxy uses the credential; agents see a dummy. The steps, what to do when a switch fails, and what has been tried with a real account so far: [docs/real-claude.md](docs/real-claude.md).
+In all three only the key proxy uses the credential; agents see a dummy. The login of a Claude subscription does not work here, and the way with your own API key has [not been tried with a real key yet](docs/real-claude.md#what-is-proven). The steps, what to do when a switch fails, and what has been tried with a real account so far: [docs/real-claude.md](docs/real-claude.md).
 
 ## Try it
 
@@ -148,7 +158,25 @@ Give a task to a repository of your own. Its last commit, or the one `--base` na
 uv run --locked amp run --agent scripted --repository ~/src/my-project --task 'ls -R > listing.txt'
 ```
 
-Put the patch on a new local branch, to review it and open the pull request yourself. Your current branch, index and files stay as they are:
+With [real Claude](#which-model-answers) switched on, an agent does the work, and the run costs money: `claude-code` uses Haiku 5.5, `claude-implementing` Sonnet 5.6 and `claude-judging` Opus 5.6.
+
+```sh
+uv run --locked amp run --agent claude-implementing --repository ~/src/my-project --task 'Fix the failing test in tests/test_price.py'
+```
+
+So that the agent can build and test, and the platform checks its patch, commit an `.amp.toml` to your repository first ([all options](docs/repository-config.md)):
+
+```toml
+lockfiles = ["uv.lock"]
+
+[toolchains]
+python = "3.13.18"
+
+[checks]
+tests = "python3 -m pytest"
+```
+
+Put the patch on a new local branch, to review it and open the pull request yourself. A patch whose checks failed needs `--accept-failed-checks`. Your current branch, index and files stay as they are:
 
 ```sh
 uv run --locked amp branch RUN_ID --repository ~/src/my-project   # makes the branch amp/RUN_ID
@@ -179,7 +207,7 @@ Grafana, Langfuse and alerts to Slack: [docs/setup.md](docs/setup.md#reaching-th
 
 ## Evals
 
-On every pull request a required check runs the PII detector over the invented corpus and the RAG agent on the mock model against committed baselines. Weekly, the RAG agent runs on Claude Haiku 5.5, judged by Claude Sonnet 5.5, with a short-lived federated token and a $1 ceiling per run; a drop below its baseline opens an issue and posts to Slack ([docs/evals.md](docs/evals.md)).
+On every pull request a required check runs the PII detector over the invented corpus and the RAG agent on the mock model against committed baselines. Weekly, once the maintainer approves the run, the RAG agent runs on Claude Haiku 5.5, judged by Claude Sonnet 5.5, with a short-lived federated token and a $1 ceiling per run; a drop below its baseline opens an issue and posts to Slack ([docs/evals.md](docs/evals.md)).
 
 ```sh
 uv run --locked amp-pii-models install   # the pinned spaCy models
@@ -213,7 +241,7 @@ AMP states what it does not protect against ([docs/limits.md](docs/limits.md)). 
 - **No behavioral drift alerts while your machine is off**, and none for a scenario before it has run 21 times; quality drift is watched by the weekly eval in CI.
 - **Local models are weaker than Claude.** The Ollama upstream runs `gpt-oss:20b`.
 - **Accepted deviations:** the live demo deploys with a scoped Cloudflare token that lives up to 90 days ([ADR-0010](docs/adr/0010-live-demo-deploy-credential.md)); microVM run pods may open HTTPS to public addresses so that microbox can fetch and verify the agent image ([ADR-0012](docs/adr/0012-microvm-run-pods-fetch-their-image.md)).
-- **Open in agent-microbox:** no denial event for a blocked address literal ([#34](https://github.com/pmkDev/agent-microbox/issues/34)); no offline image verification yet ([#35](https://github.com/pmkDev/agent-microbox/issues/35)).
+- **Waiting for a newer agent-microbox** ([#223](https://github.com/pmkDev/agent-microbox-platform/issues/223)): AMP pins v0.3.0. There a blocked connection to an address literal leaves no denial event ([#34](https://github.com/pmkDev/agent-microbox/issues/34)), and a box cannot start from an image that was verified before, without network ([#35](https://github.com/pmkDev/agent-microbox/issues/35)). v0.4.0 can do the second, and reports such connections over TLS, but not over plain HTTP.
 
 ## How this was built
 
@@ -221,13 +249,13 @@ AMP is a personal project, designed and decided by its maintainer and implemente
 
 1. **Requirements:** a structured interview between the maintainer and Claude became the [spec](docs/spec/amp.md), split into [tickets](https://github.com/pmkDev/agent-microbox-platform/issues?q=is%3Aissue) with acceptance criteria.
 2. **Implementation:** one agent per ticket, test-first, under the rules in [AGENTS.md](AGENTS.md); every ticket went through CI and a review before it joined the integration branch, and the whole branch through a final review against the coding standards and the spec ([PR #25](https://github.com/pmkDev/agent-microbox-platform/pull/25)).
-3. **Decisions:** whatever the spec left open went back to the maintainer, and each answer is an [ADR](docs/adr/). Cloud accounts, credentials and every merge to `main` stay with the maintainer; commits made by the agent say so in a `Co-Authored-By` trailer.
+3. **Decisions:** whatever the spec left open went back to the maintainer, and each answer is an [ADR](docs/adr/). Cloud accounts and credentials stay with the maintainer, and only the maintainer's account and Renovate can merge to `main`; commits made by the agent say so in a `Co-Authored-By` trailer.
 
 **Why one pull request is so large:** the first version reached `main` in one step, through PR #25, with about 65,000 added lines. Its path is still there: the tickets it closes, and its commits, where most tickets were merged into the integration branch one by one. New features no longer work that way: each ticket gets its own pull request against `main` ([rules](AGENTS.md#work-packages)).
 
 ## Documentation
 
-[Spec](docs/spec/) · [Setup](docs/setup.md) · [Limits](docs/limits.md) · [Evidence](docs/evidence/README.md) · [Evals](docs/evals.md) · [microVM backend](docs/microvm-backend.md) · [Container backend](docs/container-backend.md) · [Sandbox service](docs/sandbox-service.md) · [Run interface](docs/run-interface.md) · [Repository config](docs/repository-config.md) · [Live demo](docs/live-demo.md) · [CI evidence](docs/ci-evidence.md) · [Real Claude](docs/real-claude.md) · [Decisions](docs/adr/) · [Regulated companies](docs/regulated-companies.md) · [Security](SECURITY.md) · [Contributing](CONTRIBUTING.md)
+[Spec](docs/spec/) · [Setup](docs/setup.md) · [Limits](docs/limits.md) · [Evidence](docs/evidence/README.md) · [Evals](docs/evals.md) · [microVM backend](docs/microvm-backend.md) · [Container backend](docs/container-backend.md) · [Sandbox service](docs/sandbox-service.md) · [Run interface](docs/run-interface.md) · [Repository config](docs/repository-config.md) · [AMP on AMP](docs/own-repository.md) · [Live demo](docs/live-demo.md) · [CI evidence](docs/ci-evidence.md) · [Real Claude](docs/real-claude.md) · [Decisions](docs/adr/) · [Glossary](GLOSSARY.md) · [Regulated companies](docs/regulated-companies.md) · [Security](SECURITY.md) · [Contributing](CONTRIBUTING.md)
 
 ## License
 
