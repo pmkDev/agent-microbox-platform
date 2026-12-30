@@ -8,7 +8,7 @@ It is tested in full mode only. [Lite mode](repository-config.md#lite-mode) hono
 
 They run without a model, a network or Docker: `python-lint`, `python-types`, `worker`, `rust-format`, `rust-lint`, `rust-tests` and `python-tests`, in this order, so that the quick ones report even if the time runs out. A box does not install the repository's own Python packages, so the Python commands put `packages/*/src` on `PYTHONPATH`. It has no `.git` either, so `python-tests` makes one for the tests that ask git which files there are. And it has few programs: `microbox-base` is a slim Debian with `ca-certificates`, `curl` and `git`, so there is no `pgrep`, `ps`, `make` or `kill`, except for the shell's own `kill`.
 
-`python-tests` runs the tests in six processes (`pytest-xdist`, `--dist=load`) on the box's two CPUs: most of their time they wait for another process or for a limit to pass, and one after the other they took about 90 % of the checks' time. So a test must not count on running alone, or on another test of its file having run before it in the same process. CI's `T1 tests` run them one after the other.
+`python-tests` runs the tests in six processes (`pytest-xdist`, `--dist=load`) on the box's two CPUs: most of their time they wait for another process or for a limit to pass, and one after the other they took about 90 % of the checks' time. So a test must not count on running alone, or on another test of its file having run before it in the same process. CI's `T1 tests` run them one after the other. In a real microVM on a CI runner they took 227 s on 2026-12-30 ([run](https://github.com/pmkDev/agent-microbox-platform/actions/runs/52858496175/job/163633841524)).
 
 ## What the checks leave out
 

@@ -651,7 +651,7 @@ def test_the_box_is_destroyed_only_once_its_killed_process_is_gone(
     tmp_path: Path, bundle: tuple[Path, str], microbox: Path, forwarder: tuple[str, int]
 ) -> None:
     runner = make_runner(
-        tmp_path, bundle, microbox, forwarder, task="sleep", wall_clock_limit_ms=2000
+        tmp_path, bundle, microbox, forwarder, task="sleep", wall_clock_limit_ms=5000
     )
 
     summary = summary_of(runner.execute().document())
@@ -677,7 +677,7 @@ def test_a_killed_box_that_does_not_go_is_waited_for_only_so_long(
 
     monkeypatch.setattr("amp_sandbox.microvm_runner.os.killpg", still_there)
     runner = make_runner(
-        tmp_path, bundle, microbox, forwarder, task="sleep", wall_clock_limit_ms=2000
+        tmp_path, bundle, microbox, forwarder, task="sleep", wall_clock_limit_ms=5000
     )
     started = time.monotonic()
 
@@ -688,14 +688,14 @@ def test_a_killed_box_that_does_not_go_is_waited_for_only_so_long(
     # The box is destroyed all the same. Whether that works in time depends on the machine.
     assert [call[:2] for call in calls(tmp_path)] == [["run", "--task"], ["stop", "--all"]]
     assert summary["status"] in ("limit_reached", "internal_error"), summary
-    assert "wall-clock limit of 2000 ms" in str(summary["error"])
+    assert "wall-clock limit of 5000 ms" in str(summary["error"])
 
 
 def test_a_box_that_cannot_be_destroyed_is_an_error_that_says_why(
     tmp_path: Path, bundle: tuple[Path, str], microbox: Path, forwarder: tuple[str, int]
 ) -> None:
     runner = make_runner(
-        tmp_path, bundle, microbox, forwarder, task="sleep", wall_clock_limit_ms=2000
+        tmp_path, bundle, microbox, forwarder, task="sleep", wall_clock_limit_ms=5000
     )
     (tmp_path / "work").mkdir(exist_ok=True)
     (tmp_path / "work" / "box-group-stays").touch()

@@ -233,10 +233,10 @@ class Cluster:
             "CLUSTER": str(self.directory),
         }
 
-    def run(self, *arguments: str) -> tuple[int, str]:
+    def run(self, *arguments: str, **environment: str) -> tuple[int, str]:
         done = subprocess.run(  # noqa: S603
             ["/bin/bash", str(SCRIPT), *arguments],
-            env=self.environment(),
+            env={**self.environment(), **environment},
             capture_output=True,
             text=True,
             check=False,
@@ -433,7 +433,8 @@ def test_the_mock_models_last_answer_does_not_make_a_refused_token_right(cluster
     cluster.set("old-pods", "2")  # it still answers, and with 200
     cluster.set("refuses-token", "403")
 
-    status, output = cluster.run("claude")
+    # It ends with the refusal. On a busy machine the old pod's two answers can use up 4 s.
+    status, output = cluster.run("claude", AMP_UPSTREAM_WAIT_SECONDS="30")
 
     assert status == 1
     assert "does not accept it for the API (HTTP 403)" in output
@@ -812,7 +813,8 @@ def test_the_mock_models_last_answer_does_not_make_a_wrong_key_right(
 ) -> None:
     cluster.set("old-pods", "2")  # it still answers, and with 200
 
-    status, output = cluster.type_key(key[:-4] + "0000")
+    # It ends with the refusal. On a busy machine the old pod's two answers can use up 4 s.
+    status, output = cluster.type_key(key[:-4] + "0000", AMP_UPSTREAM_WAIT_SECONDS="30")
 
     assert status == 1
     assert "Anthropic does not accept this key" in output
