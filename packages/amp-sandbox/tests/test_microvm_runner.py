@@ -39,7 +39,7 @@ from amp_sandbox.testing.contract import commit_all, make_repeating_repository
 from amp_sandbox.workspace import bundle_start_commit
 
 FAKE_MICROBOX = r"""
-import json, os, subprocess, sys, time
+import json, os, re, subprocess, sys, time
 args = sys.argv[1:]
 log = os.environ["HOME"] + "/../microbox-calls.jsonl"
 with open(log, "a") as calls:
@@ -80,6 +80,26 @@ if "python@3.13.1" in toolchains:
     print(json.dumps({"schema_version": 1, "run_id": run_id, "status": "toolchain_rejected",
                       "exit_code": 11, "events_file": events, "patch_file": None, "error": error}))
     sys.exit(11)
+# What agent-microbox says when cosign did not get a bundle or a signature, and when it did
+# and the signature is wrong.
+box = "toolchain `rust@1.97.0` (ghcr.io/x@sha256:0) cannot be used: "
+starts = len(open(log).readlines())
+for marker, error in (
+    ("save-hangs", box + "cosign did not finish within 600 s (INV-04)"),
+    ("save-breaks", box + "cosign could not fetch it: Error: unexpected EOF (INV-04)"),
+    ("verify-hangs", "signature check of ghcr.io/x@sha256:0 failed: cosign did not finish"
+                     " within 120 s. Only images signed by y are booted (INV-02)"),
+    ("unsigned", "signature check of ghcr.io/x@sha256:0 failed: cosign refused the signature:"
+                 " Error: no signatures found. Only images signed by y are booted (INV-02)"),
+):
+    times = re.search(marker + r" (\d)", task)
+    if times and starts <= int(times[1]):
+        record("run_finished", status="image_rejected", exit_code=9, error=error, duration_ms=1,
+               denials={"dns": 0, "tcp": 0, "secret_violation": 0})
+        print(json.dumps({"schema_version": 1, "run_id": run_id, "status": "image_rejected",
+                          "exit_code": 9, "events_file": events, "patch_file": None,
+                          "error": error}))
+        sys.exit(9)
 if "sleep" in task:
     with open(group, "w") as out:
         out.write(str(os.getpgid(0)))
@@ -313,6 +333,46 @@ def test_microboxs_refusal_of_a_version_is_the_runs(
 
     assert (summary["status"], summary["exit_code"]) == ("toolchain_rejected", 11)
     assert "available: python@3.13.18" in str(summary["error"])
+
+
+@pytest.mark.parametrize("failure", ["save-hangs", "save-breaks", "verify-hangs"])
+def test_a_box_that_did_not_get_what_it_needs_to_start_is_started_again(
+    tmp_path: Path,
+    bundle: tuple[Path, str],
+    microbox: Path,
+    forwarder: tuple[str, int],
+    failure: str,
+) -> None:
+    runner = make_runner(tmp_path, bundle, microbox, forwarder, task=f"true # {failure} 2")
+
+    document = runner.execute().document()
+
+    assert summary_of(document)["status"] == "succeeded"
+    assert len(calls(tmp_path)) == 3
+    # Only the box that ran is in the run's events and patch.
+    events = [json.loads(line) for line in str(document["events"]).splitlines()]
+    assert [event["type"] for event in events] == ["run_started", "denial", "run_finished"]
+    assert document["patch"]
+
+
+@pytest.mark.parametrize(
+    ("task", "starts"),
+    [("true # save-hangs 9", 3), ("true # unsigned 9", 1)],
+)
+def test_a_box_is_started_again_twice_at_most_and_never_after_a_refused_signature(
+    tmp_path: Path,
+    bundle: tuple[Path, str],
+    microbox: Path,
+    forwarder: tuple[str, int],
+    task: str,
+    starts: int,
+) -> None:
+    runner = make_runner(tmp_path, bundle, microbox, forwarder, task=task)
+
+    summary = summary_of(runner.execute().document())
+
+    assert (summary["status"], summary["exit_code"]) == ("image_rejected", 9)
+    assert len(calls(tmp_path)) == starts
 
 
 @pytest.mark.parametrize(
