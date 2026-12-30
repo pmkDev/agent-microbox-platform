@@ -94,12 +94,15 @@ for marker, error in (
 ):
     times = re.search(marker + r" (\d)", task)
     if times and starts <= int(times[1]):
-        record("run_finished", status="image_rejected", exit_code=9, error=error, duration_ms=1,
+        # A toolchain's failure has its own status, the box image's another.
+        status, code = (("toolchain_rejected", 11) if error.startswith("toolchain ")
+                        else ("image_rejected", 9))
+        record("run_finished", status=status, exit_code=code, error=error, duration_ms=1,
                denials={"dns": 0, "tcp": 0, "secret_violation": 0})
-        print(json.dumps({"schema_version": 1, "run_id": run_id, "status": "image_rejected",
-                          "exit_code": 9, "events_file": events, "patch_file": None,
+        print(json.dumps({"schema_version": 1, "run_id": run_id, "status": status,
+                          "exit_code": code, "events_file": events, "patch_file": None,
                           "error": error}))
-        sys.exit(9)
+        sys.exit(code)
 if "sleep" in task:
     with open(group, "w") as out:
         out.write(str(os.getpgid(0)))
@@ -356,8 +359,11 @@ def test_a_box_that_did_not_get_what_it_needs_to_start_is_started_again(
 
 
 @pytest.mark.parametrize(
-    ("task", "starts"),
-    [("true # save-hangs 9", 3), ("true # unsigned 9", 1)],
+    ("task", "starts", "status"),
+    [
+        ("true # save-hangs 9", 3, ("toolchain_rejected", 11)),
+        ("true # unsigned 9", 1, ("image_rejected", 9)),
+    ],
 )
 def test_a_box_is_started_again_twice_at_most_and_never_after_a_refused_signature(
     tmp_path: Path,
@@ -366,12 +372,13 @@ def test_a_box_is_started_again_twice_at_most_and_never_after_a_refused_signatur
     forwarder: tuple[str, int],
     task: str,
     starts: int,
+    status: tuple[str, int],
 ) -> None:
     runner = make_runner(tmp_path, bundle, microbox, forwarder, task=task)
 
     summary = summary_of(runner.execute().document())
 
-    assert (summary["status"], summary["exit_code"]) == ("image_rejected", 9)
+    assert (summary["status"], summary["exit_code"]) == status
     assert len(calls(tmp_path)) == starts
 
 
