@@ -162,9 +162,9 @@ The example runs against the [scenario workspace](../GLOSSARY.md), at its pinned
 | `patch_rejected` | 6 | The agent ended, but its patch was refused: because it changes a workflow or a `.git`, leaves a symlink or a submodule, names an unsafe path, holds what git does not write, or is larger than allowed, by default 1 MiB (agent-microbox's rules, which lite mode applies too), or because it does not apply to the start commit ([limits](limits.md#microvm-backend-limits)). `error` says why. |
 | `agent_failed` | 7 | The agent ended with another code than 0. |
 | `hook_blocked` | 8 | A hook of one of the agent definition's profiles stopped the run before its box started. A repository has no hooks. |
-| `image_rejected` | 9 | The agent image failed its signature or digest check; no box started. |
+| `image_rejected` | 9 | The agent image failed its signature or digest check, or cosign did not finish it; no box started. |
 | `login_state_found` | 10 | An agent's login state was in the workspace, the image or the prepared packages; the agent did not run. |
-| `toolchain_rejected` | 11 | A toolchain the repository config names is not offered in that version (`error` lists what is), or its signature or digest was wrong; no box started. |
+| `toolchain_rejected` | 11 | A toolchain the repository config names is not offered in that version (`error` lists what is), its signature or digest was wrong, or it could not be downloaded; no box started. |
 | `packages_rejected` | 12 | A package that the [lockfiles](repository-config.md#lockfiles) name cannot be downloaded, has another hash or cannot be installed, or the agent needs one that they do not name. `error` names the package and the reason. |
 | `stopped` | 1 | Ended by `POST /v1/runs/<run id>/stop` (`amp stop`). |
 | `killed` | 1 | Ended by `POST /v1/kill` (`amp kill`). |

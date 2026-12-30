@@ -149,9 +149,11 @@ _LOOK_EVERY_S = 1.0
 #: How often a box is started when it does not get what it needs: microbox downloads its
 #: toolchains and checks the signatures with cosign, once each.
 _BOX_STARTS = 3
-#: What microbox's ``image_rejected`` says when cosign got no answer. A refused signature or a
-#: digest that does not match is said otherwise, and ends the run at once.
+#: What microbox says of the box image or a toolchain when cosign did not finish or could not
+#: fetch a bundle; a refused signature or a wrong digest is said otherwise and ends the run at
+#: once. These are agent-microbox's words: check them when its version is raised.
 _NOT_FETCHED = ("cosign did not finish within", "cosign could not fetch it")
+_REJECTED = (RunStatus.IMAGE_REJECTED.label, RunStatus.TOOLCHAIN_REJECTED.label)
 _EXIT_INTERNAL_ERROR = 1
 _EXIT_LIMIT_REACHED = 5
 
@@ -880,7 +882,7 @@ def _not_fetched(events: list[dict[str, object]]) -> str | None:
         error = record.get("error")
         if (
             record.get("type") == "run_finished"
-            and record.get("status") == RunStatus.IMAGE_REJECTED.label
+            and record.get("status") in _REJECTED
             and isinstance(error, str)
             and any(said in error for said in _NOT_FETCHED)
         ):
