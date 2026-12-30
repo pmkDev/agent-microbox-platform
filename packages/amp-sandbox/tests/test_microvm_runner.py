@@ -901,6 +901,18 @@ def test_relabel_keeps_microbox_id_and_drops_what_is_not_a_record() -> None:
     ]
 
 
+def test_relabel_keeps_a_record_whose_path_holds_a_unicode_line_separator() -> None:
+    path = ".github/workflows/a\u2028b\u2029c\u0085d.yml"
+    record = {
+        "run_id": "m-1",
+        "type": "patch_rejected",
+        "violations": [{"reason": "workflow", "path": path}],
+    }
+    raw = json.dumps(record, ensure_ascii=False).encode() + b"\n"
+
+    assert relabel(raw, "amp-1") == [{**record, "run_id": "amp-1", "microbox_run_id": "m-1"}]
+
+
 def test_the_result_line_survives_other_log_lines() -> None:
     document: dict[str, object] = {"result_version": 1, "summary": {"status": "succeeded"}}
     log = f"msb: starting\n{result_line(document)}\nforwarder stopped\n"
