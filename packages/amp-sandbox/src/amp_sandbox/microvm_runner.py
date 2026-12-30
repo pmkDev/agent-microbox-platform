@@ -364,7 +364,7 @@ def confinement(proc: Path = Path("/proc/self")) -> dict[str, str]:
 def relabel(event_file: bytes, run_id: str) -> list[dict[str, object]]:
     """microbox's records with AMP's ``run_id``; microbox's own id as ``microbox_run_id``."""
     records: list[dict[str, object]] = []
-    for line in event_file.decode("utf-8", errors="replace").splitlines():
+    for line in event_file.decode("utf-8", errors="replace").split("\n"):
         if not line.strip():
             continue
         try:
@@ -888,7 +888,7 @@ def _stop_reason(stopped: "subprocess.CompletedProcess[bytes]") -> str:
 
 
 def _json_object(raw: bytes) -> dict[str, object] | None:
-    for line in reversed(raw.decode("utf-8", errors="replace").splitlines()):
+    for line in reversed(raw.decode("utf-8", errors="replace").split("\n")):
         with contextlib.suppress(ValueError):
             value = cast(object, json.loads(line))
             if isinstance(value, dict):
