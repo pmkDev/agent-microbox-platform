@@ -16,8 +16,8 @@ AMP is built on [agent-microbox](https://github.com/pmkDev/agent-microbox), whic
 
 December 2026: a personal project in active development, not used in production.
 
-- **Works today** ([proof](#what-it-shows-and-the-proof)): the one-command setup, coding agents in microVMs, the RAG agent, PII redaction, evals, monitoring and a [live demo](https://amp-live-demo.philippkoulen.workers.dev) (containers, not microVMs). In full mode an agent also works on a repository of your own with [Python, Rust or Node](docs/repository-config.md), and the platform runs the repository's checks on the patch in a second box.
-- **Still open** in [repository runs](https://github.com/pmkDev/agent-microbox-platform/issues/47): [caching](https://github.com/pmkDev/agent-microbox-platform/issues/63) what every run downloads again today, a lite-mode run of [Claude Code](https://github.com/pmkDev/agent-microbox-platform/issues/65) with a real model (a scripted one is tested), and lite mode for [repositories](https://github.com/pmkDev/agent-microbox-platform/issues/66).
+- **Works today** ([proof](#what-it-shows-and-the-proof)): the one-command setup, coding agents in microVMs, the RAG agent, PII redaction, evals, monitoring and a [live demo](https://amp-live-demo.philippkoulen.workers.dev) (containers, not microVMs). An agent also works on a repository of your own with [Python, Rust or Node](docs/repository-config.md), and the platform runs the repository's checks on the patch in a second box, or in lite mode in a second container.
+- **Still open** in [repository runs](https://github.com/pmkDev/agent-microbox-platform/issues/47): [caching](https://github.com/pmkDev/agent-microbox-platform/issues/63) what every run still downloads again in full mode.
 - **Built on AMP:** the [Agent Microbox Factory](https://github.com/pmkDev/agent-microbox-factory), a separate repository in development. A label on GitHub starts its two factories: one reviews pull requests, one fixes bugs. They have [not yet worked together on a real bug](https://github.com/pmkDev/agent-microbox-factory/issues/14).
 
 ## Highlights
