@@ -1405,7 +1405,7 @@ class TestRunLog:
 
     @pytest.mark.parametrize(
         ("agent", "asked_for"),
-        [("claude-judging", "claude-opus-5-5"), ("claude-implementing", "claude-sonnet-5-5")],
+        [("claude-judging", "claude-opus-5-6"), ("claude-implementing", "claude-sonnet-5-6")],
     )
     def test_claude_code_asks_for_the_model_of_the_definition_the_caller_named(
         self, small_repository: MakeRepository, agent: str, asked_for: str

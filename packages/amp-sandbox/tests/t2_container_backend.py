@@ -1394,7 +1394,7 @@ class TestClaudeCode:
         assert (call["tool"], call["input"]["command"]) == ("Bash", "echo hello > greeting.txt")
         [told] = [e for e in log if e["type"] == "tool_result"]
         assert told["tool_call_id"] == call["tool_call_id"], (call, told)
-        assert {e["model"] for e in log if e["type"] == "model_message"} == {"claude-opus-5-5"}
+        assert {e["model"] for e in log if e["type"] == "model_message"} == {"claude-opus-5-6"}
         [gap] = [e for e in log if e["type"] == "gap"]
         assert gap is log[-1]
         assert gap["source"] == "process_starts"

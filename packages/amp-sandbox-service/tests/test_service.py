@@ -306,8 +306,8 @@ def test_judging_and_implementing_differ_from_claude_code_in_name_and_model_only
 
     claude_code = agents["claude-code"]
     for name, model in (
-        ("claude-judging", "claude-opus-5-5"),
-        ("claude-implementing", "claude-sonnet-5-5"),
+        ("claude-judging", "claude-opus-5-6"),
+        ("claude-implementing", "claude-sonnet-5-6"),
     ):
         assert agents[name] == dataclasses.replace(claude_code, name=name, model=model)
 

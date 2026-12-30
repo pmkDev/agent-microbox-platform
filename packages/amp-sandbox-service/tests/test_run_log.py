@@ -236,7 +236,7 @@ def test_the_run_s_factory_state_names_the_models_that_answered(platform: Serve)
 
 @pytest.mark.parametrize(
     ("agent", "asked_for"),
-    [("claude-judging", "claude-opus-5-5"), ("claude-implementing", "claude-sonnet-5-5")],
+    [("claude-judging", "claude-opus-5-6"), ("claude-implementing", "claude-sonnet-5-6")],
 )
 def test_a_run_of_a_deployed_definition_shows_the_model_asked_for_and_the_one_that_answered(
     platform: Serve,
