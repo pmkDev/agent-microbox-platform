@@ -9,6 +9,7 @@ use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use http_body_util::{BodyExt, Full};
@@ -121,6 +122,8 @@ pub struct Refresher {
     child: Child,
     pub dir: PathBuf,
     logs: Arc<Mutex<Vec<String>>>,
+    /// They fill `logs`, each until its stream ends.
+    readers: Vec<JoinHandle<()>>,
 }
 
 pub fn test_dir(name: &str) -> PathBuf {
@@ -170,18 +173,24 @@ impl Refresher {
             .spawn()
             .unwrap();
         let logs = Arc::new(Mutex::new(Vec::new()));
+        let mut readers = Vec::new();
         for stream in [
             Box::new(child.stderr.take().unwrap()) as Box<dyn std::io::Read + Send>,
             Box::new(child.stdout.take().unwrap()),
         ] {
             let logs = Arc::clone(&logs);
-            std::thread::spawn(move || {
+            readers.push(std::thread::spawn(move || {
                 for line in BufReader::new(stream).lines().map_while(Result::ok) {
                     logs.lock().unwrap().push(line);
                 }
-            });
+            }));
         }
-        Self { child, dir, logs }
+        Self {
+            child,
+            dir,
+            logs,
+            readers,
+        }
     }
 
     /// The kubelet's rotation: a new identity token in the same place.
@@ -215,6 +224,7 @@ impl Refresher {
         self.child.try_wait().unwrap().is_none()
     }
 
+    /// Sends SIGTERM and waits for the process to exit. `logs` then holds all that it wrote.
     pub fn terminate(&mut self) -> ExitStatus {
         let pid = self.child.id().to_string();
         // The shell's own `kill`: a box has no program of that name (docs/own-repository.md).
@@ -223,6 +233,10 @@ impl Refresher {
         let deadline = Instant::now() + Duration::from_secs(5);
         while Instant::now() < deadline {
             if let Some(status) = self.child.try_wait().unwrap() {
+                // The process has exited, but a reader may not have taken its last line yet.
+                for reader in self.readers.drain(..) {
+                    reader.join().unwrap();
+                }
                 return status;
             }
             std::thread::sleep(Duration::from_millis(10));
