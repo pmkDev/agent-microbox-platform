@@ -13,7 +13,7 @@ deploy/upstream.sh mock       # back to the mock model, from either
 deploy/upstream.sh identity   # this cluster's identity, for the setup at Anthropic
 ```
 
-Status: both switches, their refusals and the way back are tested without an account, in CI up to Anthropic's own refusal of made-up IDs and of a made-up key ([what is proven](#what-is-proven)). The way without a stored key has run with real Claude on the reference machine, WSL2, on 2026-12-25 and 26 ([record](https://github.com/pmkDev/agent-microbox-platform/issues/72#issuecomment-8086634783)). A run with a real API key has not been recorded yet.
+Status: both switches, their refusals and the way back are tested without an account, in CI up to Anthropic's own refusal of made-up IDs and of a made-up key ([what is proven](#what-is-proven)). The way without a stored key has run with real Claude on the reference machine, WSL2, on 2026-12-25 and 26 ([record](https://github.com/pmkDev/agent-microbox-platform/issues/72#issuecomment-8086634783)), and in lite mode on 2026-12-30 ([record](https://github.com/pmkDev/agent-microbox-platform/issues/65#issuecomment-8215820119)). A run with a real API key has not been recorded yet.
 
 ## With your own API key
 
@@ -164,3 +164,4 @@ Whether the monthly API credits of a Max, Ultra or Team plan cover federated tok
 | In a real cluster Anthropic refuses a made-up key (401), and the mock model stays. With a stand-in that accepts one dummy key, the coding scenario and the key hunt pass in microVMs, and the key is in no log, event, run output, API object, process or file; switching back removes it | T2, the mock path of the [CI evidence workflow](ci-evidence.md#the-mock-path) |
 | Anthropic accepts a real API key this way, and a run with it works | **not yet**: needs a real key |
 | Anthropic accepts a local cluster's identity, and the coding scenario runs with real Claude: right after the switch, after renewed tokens, and after the machine slept for almost seven hours (a new token about a minute after waking); then back to the mock model without a real key left | By hand on the reference machine, 2026-12-25 and 26 ([record](https://github.com/pmkDev/agent-microbox-platform/issues/72#issuecomment-8086634783)); no automatic test |
+| The coding scenario runs with real Claude in lite mode too; meanwhile a key hunt in a container finds only the dummy, and no real key is stored in the cluster | By hand on the reference machine, 2026-12-30 ([record](https://github.com/pmkDev/agent-microbox-platform/issues/65#issuecomment-8215820119)); no automatic test |

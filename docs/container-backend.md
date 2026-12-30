@@ -30,7 +30,9 @@ The agent definitions `claude-code`, `claude-judging` and `claude-implementing` 
 uv run --locked amp run coding-task --agent claude-code   # needs real Claude: docs/real-claude.md
 ```
 
-It sees `dummy-secret-0000` only; the key proxy holds the credential, outside every container. The [run log](run-interface.md#the-run-log) has every tool call, as in full mode, and can be followed while the run goes on. It has no process starts and ends with a `gap` that says so: a container shares this machine's kernel, so there is no kernel of its own whose audit subsystem a recorder could read.
+This scenario passed with real Claude (Haiku 5.5) on the reference machine, WSL2, on 2026-12-30: one run, by hand ([record](https://github.com/pmkDev/agent-microbox-platform/issues/65#issuecomment-8215820119)). The automatic tests use a scripted model.
+
+Claude Code sees `dummy-secret-0000` only; the key proxy holds the credential, outside every container. The [run log](run-interface.md#the-run-log) has every tool call, as in full mode, and can be followed while the run goes on. It has no process starts and ends with a `gap` that says so: a container shares this machine's kernel, so there is no kernel of its own whose audit subsystem a recorder could read.
 
 ## Repository config
 
