@@ -96,7 +96,7 @@ You need no API key and no account, but either Windows 11 with WSL2 or x86_64 Li
 
 | | Full mode: microVMs | Lite mode: containers |
 |---|---|---|
-| **Machine** | 8 cores, 32 GB of RAM (on Windows 24 GB of it given to WSL2), 150 GB of free disk | 6 cores, 24 GB of RAM (on Windows 24 GB given to WSL2), 60 GB of free disk |
+| **Machine** | 8 cores, 32 GB of RAM (on Windows 24 GB of it given to WSL2), 150 GB of free disk | 6 cores, 24 GB of RAM (on Windows more, with 24 GB of it given to WSL2), 60 GB of free disk |
 | **Also** | KVM and [AppArmor](docs/setup.md#apparmor-in-wsl2) | Node.js 22 with npm |
 
 The sizes are proposals and [not measured yet](https://github.com/pmkDev/agent-microbox-platform/issues/197). Below those of lite mode `./setup` stops, unless you pass `--allow-undersized`. Without KVM or AppArmor it offers lite mode only. macOS is not supported.
@@ -170,7 +170,7 @@ python = "3.13.18"
 tests = "python3 -m pytest"
 ```
 
-This one is for a Python project whose committed `uv.lock` includes pytest. Each toolchain comes in [one exact version](docs/repository-config.md#toolchains); another one ends the run.
+This one is for a Python project whose committed `uv.lock` includes pytest. Your own package is not installed in the box: if its code is under `src/`, write `tests = "PYTHONPATH=src python3 -m pytest"` ([why](docs/limits.md#package-limits)). Each toolchain comes in [one exact version](docs/repository-config.md#toolchains); another one ends the run.
 
 With [real Claude](#which-model-answers) switched on, an agent does the work, and the run costs money: `claude-code` uses Haiku 5.5, `claude-implementing` Sonnet 5.6 and `claude-judging` Opus 5.6.
 
