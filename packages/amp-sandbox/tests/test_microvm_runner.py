@@ -713,8 +713,9 @@ def test_a_run_that_is_stopped_ends_its_box_and_keeps_its_events(
     tmp_path: Path, bundle: tuple[Path, str], microbox: Path, forwarder: tuple[str, int]
 ) -> None:
     runner = make_runner(tmp_path, bundle, microbox, forwarder, task="sleep")
-    # The backend puts it next to the workspace.
-    threading.Timer(2, (bundle[0].parent / "stop").touch).start()
+    # The backend puts it next to the workspace. Late enough for the box to have started on a
+    # busy machine.
+    threading.Timer(5, (bundle[0].parent / "stop").touch).start()
     started = time.monotonic()
 
     document = runner.execute().document()
