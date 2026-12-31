@@ -146,6 +146,14 @@ _MAX_STOP_REASON = 500
 MICROBOX_WALL_CLOCK_MS = 30 * 60 * 1000
 #: How often the runner looks whether the run is stopped.
 _LOOK_EVERY_S = 1.0
+#: How often a box is started when it does not get what it needs: microbox downloads its
+#: toolchains and checks the signatures with cosign, once each.
+_BOX_STARTS = 3
+#: What microbox says of the box image or a toolchain when cosign did not finish or could not
+#: fetch a bundle; a refused signature or a wrong digest is said otherwise and ends the run at
+#: once. These are agent-microbox's words: check them when its version is raised.
+_NOT_FETCHED = ("cosign did not finish within", "cosign could not fetch it")
+_REJECTED = (RunStatus.IMAGE_REJECTED.label, RunStatus.TOOLCHAIN_REJECTED.label)
 _EXIT_INTERNAL_ERROR = 1
 _EXIT_LIMIT_REACHED = 5
 
@@ -693,9 +701,25 @@ class Runner:
         ]  # fmt: skip
 
     def _microbox(self) -> None:
+        """Run the box, and again when it did not get what it needs to start: nothing of the
+        task has run then."""
+        for start in range(1, _BOX_STARTS + 1):
+            why = self._one_box()
+            if why is None or start == _BOX_STARTS:
+                return
+            print(
+                f"start {start} of {_BOX_STARTS} of the box failed, trying again: {why}",
+                file=sys.stderr,
+            )
+            for written in self.events_dir.glob("*.jsonl"):
+                written.unlink()
+            self.outcome.events, self.outcome.microbox = [], None
+
+    def _one_box(self) -> str | None:
+        """Run microbox once. Why it is worth another start, or None."""
         if self._stopped():
             self._finish_stopped()
-            return
+            return None
         process = subprocess.Popen(  # noqa: S603 - microbox with arguments built here
             self.microbox_command(),
             cwd=self.repo,
@@ -713,10 +737,10 @@ class Runner:
             except subprocess.TimeoutExpired:
                 if self._stopped():
                     self._end_box(process)
-                    return
+                    return None
                 if left_s <= _LOOK_EVERY_S:
                     self._end_box(process, limit_ms=self.run.wall_clock_limit_ms)
-                    return
+                    return None
         summary = _json_object(stdout)
         self.outcome.microbox = {"exit_code": process.returncode, "summary": summary}
         events_file = summary.get("events_file") if summary else None
@@ -731,6 +755,7 @@ class Runner:
                 f"microbox exited {process.returncode} without a run_finished event",
                 self.elapsed_ms(),
             )
+        return _not_fetched(self.outcome.events)
 
     def _take_patch(self, patch: Path) -> None:
         """Keep the box's patch, which must be one against the run's start commit."""
@@ -849,6 +874,20 @@ class Runner:
                 return self._resolve(events_file).read_bytes()
         written = sorted(self.events_dir.glob("*.jsonl"))
         return written[0].read_bytes() if written else b""
+
+
+def _not_fetched(events: list[dict[str, object]]) -> str | None:
+    """Why the box of these events did not start, when that was a download or cosign's wait."""
+    for record in events:
+        error = record.get("error")
+        if (
+            record.get("type") == "run_finished"
+            and record.get("status") in _REJECTED
+            and isinstance(error, str)
+            and any(said in error for said in _NOT_FETCHED)
+        ):
+            return error
+    return None
 
 
 def _wait_until_gone(group: int) -> None:
