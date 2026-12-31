@@ -11,7 +11,7 @@
     amp [--url URL] run forbidden-host|key-hunt|coding-task [--workspace REPO --base COMMIT]
         [--result-file F] [--outputs-dir DIR]
     amp [--url URL] run coding-task --agent claude-code [...]
-    amp [--url URL] runs
+    amp [--url URL] runs [--status STATUS] [--json]
     amp [--url URL] follow RUN_ID [--json]
     amp [--url URL] state RUN_ID
     amp [--url URL] stop RUN_ID
@@ -39,6 +39,10 @@ write a repository config when that commit has none (:mod:`amp_cli.config_notice
 ``--workspace`` names a repository that the service itself can clone instead.
 ``--time-limit`` gives the agent more or less than the platform's limit (30 minutes), up to 60
 minutes, and the repository's checks the same time once more.
+
+``amp runs`` lists the runs, oldest first. ``--status`` lists only those with that status of the
+run interface. ``--json`` prints one JSON array instead, the runs as the run interface answers
+them. The two go together.
 
 ``amp follow`` shows a run's log (:mod:`amp_cli.follow`): everything from its start, then what
 comes until the run ends, and then exits as ``amp run`` does. Below a tool call stand the
@@ -113,7 +117,7 @@ from amp_cli.local_git import LocalRepositoryError
 from amp_cli.patch_branch import PatchBranchError, patch_branch
 from amp_cli.patch_branch import add_arguments as add_branch_arguments
 from amp_cli.programs import RunView
-from amp_cli.run_interface import RUN_INTERFACE
+from amp_cli.run_interface import RUN_INTERFACE, RUN_STATUSES
 from amp_cli.run_usage import show_usage
 from amp_cli.sandbox_scenarios import (
     SANDBOX_SCENARIOS,
@@ -228,7 +232,13 @@ def _parser() -> argparse.ArgumentParser:
         type=Path,
         help="sandbox scenario: write the run, its event file, patch and result here",
     )
-    commands.add_parser("runs", help="list runs")
+    runs = commands.add_parser("runs", help="list runs")
+    runs.add_argument("--status", choices=RUN_STATUSES, help="list only the runs with this status")
+    runs.add_argument(
+        "--json",
+        action="store_true",
+        help="print one JSON array, the runs as the run interface answers them",
+    )
     follow = commands.add_parser(
         "follow", help="show a run's log from its start until the run ends"
     )
@@ -328,7 +338,7 @@ def main(
         if args.command == "run":
             return _run(http, args, out, err)
         if args.command == "runs":
-            return _runs(http, out)
+            return _runs(http, args, out)
         if args.command == "follow":
             return _follow(http, args, out, err)
         if args.command == "stop":
@@ -602,8 +612,14 @@ def _follow(http: httpx2.Client, args: argparse.Namespace, out: TextIO, err: Tex
     return _exit_code(run)
 
 
-def _runs(http: httpx2.Client, out: TextIO) -> int:
+def _runs(http: httpx2.Client, args: argparse.Namespace, out: TextIO) -> int:
     runs = cast(list[dict[str, object]], _json(http.get(f"{RUN_INTERFACE}/runs")))
+    if args.status is not None:
+        runs = [run for run in runs if run["status"] == args.status]
+    if args.json:
+        # All in ASCII: what a task or an error holds cannot act on the terminal.
+        print(json.dumps(runs), file=out)
+        return 0
     for run in runs:
         scenario = run.get("scenario") or "-"
         status = run["status"] if passed(run) else f"{run['status']}, checks not passed"

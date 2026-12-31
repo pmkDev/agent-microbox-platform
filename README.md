@@ -148,7 +148,7 @@ k3s kubectl port-forward --namespace amp svc/amp-sandbox-service 8080 &
 uv run --locked amp run forbidden-host   # (a) a malicious agent tries to send the workspace out
 uv run --locked amp run key-hunt         # (b) it hunts for the model key and finds only the dummy
 uv run --locked amp run coding-task      # (d) a task through the model path, a patch back
-uv run --locked amp runs
+uv run --locked amp runs                  # --status succeeded: only those; --json: for scripts
 uv run --locked amp follow RUN_ID        # what the agent asked for and got, live or afterwards
 ```
 
