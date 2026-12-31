@@ -212,8 +212,16 @@ class TestFakeBackendPackages(PackagesContract):
             self.work(backend, locked, "true")
 
     def test_the_packages_are_gone_after_the_run(
-        self, backend: SandboxBackend, registry: Registry, tmp_path: Path
+        self,
+        backend: SandboxBackend,
+        registry: Registry,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
+        # A temporary directory of its own: tests that run beside this one fetch packages too.
+        scratch = tmp_path / "scratch"
+        scratch.mkdir()
+        monkeypatch.setattr(tempfile, "tempdir", str(scratch))
         files = {**self.projects()["python"], CONFIG_NAME: config("python")}
         request = self.request(self.commit(tmp_path / "repo", files), "true")
 

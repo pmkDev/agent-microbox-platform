@@ -680,8 +680,9 @@ def test_a_failed_agent_keeps_no_patch(
 def test_the_wall_clock_limit_stops_the_box_and_is_recorded(
     tmp_path: Path, bundle: tuple[Path, str], microbox: Path, forwarder: tuple[str, int]
 ) -> None:
+    # Long enough for the box to start on a busy machine: with 1 s the limit could pass before it.
     runner = make_runner(
-        tmp_path, bundle, microbox, forwarder, task="sleep", wall_clock_limit_ms=1000
+        tmp_path, bundle, microbox, forwarder, task="sleep", wall_clock_limit_ms=5000
     )
     started = time.monotonic()
 
@@ -694,7 +695,7 @@ def test_the_wall_clock_limit_stops_the_box_and_is_recorded(
     limit, finished = events[1], events[2]
     assert (limit["limit"], limit["limit_ms"], limit["recorded_by"]) == (
         "wall_clock",
-        1000,
+        5000,
         RECORDED_BY,
     )
     assert (finished["status"], finished["exit_code"]) == ("limit_reached", 5)
@@ -717,7 +718,7 @@ def test_the_box_is_destroyed_only_once_its_killed_process_is_gone(
     tmp_path: Path, bundle: tuple[Path, str], microbox: Path, forwarder: tuple[str, int]
 ) -> None:
     runner = make_runner(
-        tmp_path, bundle, microbox, forwarder, task="sleep", wall_clock_limit_ms=2000
+        tmp_path, bundle, microbox, forwarder, task="sleep", wall_clock_limit_ms=5000
     )
 
     summary = summary_of(runner.execute().document())
@@ -743,7 +744,7 @@ def test_a_killed_box_that_does_not_go_is_waited_for_only_so_long(
 
     monkeypatch.setattr("amp_sandbox.microvm_runner.os.killpg", still_there)
     runner = make_runner(
-        tmp_path, bundle, microbox, forwarder, task="sleep", wall_clock_limit_ms=2000
+        tmp_path, bundle, microbox, forwarder, task="sleep", wall_clock_limit_ms=5000
     )
     started = time.monotonic()
 
@@ -754,14 +755,14 @@ def test_a_killed_box_that_does_not_go_is_waited_for_only_so_long(
     # The box is destroyed all the same. Whether that works in time depends on the machine.
     assert [call[:2] for call in calls(tmp_path)] == [["run", "--task"], ["stop", "--all"]]
     assert summary["status"] in ("limit_reached", "internal_error"), summary
-    assert "wall-clock limit of 2000 ms" in str(summary["error"])
+    assert "wall-clock limit of 5000 ms" in str(summary["error"])
 
 
 def test_a_box_that_cannot_be_destroyed_is_an_error_that_says_why(
     tmp_path: Path, bundle: tuple[Path, str], microbox: Path, forwarder: tuple[str, int]
 ) -> None:
     runner = make_runner(
-        tmp_path, bundle, microbox, forwarder, task="sleep", wall_clock_limit_ms=2000
+        tmp_path, bundle, microbox, forwarder, task="sleep", wall_clock_limit_ms=5000
     )
     (tmp_path / "work").mkdir(exist_ok=True)
     (tmp_path / "work" / "box-group-stays").touch()
@@ -779,8 +780,9 @@ def test_a_run_that_is_stopped_ends_its_box_and_keeps_its_events(
     tmp_path: Path, bundle: tuple[Path, str], microbox: Path, forwarder: tuple[str, int]
 ) -> None:
     runner = make_runner(tmp_path, bundle, microbox, forwarder, task="sleep")
-    # The backend puts it next to the workspace.
-    threading.Timer(2, (bundle[0].parent / "stop").touch).start()
+    # The backend puts it next to the workspace. Late enough for the box to have started on a
+    # busy machine.
+    threading.Timer(5, (bundle[0].parent / "stop").touch).start()
     started = time.monotonic()
 
     document = runner.execute().document()

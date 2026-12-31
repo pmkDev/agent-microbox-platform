@@ -18,6 +18,7 @@ node = "22.24.0"
 # The checks run without a model and without a network. What they leave out, and why, is in
 # docs/own-repository.md. The quick ones come first: all of them share one time limit.
 # Python's own packages are not installed in a box, so the commands put their sources on the path.
+# The tests run in six processes, on the box's two CPUs: they wait more than they compute.
 [checks]
 python-lint = "ruff check && ruff format --check"
 python-types = '''
@@ -33,6 +34,7 @@ rust-tests = "cargo test --locked"
 python-tests = '''
 { [ -e .git ] || { git init --quiet && git add --all; }; } &&
 PYTHONPATH=$(printf '%s\n' "$PWD"/packages/*/src | paste -sd:) pytest \
+  --numprocesses=6 --dist=load \
   --leave-out=detector --leave-out=helm --leave-out=clickhouse \
   --leave-out=pgvector --leave-out=deployed \
   --ignore=packages/amp-cli/tests/test_evidence_shots.py \
