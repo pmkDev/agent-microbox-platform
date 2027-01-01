@@ -239,6 +239,24 @@ def test_json_keeps_fields_and_statuses_that_amp_does_not_know(
     assert json.loads(out.getvalue()) == runs
 
 
+def test_json_prints_nothing_that_can_act_on_the_terminal() -> None:
+    # A task is text that anyone can write. JSON itself escapes only the controls below U+0020;
+    # DEL, the C1 controls and the characters that turn text around must be escaped as well.
+    task = "a \x1b[31m b \x7f c \x9b31m d \u202e e \u00fc \U0001f600"
+    runs = [{"run_id": "a", "status": "succeeded", "task": task}]
+    transport = httpx2.MockTransport(lambda _: httpx2.Response(200, json=runs))
+    out, err = io.StringIO(), io.StringIO()
+
+    with httpx2.Client(transport=transport, base_url="http://127.0.0.1") as client:
+        code = main(["runs", "--json"], client=client, out=out, err=err)
+
+    assert code == 0, err.getvalue()
+    printed = out.getvalue().removesuffix("\n")
+    assert printed.isascii(), ascii(printed)
+    assert printed.isprintable(), ascii(printed)
+    assert json.loads(printed) == runs
+
+
 def test_json_of_no_runs_is_an_empty_array(service: Service) -> None:
     code, out, err = amp(service, "runs", "--json")
 
