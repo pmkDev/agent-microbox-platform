@@ -202,6 +202,7 @@ fi
 amp_step "Nothing left"
 [ -e "$AMP_STATE_DIR" ] && left+=("$AMP_STATE_DIR")
 [ -e "$AMP_HANDOVER_DIR" ] && left+=("$AMP_HANDOVER_DIR")
+[ -e "$AMP_IMAGE_STORE_DIR" ] && left+=("$AMP_IMAGE_STORE_DIR")
 [ -e "$AMP_ROOT/local/corpus" ] && left+=("$AMP_ROOT/local/corpus")
 while IFS= read -r path; do
   [ -n "$path" ] && left+=("$path")

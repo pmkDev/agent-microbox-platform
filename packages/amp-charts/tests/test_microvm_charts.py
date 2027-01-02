@@ -267,7 +267,8 @@ def test_the_image_store_gets_what_a_run_can_name(
         a.removeprefix("--toolchain=") for a in container["args"] if a.startswith("--toolchain=")
     }
     assert images == {image.microbox_image for image in config.images.values()}
-    # AMP's own repository is one that must run.
+    # They are those of the microbox release in the runner image: compare
+    # images/toolchain-digests.json at its tag when the pin moves. AMP's own must run.
     own = tomllib.loads((DEPLOY.parent / ".amp.toml").read_text(encoding="utf-8"))["toolchains"]
     assert {f"{name}@{version}" for name, version in own.items()} <= toolchains
 

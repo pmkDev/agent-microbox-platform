@@ -37,3 +37,7 @@ Since [#58](https://github.com/pmkDev/agent-microbox-platform/issues/58) a calle
 - Code under test can fake its own result. The second box only removes what the agent left behind; the spec accepts that, and the patch is still to be read.
 - A repository whose tests need the network, a service or a hook fails its checks. (Until 2026-12-25 its `.microbox.toml` could allow them for the agent; now such a repository does not run at all: [ADR-0018](0018-repository-config.md#amendment-2026-12-25-a-repository-has-no-hooks-and-opens-no-hosts).)
 - Lite mode runs the checks in a second container ([ADR-0021](0021-lite-modes-toolchains-are-in-its-image.md)); until [#206](https://github.com/pmkDev/agent-microbox-platform/issues/206) it refused a repository with an `.amp.toml`.
+
+## Amendment 2027-01-02: the images come from the image store
+
+Since [ADR-0022](0022-image-store.md) a check box takes its image and toolchains from the node's image store, like the agent's box: its pod reaches no public address, and nothing is downloaded a second time.

@@ -59,7 +59,7 @@ def calls(microbox: Path) -> list[list[str]]:
 
 
 def fill_both(store: Path, microbox: Path) -> None:
-    fill(store, ["microbox-base"], ["python@3.13.18"], microbox=str(microbox))
+    fill(store, ["microbox-base"], ["python@3.13.18"], microbox=str(microbox), pause_s=0)
 
 
 def test_the_store_holds_what_was_asked_for_and_nothing_else(store: Path, microbox: Path) -> None:

@@ -18,7 +18,7 @@ imageStore:
   # A directory of the node that ./setup creates (deploy/microvm.sh).
   hostPath: /var/lib/amp-image-store
   claim: amp-image-store
-  deadlineSeconds: 3600
+  deadlineSeconds: 1800
   images:
     - microbox-base
     - microbox-claude

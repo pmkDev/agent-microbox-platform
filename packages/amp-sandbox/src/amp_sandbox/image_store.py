@@ -13,12 +13,16 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from collections.abc import Sequence
 from pathlib import Path
 from typing import cast
 
 #: A download that breaks off is tried again; microbox goes on with what it has already stored.
 _ATTEMPTS = 3
+#: Before the second attempt, and twice as long before the third: a registry or a name server
+#: that is gone for a moment is back by then.
+_PAUSE_S = 10.0
 #: The directory of one image or bundle, named after its pinned digest.
 _ENTRY = re.compile(r"sha256-[0-9a-f]{64}")
 
@@ -33,6 +37,7 @@ def fill(
     toolchains: Sequence[str],
     *,
     microbox: str = "microbox",
+    pause_s: float = _PAUSE_S,
 ) -> None:
     """Put ``images`` and ``toolchains`` into ``store``, and delete every other entry: what no
     run of this installation can use, such as the images of the release before. So the store
@@ -42,7 +47,7 @@ def fill(
         command += ["--image", image]
     for toolchain in toolchains:
         command += ["--toolchain", toolchain]
-    stored = _stored(_fetch(command))
+    stored = _stored(_fetch(command, pause_s))
     for name, digest, result in stored:
         print(f"{name}: {result} ({digest})")
     keep = {digest.replace(":", "-") for _, digest, _ in stored}
@@ -52,7 +57,7 @@ def fill(
             print(f"deleted {entry.name}, which is no longer pinned")
 
 
-def _fetch(command: list[str]) -> bytes:
+def _fetch(command: list[str], pause_s: float) -> bytes:
     """What ``microbox fetch`` answered, once it succeeded."""
     attempt = 1
     while True:
@@ -65,6 +70,7 @@ def _fetch(command: list[str]) -> bytes:
         if attempt == _ATTEMPTS:
             raise StoreError(f"{why} {_ATTEMPTS} times; its messages are above")
         print(f"attempt {attempt} of {_ATTEMPTS}: {why}, trying again", file=sys.stderr)
+        time.sleep(pause_s * attempt)
         attempt += 1
 
 

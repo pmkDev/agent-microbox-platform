@@ -94,7 +94,8 @@ amp_microvm_fill_image_store() {
   amp_kubectl delete job --namespace amp-runs "$job" --ignore-not-found >/dev/null
   amp_kubectl create job --namespace amp-runs --from=cronjob/amp-image-store "$job" >/dev/null
   # Either condition ends the job; kubectl wait watches one at a time.
-  for _ in $(seq 360); do
+  # Longer than the job's own deadline, which ends it first.
+  for _ in $(seq 200); do
     case "$(amp_kubectl get job --namespace amp-runs "$job" \
       --output jsonpath='{.status.conditions[?(@.status=="True")].type}')" in
     *Complete*) failed=no && break ;;
@@ -107,7 +108,12 @@ amp_microvm_fill_image_store() {
     amp_die "the image store was not filled" "Look: $log" \
       "and: KUBECONFIG=$AMP_KUBECONFIG k3s kubectl describe job --namespace amp-runs $job"
   fi
-  amp_did "the image store holds every box image and toolchain that a run can name"
+  # A second ./setup fetches and deletes nothing; a log that cannot be read does not say so.
+  if grep -q ': present (' "$log" && ! grep -Eq ': new \(|^deleted ' "$log"; then
+    amp_already "every box image and toolchain that a run can name, checked"
+  else
+    amp_did "the image store holds every box image and toolchain that a run can name"
+  fi
 }
 
 # For ./teardown, after the cluster.

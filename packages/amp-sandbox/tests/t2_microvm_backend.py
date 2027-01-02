@@ -516,6 +516,15 @@ def log_events(lines: tuple[str, ...], event: str) -> list[dict[str, object]]:
     return found
 
 
+def as_root(*command: str, stdin: bytes = b"") -> None:
+    subprocess.run(  # noqa: S603 - fixed commands on the test machine's own files
+        ["sudo", "--non-interactive", *command],  # noqa: S607
+        input=stdin,
+        stdout=subprocess.DEVNULL,
+        check=True,
+    )
+
+
 class TestRunPod:
     @pytest.fixture
     def backend(self, api: KubernetesApi, config: MicroVMConfig) -> MicroVMBackend:
@@ -524,6 +533,40 @@ class TestRunPod:
     @pytest.fixture
     def workspace(self, tmp_path: Path) -> Workspace:
         return make_workspace(tmp_path)
+
+    def test_a_changed_entry_of_the_image_store_is_refused_until_it_is_as_it_was(
+        self,
+        backend: MicroVMBackend,
+        workspace: Workspace,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        def run() -> RunOutputs:
+            started = time.monotonic()
+            outputs, _ = run_with_report(backend, workspace, "true")
+            with capsys.disabled():
+                # For docs/limits.md: how long a run takes from the store.
+                print(f"\nrun: {time.monotonic() - started:.1f} s", end=" ")
+            return outputs
+
+        first = run()
+        assert first.summary.status is RunStatus.SUCCEEDED, first.summary
+        [verified] = [e for e in parse_events(first.events) if e["type"] == "image_verified"]
+        digest = cast(str, verified["image"]).rpartition("@sha256:")[2]
+        blobs = IMAGE_STORE / f"sha256-{digest}" / "blobs" / "sha256"
+        layer = max(blobs.iterdir(), key=lambda blob: blob.stat().st_size)
+        size = layer.stat().st_size
+        # As whoever has the node's disk: no pod but the store's job can write there.
+        as_root("tee", "-a", str(layer), stdin=b"x")
+        try:
+            refused = run()
+        finally:
+            as_root("truncate", f"--size={size}", str(layer))
+
+        assert refused.summary.status is RunStatus.IMAGE_REJECTED, refused.summary
+        assert "image store" in (refused.summary.error or "")
+        assert refused.patch == b""
+        again = run()
+        assert again.summary.status is RunStatus.SUCCEEDED, again.summary
 
     def test_microbox_runs_as_a_uid_other_than_the_guest_agent_uid(
         self, backend: MicroVMBackend, workspace: Workspace, config: MicroVMConfig
@@ -653,49 +696,6 @@ def as_result(outputs: RunOutputs) -> RunResult:
         run={"status": outputs.summary.status.label},
         events=parse_events(outputs.events),
         patch=outputs.patch.decode(errors="replace"),
-    )
-
-    def test_a_changed_entry_of_the_image_store_is_refused_until_it_is_as_it_was(
-        self,
-        backend: MicroVMBackend,
-        workspace: Workspace,
-        capsys: pytest.CaptureFixture[str],
-    ) -> None:
-        def run() -> RunOutputs:
-            started = time.monotonic()
-            outputs, _ = run_with_report(backend, workspace, "true")
-            with capsys.disabled():
-                # For docs/limits.md: how long a run takes from the store.
-                print(f"\nrun: {time.monotonic() - started:.1f} s", end=" ")
-            return outputs
-
-        first = run()
-        assert first.summary.status is RunStatus.SUCCEEDED, first.summary
-        [verified] = [e for e in parse_events(first.events) if e["type"] == "image_verified"]
-        digest = cast(str, verified["image"]).rpartition("@sha256:")[2]
-        blobs = IMAGE_STORE / f"sha256-{digest}" / "blobs" / "sha256"
-        layer = max(blobs.iterdir(), key=lambda blob: blob.stat().st_size)
-        size = layer.stat().st_size
-        # As whoever has the node's disk: no pod but the store's job can write there.
-        as_root("tee", "-a", str(layer), stdin=b"x")
-        try:
-            refused = run()
-        finally:
-            as_root("truncate", f"--size={size}", str(layer))
-
-        assert refused.summary.status is RunStatus.IMAGE_REJECTED, refused.summary
-        assert "image store" in (refused.summary.error or "")
-        assert refused.patch == b""
-        again = run()
-        assert again.summary.status is RunStatus.SUCCEEDED, again.summary
-
-
-def as_root(*command: str, stdin: bytes = b"") -> None:
-    subprocess.run(  # noqa: S603 - fixed commands on the test machine's own files
-        ["sudo", "--non-interactive", *command],  # noqa: S607
-        input=stdin,
-        stdout=subprocess.DEVNULL,
-        check=True,
     )
 
 
