@@ -896,7 +896,8 @@ def _wait_until_gone(group: int) -> None:
 
     A killed box takes some time to give back its memory, the longer the more it has used. Until
     then its first thread has ended while another still holds the box's lock, and microsandbox
-    (0.8.4) refuses to destroy such a box: "cannot prove runtime ownership"."""
+    refuses to destroy such a box: "cannot prove runtime ownership". microbox tries such a box
+    again for up to 10 s by itself."""
     deadline = time.monotonic() + _GONE_TIMEOUT_S
     while time.monotonic() < deadline:
         # As the pod's first process, the runner is the box's parent once microbox is gone: an

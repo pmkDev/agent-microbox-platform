@@ -641,6 +641,22 @@ def test_lite_modes_box_refuses_a_toolchain_it_has_not_and_opens_the_named_one(
     assert stat.S_IMODE((lite_box.toolchains / "python").stat().st_mode) == 0o755
 
 
+def test_lite_modes_box_opens_one_version_and_leaves_the_other_closed(
+    lite_box: LiteBox, repo: Path, tmp_path: Path
+) -> None:
+    start = pack(repo, "HEAD", tmp_path / "w.bundle")
+    rust = lite_box.toolchains / "rust"
+    for version in ("1.97.0", "1.100.1"):
+        (rust / version).mkdir(parents=True)
+        (rust / version).chmod(0o700)
+    rust.chmod(0o700)
+
+    assert lite_box.prepare(tmp_path / "w.bundle", start, AMP_TOOLCHAINS="rust@1.100.1") == (0, "")
+
+    modes = {path.name: stat.S_IMODE(path.stat().st_mode) for path in (rust, *rust.iterdir())}
+    assert modes == {"rust": 0o755, "1.100.1": 0o755, "1.97.0": 0o700}
+
+
 def test_lite_modes_check_box_has_the_patch_and_the_checks(
     lite_box: LiteBox, repo: Path, tmp_path: Path
 ) -> None:

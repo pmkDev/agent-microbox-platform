@@ -51,8 +51,8 @@ if args[:2] == ["stop", "--all"]:
     except (FileNotFoundError, ProcessLookupError):
         pass
     else:
-        # As agent-microbox v0.3.0 with microsandbox 0.8.4, while a killed box still gives back
-        # its memory.
+        # As microbox reports a box that it could not destroy while a killed box still gives
+        # back its memory.
         failed = [{"box_id": "box-1", "error": "cannot prove runtime ownership"}]
         print(json.dumps({"schema_version": 1, "stopped": [], "failed": failed}))
         sys.exit(1)

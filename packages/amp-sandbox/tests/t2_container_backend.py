@@ -304,6 +304,21 @@ class TestContainerBackend(RepositoryConfigContract):
         assert patch.count("Permission denied") == 2, patch
         assert f"+{homes}/python" not in patch
 
+    def test_the_other_version_of_a_named_language_is_closed(
+        self, backend: SandboxBackend, tmp_path: Path
+    ) -> None:
+        homes = "/opt/microbox/toolchains/rust"
+        config = '[toolchains]\nrust = "1.100.1"\n'
+        task = f"ls {homes}/1.97.0 > closed.txt 2>&1; cargo --version > cargo.txt; true"
+
+        status, error, outputs = self.outcome(backend, tmp_path / "repo", config, task)
+
+        assert status is RunStatus.SUCCEEDED, error
+        assert outputs is not None
+        patch = outputs.patch.decode()
+        assert patch.count("Permission denied") == 1, patch
+        assert "+cargo 1.100.1 " in patch
+
     @pytest.mark.parametrize(
         ("name", "text", "said"),
         [

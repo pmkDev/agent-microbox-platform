@@ -243,7 +243,7 @@ AMP states what it does not protect against ([docs/limits.md](docs/limits.md)). 
 - **No behavioral drift alerts while your machine is off**, and none for a scenario before it has run 21 times; quality drift is watched by the weekly eval in CI.
 - **Local models are weaker than Claude.** The Ollama upstream runs `gpt-oss:20b`.
 - **Accepted deviations:** the live demo deploys with a scoped Cloudflare token that lives up to 90 days ([ADR-0010](docs/adr/0010-live-demo-deploy-credential.md)); microVM run pods may open HTTPS to public addresses so that microbox can fetch and verify the agent image ([ADR-0012](docs/adr/0012-microvm-run-pods-fetch-their-image.md)).
-- **Waiting for a newer agent-microbox** ([#223](https://github.com/pmkDev/agent-microbox-platform/issues/223)): AMP pins v0.3.0. There a blocked connection to an address literal leaves no denial event ([#34](https://github.com/pmkDev/agent-microbox/issues/34)), and a box cannot start from an image that was verified before, without network ([#35](https://github.com/pmkDev/agent-microbox/issues/35)). v0.4.0 starts a box from an already verified image without network. It also reports a blocked connection to an address over TLS on port 443, but not over plain HTTP.
+- **Gaps in full mode:** a blocked plain HTTP connection to an address leaves no denial event ([#34](https://github.com/pmkDev/agent-microbox/issues/34)), and every run still fetches its image: agent-microbox can start a box from an image verified before ([#35](https://github.com/pmkDev/agent-microbox/issues/35)), which AMP does not use yet ([#63](https://github.com/pmkDev/agent-microbox-platform/issues/63)).
 
 ## How this was built
 

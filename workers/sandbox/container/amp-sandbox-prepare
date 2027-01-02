@@ -32,7 +32,7 @@ for toolchain in ${AMP_TOOLCHAINS:-}; do
     echo "toolchain \`$toolchain\` is not available (available: ${offered:-none})" >&2
     exit 7
   fi
-  chmod 0755 "$toolchains/${toolchain%@*}"
+  chmod 0755 "$toolchains/${toolchain%@*}" "$home"
   # For login shells, which set PATH anew.
   printf 'PATH=%s:$PATH\n' "$home/bin" >>"$profile"
 done
