@@ -17,3 +17,8 @@ if [ "$free_gb" -lt "$needed_gb" ]; then
   sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
 fi
 df -h /
+# Temporary (issue 197): measure memory instead of the job.
+if [ "${GITHUB_EVENT_NAME:-}" = workflow_dispatch ]; then
+  "$(dirname "$0")/measure-memory.sh"
+  exit 1
+fi
