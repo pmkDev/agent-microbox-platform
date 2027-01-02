@@ -89,7 +89,7 @@ RUN python3 -c 'import hashlib, os, sys, urllib.request; \
     && rm -f /tmp/microsandbox.tar.gz /tmp/msb /tmp/libkrunfw.so.*
 # The microbox CLI image of agent-microbox v0.4.0, by digest, is signed keyless by its
 # release workflow at that tag: checked here before its binary is copied below.
-# Renovate updates only the COPY line: raise the tag and the digest here with it
+# Renovate updates only the COPY lines: raise the tag and the digest here with them
 # (tests/test_microbox_pin.py fails until both agree).
 COPY --from=cosign /usr/local/bin/cosign /usr/local/bin/cosign
 RUN cosign verify \

@@ -27,7 +27,7 @@ Rejected:
 
 ## Consequences
 
-- The image on the user's machine is about 1.3 GB larger, and every start commit pays nothing for it. (The figure is from before agent-microbox v0.4.0. Its second Rust version, 1.100.1, adds a bundle of 256 MB compressed on top.)
+- The image on the user's machine is about 1.3 GB larger, and every start commit pays nothing for it. (The figure is from before agent-microbox v0.4.0. Its second Rust version, 1.100.1, adds about 700 MiB on disk, 256 MB of download.)
 - The signature is checked at setup, not per run. A toolchain that is withdrawn later stays until the next `./setup` with a new digest.
 - AMP's image scan does not see the toolchains in this image, because it is never published. They are the bundles that agent-microbox scans before it releases them.
 - The guard has one more duty and no new privilege: it already has the user's Docker access.

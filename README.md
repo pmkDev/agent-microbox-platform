@@ -243,7 +243,7 @@ AMP states what it does not protect against ([docs/limits.md](docs/limits.md)). 
 - **No behavioral drift alerts while your machine is off**, and none for a scenario before it has run 21 times; quality drift is watched by the weekly eval in CI.
 - **Local models are weaker than Claude.** The Ollama upstream runs `gpt-oss:20b`.
 - **Accepted deviations:** the live demo deploys with a scoped Cloudflare token that lives up to 90 days ([ADR-0010](docs/adr/0010-live-demo-deploy-credential.md)); microVM run pods may open HTTPS to public addresses so that microbox can fetch and verify the agent image ([ADR-0012](docs/adr/0012-microvm-run-pods-fetch-their-image.md)).
-- **Gaps of the box:** in full mode a blocked plain HTTP connection to an address leaves no denial event ([#34](https://github.com/pmkDev/agent-microbox/issues/34)), and every run still fetches its image: agent-microbox can start a box from an image verified before ([#35](https://github.com/pmkDev/agent-microbox/issues/35)), which AMP does not use yet ([#63](https://github.com/pmkDev/agent-microbox-platform/issues/63)).
+- **Gaps in full mode:** a blocked plain HTTP connection to an address leaves no denial event ([#34](https://github.com/pmkDev/agent-microbox/issues/34)), and every run still fetches its image: agent-microbox can start a box from an image verified before ([#35](https://github.com/pmkDev/agent-microbox/issues/35)), which AMP does not use yet ([#63](https://github.com/pmkDev/agent-microbox-platform/issues/63)).
 
 ## How this was built
 

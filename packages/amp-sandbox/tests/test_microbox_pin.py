@@ -1,6 +1,6 @@
 """The microbox image whose signature is verified is the one whose binary is copied (#169).
 
-The run image's Dockerfile names it twice, and Renovate updates only the ``COPY`` line."""
+The run image's Dockerfile names it three times, and Renovate updates only the ``COPY`` lines."""
 
 import re
 from pathlib import Path
@@ -48,7 +48,7 @@ def test_the_copied_microbox_image_is_the_verified_one() -> None:
 
     assert verified == copied, (
         "raise the tag in --certificate-identity and the digest of `cosign verify` in "
-        f"{DOCKERFILE.name} together with the COPY line"
+        f"{DOCKERFILE.name} together with the COPY lines"
     )
 
 
