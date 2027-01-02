@@ -7,7 +7,7 @@
 # argument (`--run-id <id>`, added by the run's Job, as is `--recorder-dir <dir>`). Mount the configuration, the TLS
 # certificate and key, and the projected service-account token read-only.
 
-FROM docker.io/library/rust:1.97.0-slim-trixie@sha256:686a437ead83701e8f871e66e838c3ec55f46b5fc235b025756396ac823bdc51 AS build
+FROM docker.io/library/rust:1.100.1-slim-trixie@sha256:ad7ede69a91f2774ba938f9beeb7971568f056854f269b7be7b27cfb4d72062e AS build
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates

@@ -12,7 +12,7 @@ lockfiles = [
 # .python-version).
 [toolchains]
 python = "3.13.18"
-rust = "1.97.0"
+rust = "1.100.1"
 node = "22.24.0"
 
 # The checks run without a model and without a network. What they leave out, and why, is in
