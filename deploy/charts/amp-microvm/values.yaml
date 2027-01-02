@@ -6,17 +6,35 @@ forwarder:
   piiService:
     url: http://amp-pii-service.amp.svc:8080
 
-# The run pods of the microVM backend (amp_sandbox.microvm, RUN_POD_NAME).
-runPods:
+# The image store (templates/image-store.yaml, ADR-0022). The images are those of the agent
+# definitions (amp-sandbox-service, microvm.agentImages); the toolchains are the versions that a
+# repository config can name: those of the microbox release that the runner image has
+# (images/toolchain-digests.json at its tag). Change them together with that pin.
+imageStore:
+  # The job's image, with the tag ./setup passes as image.tag.
+  image: localhost/amp/microvm-runner
+  # The runner's UID (amp-sandbox-service, microvm.runnerUid), which owns the directory.
+  uid: 10001
+  # A directory of the node that ./setup creates (deploy/microvm.sh).
+  hostPath: /var/lib/amp-image-store
+  claim: amp-image-store
+  deadlineSeconds: 3600
+  images:
+    - microbox-base
+    - microbox-claude
+  toolchains:
+    - node@22.24.0
+    - python@3.13.18
+    - rust@1.97.0
+    - rust@1.100.1
+  # The job's pods. They alone reach public addresses: to download the images and check their
+  # signatures (ghcr.io and its blob storage, Sigstore's trust root). A NetworkPolicy cannot
+  # name those hosts.
   podSelector:
     matchLabels:
-      app.kubernetes.io/name: amp-microvm-run
-  # microbox fetches the agent image from its registry (ghcr.io and its blob storage) and
-  # cosign checks its signature (the registry and Sigstore's trust root), on every run:
-  # HTTPS to public addresses. A NetworkPolicy cannot name those hosts. The box itself
-  # reaches none of them: its egress is microbox's policy (amp-forwarder: the host service
-  # only). ADR-0012.
-  imageFetch:
+      app.kubernetes.io/name: amp-image-store
+      app.kubernetes.io/component: image-store
+  egress:
     port: 443
     notPublic:
       - 10.0.0.0/8
@@ -24,3 +42,7 @@ runPods:
       - 169.254.0.0/16
       - 172.16.0.0/12
       - 192.168.0.0/16
+
+image:
+  tag: ""
+  pullPolicy: Never

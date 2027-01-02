@@ -463,6 +463,10 @@ amp_info "The key proxy is the only pod that mounts a model credential. ./setup 
 # Full mode's run pods get the repository there, and both modes' package fetches write there.
 amp_step "Hand-over storage: a run's repository and packages on their way"
 amp_microvm_handover
+if [ "$mode" = full ]; then
+  amp_step "Image store: the box images and toolchains that runs start from"
+  amp_microvm_image_store
+fi
 
 # --- 9a. Monitoring secrets -------------------------------------------------------------
 if [ "$monitoring" = on ]; then
@@ -570,6 +574,8 @@ if [ "$mode" = lite ]; then
 fi
 if [ "$mode" = full ]; then
   amp_microvm_wait_for_kvm
+  amp_step "Image store: download and check what it lacks (the first time about 950 MB)"
+  amp_microvm_fill_image_store "$AMP_STATE_DIR/image-store.log"
   amp_look "KUBECONFIG=$AMP_KUBECONFIG k3s kubectl get jobs,pods --namespace amp-runs   (one Job per run)"
 fi
 amp_info "Now running in namespace amp: mock model, key proxy, PII service with Redis," \

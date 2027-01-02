@@ -12,7 +12,7 @@ upstream:
   url: https://api.anthropic.com
   countTokens: true
   # A NetworkPolicy matches addresses and ports, never host names: TCP 443 to public
-  # addresses, as the microVM run pods' image fetch has (ADR-0012). Not plain HTTP, no
+  # addresses, as the image store's job has (ADR-0022). Not plain HTTP, no
   # private, link-local or CGNAT address, nothing in the cluster. The key proxy itself
   # connects to its configured url only.
   egress:

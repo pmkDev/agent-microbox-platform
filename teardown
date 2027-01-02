@@ -158,6 +158,8 @@ fi
 # --- 1a. The hand-over storage --------------------------------------------------------------
 amp_step "Hand-over storage of the runs"
 amp_microvm_handover_remove
+amp_step "Image store of the runs"
+amp_microvm_image_store_remove
 
 # --- 2. Images built with docker --------------------------------------------------------
 amp_step "Images setup built with docker"

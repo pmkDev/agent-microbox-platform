@@ -89,9 +89,8 @@ def test_the_limits_are_stated_openly() -> None:
         "No behavioral drift alerts while your machine is off",
         "weaker than Claude",
         "ADR-0010",
-        "ADR-0012",
+        "ADR-0022",
         "agent-microbox/issues/34",
-        "agent-microbox/issues/35",
         "docs/limits.md",
     ]:
         assert needed in limits, needed

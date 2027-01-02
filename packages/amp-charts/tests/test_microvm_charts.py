@@ -179,7 +179,7 @@ def test_the_deployment_fails_when_microbox_runs_as_the_guest_agent_uid(
     assert "guest agent UID" in colliding.stderr
 
 
-def test_a_microvm_run_pod_reaches_the_pii_service_and_public_https_only(
+def test_a_microvm_run_pod_reaches_the_pii_service_and_nothing_else(
     manifests: list[Manifest], config: MicroVMConfig
 ) -> None:
     policies = Policies(manifests)
@@ -188,8 +188,8 @@ def test_a_microvm_run_pod_reaches_the_pii_service_and_public_https_only(
 
     expected = [
         (pods["amp-pii-service"], 8080, True),
-        # microbox fetches the agent image and checks its signature (ADR-0012).
-        (OUTSIDE, 443, True),
+        # The box images and toolchains come from the image store (ADR-0022).
+        (OUTSIDE, 443, False),
         (OUTSIDE, 80, False),
         (pods["amp-key-proxy"], 8080, False),
         (pods["amp-mock-model"], 8080, False),
@@ -201,25 +201,75 @@ def test_a_microvm_run_pod_reaches_the_pii_service_and_public_https_only(
     assert got == expected
 
 
-def test_the_pod_of_a_check_box_reaches_public_https_and_no_model_path(
+def test_the_pod_of_a_check_box_reaches_nothing(
     manifests: list[Manifest], config: MicroVMConfig
 ) -> None:
     policies = Policies(manifests)
     pods = workload_pods(manifests)
     pod = run_pod(config, patch=b"the agent's patch")
 
-    # microbox fetches the agent image and its toolchains; the box itself is offline.
-    assert policies.connects(pod, OUTSIDE, 443)
     for destination, port in [
         (pods["amp-pii-service"], 8080),
         (pods["amp-key-proxy"], 8080),
         (pods["amp-mock-model"], 8080),
         (pods["amp-sandbox-service"], 8080),
+        (OUTSIDE, 443),
         (OUTSIDE, 80),
         (API, API_PORT),
         (NODE, 443),
     ]:
         assert not policies.connects(pod, destination, port), (destination, port)
+
+
+def image_store_job(manifests: list[Manifest]) -> Manifest:
+    """The pod that fills the image store, as ./setup creates it."""
+    return find(manifests, "CronJob", "amp-image-store")["spec"]["jobTemplate"]["spec"]
+
+
+def test_only_the_job_of_the_image_store_reaches_public_https(
+    manifests: list[Manifest], config: MicroVMConfig
+) -> None:
+    policies = Policies(manifests)
+    labels = image_store_job(manifests)["template"]["metadata"]["labels"]
+    pod = Pod("image-store", config.namespace, labels)
+
+    assert policies.connects(pod, OUTSIDE, 443)
+    assert not policies.connects(pod, OUTSIDE, 80)
+    assert not policies.connects(pod, NODE, 443)
+    assert not policies.connects(pod, API, API_PORT)
+    for name, other in workload_pods(manifests).items():
+        assert not policies.connects(pod, other, 8080), name
+
+
+def test_the_image_store_is_written_by_its_job_and_only_read_by_run_pods(
+    manifests: list[Manifest], config: MicroVMConfig
+) -> None:
+    cronjob = find(manifests, "CronJob", "amp-image-store")
+    assert cronjob["spec"]["suspend"] is True
+    pod = image_store_job(manifests)["template"]["spec"]
+    claim = find(manifests, "PersistentVolumeClaim", config.store_claim)
+    volume = find(manifests, "PersistentVolume", claim["spec"]["volumeName"])
+    assert claim["metadata"]["namespace"] == config.namespace
+    assert pod["securityContext"]["runAsUser"] == config.runner_uid
+    script = (DEPLOY / "microvm.sh").read_text(encoding="utf-8")
+    assert f"AMP_IMAGE_STORE_DIR={volume['spec']['hostPath']['path']}\n" in script
+    assert f"AMP_IMAGE_STORE_OWNER={config.runner_uid}:{config.runner_uid}\n" in script
+    [container] = pod["containers"]
+    assert container["image"] == config.runner_image
+
+
+def test_the_image_store_gets_what_a_run_can_name(
+    manifests: list[Manifest], config: MicroVMConfig
+) -> None:
+    [container] = image_store_job(manifests)["template"]["spec"]["containers"]
+    images = {a.removeprefix("--image=") for a in container["args"] if a.startswith("--image=")}
+    toolchains = {
+        a.removeprefix("--toolchain=") for a in container["args"] if a.startswith("--toolchain=")
+    }
+    assert images == {image.microbox_image for image in config.images.values()}
+    # AMP's own repository is one that must run.
+    own = tomllib.loads((DEPLOY.parent / ".amp.toml").read_text(encoding="utf-8"))["toolchains"]
+    assert {f"{name}@{version}" for name, version in own.items()} <= toolchains
 
 
 def fetch_pod(config: MicroVMConfig) -> Pod:

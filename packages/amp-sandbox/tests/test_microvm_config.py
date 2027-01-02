@@ -162,7 +162,7 @@ def test_only_microbox_sees_a_workspace_and_only_its_own_runs(
     job = cast(dict[str, Any], job_manifest(config, sandbox, request_, 60_000))
     spec = job["spec"]["template"]["spec"]
 
-    [claim] = [v for v in spec["volumes"] if "persistentVolumeClaim" in v]
+    [claim] = [v for v in spec["volumes"] if v["name"] == "workspace"]
     assert claim["persistentVolumeClaim"] == {"claimName": "amp-handover", "readOnly": True}
     mounts = [
         (name, mount["mountPath"], mount.get("subPath"), mount.get("readOnly"))
@@ -171,6 +171,23 @@ def test_only_microbox_sees_a_workspace_and_only_its_own_runs(
         if mount["name"] == claim["name"]
     ]
     assert mounts == [("microbox", "/var/run/amp/workspace", sandbox, True)]
+
+
+@pytest.mark.parametrize("request_", [REQUEST, CHECK_REQUEST], ids=["run", "check"])
+def test_microbox_alone_mounts_the_image_store_and_cannot_write_it(
+    config: MicroVMConfig, request_: RunRequest
+) -> None:
+    spec = pod_spec(config, request_)
+
+    [volume] = [v for v in spec["volumes"] if v["name"] == "image-store"]
+    assert volume["persistentVolumeClaim"] == {"claimName": "amp-image-store", "readOnly": True}
+    mounts = [
+        (name, mount["mountPath"], mount.get("readOnly"))
+        for name, container in containers(spec).items()
+        for mount in container.get("volumeMounts", [])
+        if mount["name"] == "image-store"
+    ]
+    assert mounts == [("microbox", "/var/run/amp/store", True)]
 
 
 # --- the model path ---------------------------------------------------------------------
@@ -238,7 +255,12 @@ def test_a_check_box_has_no_model_path(config: MicroVMConfig) -> None:
     assert containers(spec)["microbox"]["command"] == ["amp-microvm-runner", "check"]
     assert spec["serviceAccountName"] == "default"
     assert spec["automountServiceAccountToken"] is False
-    assert {volume["name"] for volume in spec["volumes"]} == {"input", "workspace", "work"}
+    assert {volume["name"] for volume in spec["volumes"]} == {
+        "input",
+        "image-store",
+        "workspace",
+        "work",
+    }
     assert "forwarder" not in json.dumps(job)
 
 

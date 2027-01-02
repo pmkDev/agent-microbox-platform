@@ -111,8 +111,8 @@ def test_every_probe_starts_before_the_first_is_read(cluster: Cluster, right: Ne
     assert "every NetworkPolicy holds" in out
     lines = (cluster.directory / "calls").read_text().splitlines()
     started = cluster.calls("start")
-    assert len(started) == len(set(started)) == 10
-    assert [line.split()[0] for line in lines[:10]] == ["start"] * 10
+    assert len(started) == len(set(started)) == 11
+    assert [line.split()[0] for line in lines[:11]] == ["start"] * 11
     assert [line.split()[1] for line in out.splitlines() if line.startswith("ok ")] == [
         f"{name}:" for name in started
     ]
@@ -134,7 +134,7 @@ def test_a_wrong_network_or_a_failed_pod_fails_the_script_by_name(
     assert f"got      {seen[1]} (pod {seen[0]})" in err
     assert "FAILED: 1 probe(s)" in err
     # The others are read all the same, and none is left behind.
-    assert out.count("ok    ") == 9
+    assert out.count("ok    ") == 10
     assert sorted(cluster.calls("delete")) == sorted(cluster.calls("start"))
 
 
@@ -167,5 +167,5 @@ def test_a_pod_that_never_ends_fails_the_script_by_name(cluster: Cluster, right:
     assert code == 1
     assert "FAIL  probe-run-pod: " in err
     assert "(pod Running)" in err
-    assert out.count("ok    ") == 9
+    assert out.count("ok    ") == 10
     assert "probe-run-pod" in cluster.calls("delete")

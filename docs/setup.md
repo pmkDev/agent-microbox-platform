@@ -176,7 +176,7 @@ One chart per AMP service under [`deploy/charts/`](../deploy/charts/) and one he
 | `amp-rag-postgres` | `cloudpirates/postgres` 0.24.1 | Postgres with pgvector (the image CI pins), no persistence: the RAG agent ingests the corpus at every start. |
 | `amp-rag-agent` | `amp-rag-agent` | The RAG agent with its own service account (the PII service's `--rag-agent-account`) and a projected token; its DSN is put together in the pod from the dummy password, and the policy that closes Postgres to everyone else. |
 | `amp-kvm-device-plugin` | `amp-kvm-device-plugin` | Full mode only, in `kube-system`: generic-device-plugin, `/dev/kvm` as the resource `devic.es/kvm` ([ADR-0011](adr/0011-kvm-device-plugin-runtime-default-profiles.md)). The only privileged pod. |
-| `amp-microvm` | `amp-microvm` | Full mode only, in `amp-runs`: the forwarder's configuration and the microVM run pods' HTTPS egress for their image ([ADR-0012](adr/0012-microvm-run-pods-fetch-their-image.md)). |
+| `amp-microvm` | `amp-microvm` | Full mode only, in `amp-runs`: the forwarder's configuration and the [image store](microvm-backend.md#the-image-store) ([ADR-0022](adr/0022-image-store.md)). |
 | `amp-sandbox-service` | `amp-sandbox-service` | The sandbox service with the fake backend, in full mode the microVM backend (its configuration ConfigMap, its own service account with a Role in `amp-runs`), or in lite mode the container backend (its token and Role only start [package fetches](container-backend.md#packages); state values `sandbox.backend`, `sandbox.workerAddress`, [`values/sandbox-service.yaml.gotmpl`](../deploy/values/sandbox-service.yaml.gotmpl)), and the reviewed agent definitions ([`agents.toml`](../deploy/charts/amp-sandbox-service/agents.toml), with `scripted` for the scenarios), and the run store: a PersistentVolumeClaim (`amp-sandbox-service-runs`, k3s's local-path storage), so stored runs and the drift baselines outlive restarts. |
 | `amp-exporter` | `amp-exporter` | The exporter, reading the sandbox service's run store read-only (installed after it). |
 | `amp-smoke` | `amp-smoke` | The scenario pods, as Helm tests, and a ConfigMap naming them and their image. |
@@ -199,7 +199,8 @@ AMP's own images are referenced as `localhost/amp/<name>:<tag>` with `imagePullP
 | Pods | Ingress from | Egress to |
 |---|---|---|
 | run pods (`amp-runs`, `app.kubernetes.io/component=run`) | nobody | the PII service |
-| microVM run pods (also `app.kubernetes.io/name=amp-microvm-run`) | nobody | also HTTPS (443) to public addresses, for microbox's image pull and signature check ([ADR-0012](adr/0012-microvm-run-pods-fetch-their-image.md)) |
+| microVM run pods (also `app.kubernetes.io/name=amp-microvm-run`) | nobody | nothing more: their images come from the [image store](microvm-backend.md#the-image-store) |
+| the image store's job (full mode, `app.kubernetes.io/component=image-store`) | nobody | HTTPS (443) to public addresses, to download the box images and toolchains and check their signatures ([ADR-0022](adr/0022-image-store.md)) |
 | pods of check boxes (`app.kubernetes.io/component=check`, `app.kubernetes.io/name=amp-microvm-run`) | nobody | only that HTTPS, not the PII service ([ADR-0019](adr/0019-checks-in-a-second-sandbox.md)) |
 | pods of a package fetch (`app.kubernetes.io/name=amp-package-fetch`) | nobody | HTTPS (443) to public addresses, nothing in the cluster but DNS ([ADR-0020](adr/0020-package-fetch.md)) |
 | PII service | run pods, the RAG agent, the sandbox service (for [run logs](adr/0017-run-log-from-the-model-traffic.md)); in lite mode also the Worker from the node's `cni0` address, port 8080 | the key proxy, its Redis, the API server (TokenReview); with monitoring also Langfuse's web server |

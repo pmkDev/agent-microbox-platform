@@ -26,8 +26,8 @@ fails; nothing is skipped.
   raised limits as the box itself sees them, and the agent definition's model.
 - ``TestRunPod``: what only this backend has: microbox's UID differs from the guest agent
   UID, the model path through the forwarder negotiates HTTP/1.1, the agent starts only
-  after the pod's NetworkPolicy is enforced, and libkrun runs under the runtime's default
-  seccomp and AppArmor profiles.
+  after the pod's NetworkPolicy is enforced, libkrun runs under the runtime's default
+  seccomp and AppArmor profiles, and a changed entry of the image store is refused.
 - ``TestScenarios``: scenarios (a) forbidden host, (b) key hunt and (d) coding task with
   the scripted agent and the mock model, checked by the CLI's own checks, and the
   exporter's metrics from their stored outputs.
@@ -129,8 +129,10 @@ from prometheus_client.parser import text_string_to_metric_families
 REPOSITORY = Path(__file__).resolve().parents[3]
 #: The deployed backend configuration the sandbox service reads.
 CONFIG_MAP = ("amp", "amp-sandbox-service-microvm", "microvm.toml")
+#: The image store's directory on this machine (deploy/microvm.sh).
+IMAGE_STORE = Path("/var/lib/amp-image-store")
 #: Box setup (image pull, signature check, boot, copy-in) counts against the backend's
-#: limit, and every run pod pulls its image afresh (docs/limits.md).
+#: limit, and every run pod unpacks its image afresh (docs/limits.md).
 RUN_LIMIT_S = 600.0
 #: The scripted agent's definition as deployed (deploy/charts/amp-sandbox-service/agents.toml).
 SCRIPTED = AgentDefinition(
@@ -313,7 +315,7 @@ def backend_for(api: KubernetesApi, config: MicroVMConfig, limit_s: float) -> Mi
 class TestMicroVMBackend(RepositoryConfigContract):
     agent = CONTRACT_AGENT
     run_limit_s = RUN_LIMIT_S
-    #: Two boxes at once, each with its own image pull.
+    #: Two boxes at once, each checking and unpacking its image from the store.
     begun_after_s = 90.0
 
     @pytest.fixture
@@ -329,7 +331,7 @@ class TestPackages(PackagesContract):
     """Real packages from the real registries, in a pod behind its real NetworkPolicy."""
 
     agent = CONTRACT_AGENT
-    #: One box, with its image pull and a toolchain.
+    #: One box, with its image and a toolchain from the store.
     begun_after_s = 60.0
 
     @pytest.fixture
@@ -653,6 +655,49 @@ def as_result(outputs: RunOutputs) -> RunResult:
         patch=outputs.patch.decode(errors="replace"),
     )
 
+    def test_a_changed_entry_of_the_image_store_is_refused_until_it_is_as_it_was(
+        self,
+        backend: MicroVMBackend,
+        workspace: Workspace,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        def run() -> RunOutputs:
+            started = time.monotonic()
+            outputs, _ = run_with_report(backend, workspace, "true")
+            with capsys.disabled():
+                # For docs/limits.md: how long a run takes from the store.
+                print(f"\nrun: {time.monotonic() - started:.1f} s", end=" ")
+            return outputs
+
+        first = run()
+        assert first.summary.status is RunStatus.SUCCEEDED, first.summary
+        [verified] = [e for e in parse_events(first.events) if e["type"] == "image_verified"]
+        digest = cast(str, verified["image"]).rpartition("@sha256:")[2]
+        blobs = IMAGE_STORE / f"sha256-{digest}" / "blobs" / "sha256"
+        layer = max(blobs.iterdir(), key=lambda blob: blob.stat().st_size)
+        size = layer.stat().st_size
+        # As whoever has the node's disk: no pod but the store's job can write there.
+        as_root("tee", "-a", str(layer), stdin=b"x")
+        try:
+            refused = run()
+        finally:
+            as_root("truncate", f"--size={size}", str(layer))
+
+        assert refused.summary.status is RunStatus.IMAGE_REJECTED, refused.summary
+        assert "image store" in (refused.summary.error or "")
+        assert refused.patch == b""
+        again = run()
+        assert again.summary.status is RunStatus.SUCCEEDED, again.summary
+
+
+def as_root(*command: str, stdin: bytes = b"") -> None:
+    subprocess.run(  # noqa: S603 - fixed commands on the test machine's own files
+        ["sudo", "--non-interactive", *command],  # noqa: S607
+        input=stdin,
+        stdout=subprocess.DEVNULL,
+        check=True,
+    )
+
 
 class TestScenarios:
     @pytest.fixture
@@ -862,7 +907,7 @@ class TestHandedOverRepository:
                 " -o -path ./.microbox.toml -o -type f -print | wc -l); "
                 f"sums=$(sha256sum {' '.join(sample)}); "
                 "storage=$(find / -xdev -name workspace.bundle 2>/dev/null; "
-                "grep -e handover -e /var/run/amp/workspace /proc/mounts); "
+                "grep -e handover -e /var/run/amp/workspace -e /var/run/amp/store /proc/mounts); "
                 'echo "$count" > count.txt; echo "$sums" > sums.txt; '
                 'echo "storage: $storage" > storage.txt',
             )
