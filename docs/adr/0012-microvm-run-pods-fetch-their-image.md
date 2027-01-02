@@ -2,6 +2,7 @@
 
 - Status: accepted (maintainer decision, 2026-12-20; an interim until microbox can verify the agent image offline, tracked in [agent-microbox#35](https://github.com/pmkDev/agent-microbox/issues/35))
 - Date: 2026-12-20
+- Replaced by [ADR-0022](0022-image-store.md) (2027-01-02): run pods take images from a local store and reach no public address.
 - Spec: [Components](../spec/amp.md#components) (forwarder: "Its NetworkPolicy allows egress only to the PII service"), [Supply chain](../spec/amp.md#supply-chain); ticket #18
 
 ## Context

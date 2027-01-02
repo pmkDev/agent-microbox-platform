@@ -40,7 +40,7 @@ environments:
         runStore:
           keepOutputsDays: 90
         # Full mode's microVM backend (./setup --mode full): the KVM device plugin, the run
-        # namespace's forwarder configuration and image egress, and the sandbox service's
+        # namespace's forwarder configuration and image store, and the sandbox service's
         # backend. kvmGroup is the host's kvm GID (0: none).
         microvm:
           enabled: false
@@ -121,8 +121,8 @@ releases:
       - values/monitoring.yaml.gotmpl
 
   # Full mode: /dev/kvm as the extended resource devic.es/kvm (ADR-0011), and what the
-  # microVM run pods need in amp-runs: the forwarder's configuration and their image
-  # egress (ADR-0012). The forwarder's TLS certificate and CA come from ./setup.
+  # microVM run pods need in amp-runs: the forwarder's configuration and the image store
+  # (ADR-0022). The forwarder's TLS certificate and CA come from ./setup.
   - name: amp-kvm-device-plugin
     namespace: kube-system
     chart: ./charts/amp-kvm-device-plugin
@@ -133,6 +133,8 @@ releases:
     chart: ./charts/amp-microvm
     condition: microvm.enabled
     needs: [amp/amp-base]
+    values:
+      - values/images.yaml.gotmpl
 
   - name: amp-sandbox-service
     namespace: amp

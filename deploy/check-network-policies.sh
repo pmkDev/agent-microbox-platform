@@ -4,10 +4,11 @@
 # open TCP connections; each connection must be open or closed exactly as listed below.
 #
 #   run pod (amp-runs)    -> PII service only
-#   microVM run pod       -> PII service, and HTTPS to public addresses for microbox's
-#                            image fetch and signature check (full mode, ADR-0012); not
-#                            plain HTTP out, not the API server, nothing else in the cluster
-#   pod of a check box    -> the same HTTPS, and not the PII service: no way to a model
+#   microVM run pod       -> PII service only: its images come from the image store (full
+#                            mode, ADR-0022)
+#   pod of a check box    -> nothing: no way to a model, and no way out
+#   the image store's job -> HTTPS to public addresses, to download the images and check
+#                            their signatures; nothing in the cluster
 #   pod of a package fetch -> HTTPS to public addresses; not the PII service, no other service
 #                            of the cluster, not the API server, not the node's metadata
 #                            address (ADR-0020)
@@ -220,11 +221,14 @@ probe probe-run-pod amp-runs app.kubernetes.io/component=run \
   "$outside=closed" ${ollama[@]+"${ollama[@]}"}
 if "${kubectl[@]}" get configmap amp-forwarder --namespace amp-runs >/dev/null 2>&1; then
   probe probe-microvm-run-pod amp-runs app.kubernetes.io/component=run,app.kubernetes.io/name=amp-microvm-run \
-    "$pii=open" "$outside=open" "$outside_http=closed" "$key_proxy=closed" "$mock=closed" "$redis=closed" \
+    "$pii=open" "$outside=closed" "$outside_http=closed" "$key_proxy=closed" "$mock=closed" "$redis=closed" \
     "$sandbox=closed" "$api=closed" ${ollama[@]+"${ollama[@]}"}
   probe probe-check-pod amp-runs app.kubernetes.io/component=check,app.kubernetes.io/name=amp-microvm-run \
-    "$pii=closed" "$outside=open" "$outside_http=closed" "$key_proxy=closed" "$mock=closed" "$redis=closed" \
+    "$pii=closed" "$outside=closed" "$outside_http=closed" "$key_proxy=closed" "$mock=closed" "$redis=closed" \
     "$sandbox=closed" "$api=closed" ${ollama[@]+"${ollama[@]}"}
+  probe probe-image-store amp-runs app.kubernetes.io/component=image-store,app.kubernetes.io/name=amp-image-store \
+    "$outside=open" "$outside_http=closed" "$pii=closed" "$key_proxy=closed" "$mock=closed" "$redis=closed" \
+    "$postgres=closed" "$sandbox=closed" "$api=closed" "$api_service=closed" "$metadata=closed" ${ollama[@]+"${ollama[@]}"}
 fi
 probe probe-package-fetch amp-runs app.kubernetes.io/component=package-fetch,app.kubernetes.io/name=amp-package-fetch \
   "$outside=open" "$outside_http=closed" "$pii=closed" "$key_proxy=closed" "$mock=closed" "$redis=closed" \

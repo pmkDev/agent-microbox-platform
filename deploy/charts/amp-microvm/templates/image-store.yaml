@@ -1,0 +1,90 @@
+# The image store (amp_sandbox.image_store, ADR-0022): the signed box images and toolchain
+# bundles that every run starts from, on a directory of the node that ./setup creates
+# (deploy/microvm.sh). One pod writes it and reaches a registry: the job that ./setup creates
+# from this CronJob, which is suspended and never runs by itself. Run pods mount the claim
+# read-only (amp_sandbox.microvm.job_manifest), and no box sees it. A hostPath volume, as for
+# the hand-over storage; the size is a formality: nothing enforces it, the job keeps only what
+# is named below.
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: amp-image-store
+  labels: {{- include "amp-microvm.labels" . | nindent 4 }}
+spec:
+  capacity: {storage: 5Gi}
+  accessModes: [ReadWriteOnce]
+  storageClassName: ""
+  persistentVolumeReclaimPolicy: Retain
+  claimRef: {apiVersion: v1, kind: PersistentVolumeClaim, name: {{ .Values.imageStore.claim }}, namespace: {{ .Release.Namespace }}}
+  hostPath: {path: {{ .Values.imageStore.hostPath }}, type: Directory}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ .Values.imageStore.claim }}
+  labels: {{- include "amp-microvm.labels" . | nindent 4 }}
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: ""
+  volumeName: amp-image-store
+  resources:
+    requests: {storage: 5Gi}
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: amp-image-store
+  labels: {{- include "amp-microvm.labels" . | nindent 4 }}
+spec:
+  suspend: true
+  schedule: "0 0 1 1 *"
+  concurrencyPolicy: Forbid
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      activeDeadlineSeconds: {{ int .Values.imageStore.deadlineSeconds }}
+      template:
+        metadata:
+          labels: {{- toYaml .Values.imageStore.podSelector.matchLabels | nindent 12 }}
+        spec:
+          restartPolicy: Never
+          serviceAccountName: default
+          automountServiceAccountToken: false
+          enableServiceLinks: false
+          securityContext:
+            runAsNonRoot: true
+            # The owner of the store's directory: microbox fills no other user's.
+            runAsUser: {{ int .Values.imageStore.uid }}
+            runAsGroup: {{ int .Values.imageStore.uid }}
+            seccompProfile: {type: RuntimeDefault}
+            appArmorProfile: {type: RuntimeDefault}
+          containers:
+            - name: store
+              image: {{ printf "%s:%s" .Values.imageStore.image (required "image.tag is set by ./setup" .Values.image.tag) | quote }}
+              imagePullPolicy: {{ .Values.image.pullPolicy }}
+              command: [amp-microvm-runner, store]
+              args:
+                {{- range .Values.imageStore.images }}
+                - --image={{ . }}
+                {{- end }}
+                {{- range .Values.imageStore.toolchains }}
+                - --toolchain={{ . }}
+                {{- end }}
+              env:
+                - {name: HOME, value: /tmp}
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                privileged: false
+                capabilities: {drop: [ALL]}
+              resources:
+                requests: {cpu: 100m, memory: 128Mi}
+                limits: {memory: 2Gi}
+              volumeMounts:
+                - {name: store, mountPath: /var/run/amp/store}
+                - {name: tmp, mountPath: /tmp}
+          volumes:
+            - name: store
+              persistentVolumeClaim: {claimName: {{ .Values.imageStore.claim }}}
+            - name: tmp
+              emptyDir: {sizeLimit: 2Gi}

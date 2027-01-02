@@ -80,13 +80,13 @@ if "python@3.13.1" in toolchains:
     print(json.dumps({"schema_version": 1, "run_id": run_id, "status": "toolchain_rejected",
                       "exit_code": 11, "events_file": events, "patch_file": None, "error": error}))
     sys.exit(11)
-# What agent-microbox says when cosign did not get a bundle or a signature, and when it did
-# and the signature is wrong.
+# What agent-microbox says when cosign did not finish, when the image store lacks a bundle, and
+# when a signature is wrong.
 box = "toolchain `rust@1.97.0` (ghcr.io/x@sha256:0) cannot be used: "
 starts = len(open(log).readlines())
 for marker, error in (
-    ("save-hangs", box + "cosign did not finish within 600 s (INV-04)"),
-    ("save-breaks", box + "cosign could not fetch it: Error: unexpected EOF (INV-04)"),
+    ("absent", box + "it is not in the image store /var/run/amp/store; `microbox fetch`"
+               " puts it there (INV-04)"),
     ("verify-hangs", "signature check of ghcr.io/x@sha256:0 failed: cosign did not finish"
                      " within 120 s. Only images signed by y are booted (INV-02)"),
     ("unsigned", "signature check of ghcr.io/x@sha256:0 failed: cosign refused the signature:"
@@ -266,6 +266,7 @@ def test_the_runner_runs_microbox_with_the_run_and_relabels_its_events(
     assert call[0] == "run"
     assert call[call.index("--base") + 1] == commit
     assert call[call.index("--image") + 1] == "microbox-base"
+    assert call[call.index("--store") + 1] == "/var/run/amp/store"
     assert call[call.index("--profile") + 1] == "amp-forwarder"
     assert "--json" in call
     # microbox runs in a checkout of the base commit.
@@ -338,15 +339,10 @@ def test_microboxs_refusal_of_a_version_is_the_runs(
     assert "available: python@3.13.18" in str(summary["error"])
 
 
-@pytest.mark.parametrize("failure", ["save-hangs", "save-breaks", "verify-hangs"])
-def test_a_box_that_did_not_get_what_it_needs_to_start_is_started_again(
-    tmp_path: Path,
-    bundle: tuple[Path, str],
-    microbox: Path,
-    forwarder: tuple[str, int],
-    failure: str,
+def test_a_box_whose_signature_check_did_not_finish_is_started_again(
+    tmp_path: Path, bundle: tuple[Path, str], microbox: Path, forwarder: tuple[str, int]
 ) -> None:
-    runner = make_runner(tmp_path, bundle, microbox, forwarder, task=f"true # {failure} 2")
+    runner = make_runner(tmp_path, bundle, microbox, forwarder, task="true # verify-hangs 2")
 
     document = runner.execute().document()
 
@@ -361,7 +357,8 @@ def test_a_box_that_did_not_get_what_it_needs_to_start_is_started_again(
 @pytest.mark.parametrize(
     ("task", "starts", "status"),
     [
-        ("true # save-hangs 9", 3, ("toolchain_rejected", 11)),
+        ("true # verify-hangs 9", 3, ("image_rejected", 9)),
+        ("true # absent 9", 1, ("toolchain_rejected", 11)),
         ("true # unsigned 9", 1, ("image_rejected", 9)),
     ],
 )

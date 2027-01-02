@@ -17,6 +17,9 @@ The pod of a check box (:mod:`amp_sandbox.checks`) has no ``forwarder``, nothing
 needs, and another label, so that the NetworkPolicies let it reach no model either. It runs
 ``amp-microvm-runner check``.
 
+Both mount the image store read-only: microbox takes the box image and the toolchains from it,
+so neither pod reaches a registry or Sigstore (ADR-0022).
+
 The backend's steps:
 
 - ``fetch_packages`` reads the repository config and the lockfiles it names out of the bundle.
@@ -88,6 +91,7 @@ from amp_sandbox.jobs import (
 from amp_sandbox.kubernetes import KubernetesApi, KubernetesError
 from amp_sandbox.microvm_runner import (
     INPUT_DIR,
+    STORE_DIR,
     WORK_DIR,
     WORKSPACE_DIR,
     parse_result,
@@ -122,7 +126,7 @@ _POD_WORK_MIB = 9 * 1024
 #: The most virtual CPUs a repository config can ask for.
 MAX_VCPUS = 8
 #: Of the run pod's volumes, those that the pod of a check box has too.
-_CHECK_VOLUMES = frozenset({"input", "workspace", "work"})
+_CHECK_VOLUMES = frozenset({"input", "image-store", "workspace", "work"})
 _RESOURCE = re.compile(r"[a-z0-9.-]+/[a-z0-9_.-]+")
 _PULL_POLICIES = frozenset({"Always", "IfNotPresent", "Never"})
 
@@ -165,6 +169,8 @@ class MicroVMConfig:
     forwarder_ca_config_map: str = "amp-forwarder-ca"
     #: The claim in the run namespace on the hand-over storage.
     handover_claim: str = "amp-handover"
+    #: The claim in the run namespace on the image store (ADR-0022).
+    store_claim: str = "amp-image-store"
     setup_allowance_s: int = 900
     memory_limit: str = "10Gi"
     work_size_limit: str = "26Gi"
@@ -173,7 +179,7 @@ class MicroVMConfig:
     def __post_init__(self) -> None:
         for name in ("namespace", "service_account", "forwarder_config_map",
                      "forwarder_tls_secret", "forwarder_ca_config_map", "handover_claim",
-                     "owner"):  # fmt: skip
+                     "store_claim", "owner"):  # fmt: skip
             if not _DNS_LABEL.fullmatch(getattr(self, name)):
                 raise MicroVMConfigError(f"{name} must be a DNS label")
         for name in ("runner_image", "forwarder_image", "pii_audience"):
@@ -291,7 +297,6 @@ def job_deadline_s(config: MicroVMConfig, wall_clock_limit_ms: int) -> int:
 
 def _labels(config: MicroVMConfig, sandbox: SandboxId, request: RunRequest) -> dict[str, str]:
     return {
-        # amp-microvm: microbox's fetch of its image, for a check box too.
         "app.kubernetes.io/name": RUN_POD_NAME,
         "app.kubernetes.io/part-of": "amp",
         # amp-base: the run pods' egress to the PII service, which a check box does not have.
@@ -352,6 +357,7 @@ def job_manifest(
                 "readOnly": True,
             },
             {"name": "forwarder-ca", "mountPath": FORWARDER_CA_DIR, "readOnly": True},
+            {"name": "image-store", "mountPath": str(STORE_DIR), "readOnly": True},
             {"name": "work", "mountPath": str(WORK_DIR)},
         ],
     }
@@ -390,6 +396,10 @@ def job_manifest(
             },
         },
         {"name": "forwarder-recorder", "emptyDir": {"sizeLimit": "1Mi"}},
+        {
+            "name": "image-store",
+            "persistentVolumeClaim": {"claimName": config.store_claim, "readOnly": True},
+        },
         {"name": "work", "emptyDir": {"sizeLimit": config.work_size_limit}},
     ]
     if checks:

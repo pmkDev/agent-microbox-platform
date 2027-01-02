@@ -15,7 +15,8 @@ Its commands, all in the runner image (``packages/amp-sandbox/Dockerfile.microvm
     (microbox must run under a UID other than the guest agent UID, see the spec), checks
     the untrusted workspace bundle out at the base commit
     (:func:`amp_sandbox.workspace.unpack_start_commit`), waits for the forwarder on the pod's
-    loopback, and runs ``microbox run`` with the agent definition's image and profiles,
+    loopback, and runs ``microbox run`` with the agent definition's image and profiles, both
+    from the image store (``--store``),
     ``--base`` the base commit and the task. The base commit's repository config
     (:mod:`amp_sandbox.repository_config`) adds the toolchains and the box's limits; one that is
     refused ends the run as ``policy_rejected`` before microbox starts, and so does a
@@ -28,6 +29,11 @@ Its commands, all in the runner image (``packages/amp-sandbox/Dockerfile.microvm
 
     The packages that its lockfiles name go into the box from what was fetched, each checked
     against the lockfile again (:mod:`amp_sandbox.package_folder`).
+
+``amp-microvm-runner store``
+    The main container of the pod that fills the image store, which ./setup starts
+    (:func:`amp_sandbox.image_store.fill`, ADR-0022). Only that pod can write the store and reach
+    a registry; run pods read the store and reach neither.
 
 ``amp-microvm-runner fetch``
     The main container of a run's package fetch, a pod of its own before the others
@@ -74,6 +80,7 @@ from amp_sandbox.backend import (
     CheckResult,
     RunStatus,
 )
+from amp_sandbox.image_store import StoreError, fill
 from amp_sandbox.lockfiles import MAX_LOCKFILES_BYTES, LockfileError, locked_packages
 from amp_sandbox.package_fetch import PACKAGES_DIR, PackageError, run_fetch
 from amp_sandbox.package_folder import (
@@ -112,6 +119,10 @@ INPUT_DIR = Path("/var/run/amp/input")
 #: in it.
 WORKSPACE_DIR = Path("/var/run/amp/workspace")
 BUNDLE_NAME = "workspace.bundle"
+#: Where the image store is mounted, read-only: the signed box images and toolchain bundles
+#: that :mod:`amp_sandbox.image_store` put there. microbox takes both from there and nothing
+#: from the network (ADR-0022).
+STORE_DIR = Path("/var/run/amp/store")
 #: Next to the bundle, for a check box only: the agent's patch.
 PATCH_NAME = "agent.patch"
 #: Next to the bundle, from the moment the backend stops the run: an empty file.
@@ -146,13 +157,12 @@ _MAX_STOP_REASON = 500
 MICROBOX_WALL_CLOCK_MS = 30 * 60 * 1000
 #: How often the runner looks whether the run is stopped.
 _LOOK_EVERY_S = 1.0
-#: How often a box is started when it does not get what it needs: microbox downloads its
-#: toolchains and checks the signatures with cosign, once each.
+#: How often a box is started when a signature check of it did not finish.
 _BOX_STARTS = 3
-#: What microbox says of the box image or a toolchain when cosign did not finish or could not
-#: fetch a bundle; a refused signature or a wrong digest is said otherwise and ends the run at
-#: once. These are agent-microbox's words: check them when its version is raised.
-_NOT_FETCHED = ("cosign did not finish within", "cosign could not fetch it")
+#: What microbox says of the box image or a toolchain when cosign did not finish; a refused
+#: signature, a wrong digest or an entry that the image store lacks is said otherwise and ends
+#: the run at once. These are agent-microbox's words: check them when its version is raised.
+_TIMED_OUT = "cosign did not finish within"
 _REJECTED = (RunStatus.IMAGE_REJECTED.label, RunStatus.TOOLCHAIN_REJECTED.label)
 _EXIT_INTERNAL_ERROR = 1
 _EXIT_LIMIT_REACHED = 5
@@ -489,6 +499,7 @@ class Runner:
         msb_dir: Path = MSB_DIR,
         microbox: str = "microbox",
         fetched: Path = PACKAGES_DIR,
+        store: Path = STORE_DIR,
         forwarder: tuple[str, int] = FORWARDER,
         forwarder_ca: Path = FORWARDER_CA,
         forwarder_wait_s: float = _FORWARDER_WAIT_S,
@@ -513,6 +524,7 @@ class Runner:
         self.events_dir = work_dir / "out"
         self.state_dir = work_dir / "state"
         self.fetched = fetched
+        self.store = store
         self.packages_folder = work_dir / "packages"
         #: What the box gets of the repository's packages; None without lockfiles.
         self.packages: BoxedPackages | None = None
@@ -695,14 +707,15 @@ class Runner:
             *command,
             "--base", self.microbox_base,
             "--image", self.run.microbox_image,
+            "--store", str(self.store),
             "--events-dir", str(self.events_dir),
             "--state-dir", str(self.state_dir),
             "--json",
         ]  # fmt: skip
 
     def _microbox(self) -> None:
-        """Run the box, and again when it did not get what it needs to start: nothing of the
-        task has run then."""
+        """Run the box, and again when a signature check did not finish: nothing of the task
+        has run then."""
         for start in range(1, _BOX_STARTS + 1):
             why = self._one_box()
             if why is None or start == _BOX_STARTS:
@@ -755,7 +768,7 @@ class Runner:
                 f"microbox exited {process.returncode} without a run_finished event",
                 self.elapsed_ms(),
             )
-        return _not_fetched(self.outcome.events)
+        return _timed_out(self.outcome.events)
 
     def _take_patch(self, patch: Path) -> None:
         """Keep the box's patch, which must be one against the run's start commit."""
@@ -876,15 +889,15 @@ class Runner:
         return written[0].read_bytes() if written else b""
 
 
-def _not_fetched(events: list[dict[str, object]]) -> str | None:
-    """Why the box of these events did not start, when that was a download or cosign's wait."""
+def _timed_out(events: list[dict[str, object]]) -> str | None:
+    """Why the box of these events did not start, when that was cosign's wait."""
     for record in events:
         error = record.get("error")
         if (
             record.get("type") == "run_finished"
             and record.get("status") in _REJECTED
             and isinstance(error, str)
-            and any(said in error for said in _NOT_FETCHED)
+            and _TIMED_OUT in error
         ):
             return error
     return None
@@ -964,6 +977,10 @@ def main(argv: list[str] | None = None) -> None:
     run.add_argument("--work", type=Path, default=WORK_DIR)
     commands.add_parser("fetch", help="download the packages that the lockfiles name")
     commands.add_parser("check", help="run the start commit's checks on the agent's patch")
+    store = commands.add_parser("store", help="put the signed images and toolchains into the store")
+    store.add_argument("--store", type=Path, default=STORE_DIR)
+    store.add_argument("--image", action="append", default=[], help="a box image's name")
+    store.add_argument("--toolchain", action="append", default=[], help="name@version")
     args = parser.parse_args(argv)
     if args.command == "gate":
         if wait_for_policy(args.canary, timeout_s=args.timeout):
@@ -978,6 +995,12 @@ def main(argv: list[str] | None = None) -> None:
         raise SystemExit(message)
     if args.command == "fetch":
         print(result_line(run_fetch()), flush=True)
+        return
+    if args.command == "store":
+        try:
+            fill(args.store, args.image, args.toolchain)
+        except StoreError as error:
+            raise SystemExit(f"amp-microvm-runner: {error}") from error
         return
     if args.command == "check":
         from amp_sandbox.check_runner import CheckRunner  # which builds on this module

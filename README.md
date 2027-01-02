@@ -17,7 +17,6 @@ AMP is built on [agent-microbox](https://github.com/pmkDev/agent-microbox), whic
 December 2026: a personal project in active development, not used in production.
 
 - **Works today** ([proof](#what-it-shows-and-the-proof)): the one-command setup, coding agents in microVMs, the RAG agent, PII redaction, evals, monitoring and a [live demo](https://amp-live-demo.philippkoulen.workers.dev) (containers, not microVMs). An agent also works on a repository of your own with [Python, Rust or Node](docs/repository-config.md), and the platform runs the repository's checks on the patch in a second box, or in lite mode in a second container. Real Claude Code has worked in both modes.
-- **Still open** in [repository runs](https://github.com/pmkDev/agent-microbox-platform/issues/47): [caching](https://github.com/pmkDev/agent-microbox-platform/issues/63) the box image and the toolchains, which every run in full mode still downloads again. The packages of lockfiles are kept between runs.
 - **Built on AMP:** the [Agent Microbox Factory](https://github.com/pmkDev/agent-microbox-factory), a separate repository in development. A label on GitHub starts its two factories: one reviews pull requests, one fixes bugs. Together they have fixed and reviewed [one real bug of AMP](https://github.com/pmkDev/agent-microbox-factory/blob/main/docs/acceptance.md) with real Claude, merged as [PR #231](https://github.com/pmkDev/agent-microbox-platform/pull/231).
 
 ## Highlights
@@ -242,8 +241,8 @@ AMP states what it does not protect against ([docs/limits.md](docs/limits.md)). 
 - **PII detection is never complete.** It is measured by the PII eval; images and non-text documents are refused, not scanned.
 - **No behavioral drift alerts while your machine is off**, and none for a scenario before it has run 21 times; quality drift is watched by the weekly eval in CI.
 - **Local models are weaker than Claude.** The Ollama upstream runs `gpt-oss:20b`.
-- **Accepted deviations:** the live demo deploys with a scoped Cloudflare token that lives up to 90 days ([ADR-0010](docs/adr/0010-live-demo-deploy-credential.md)); microVM run pods may open HTTPS to public addresses so that microbox can fetch and verify the agent image ([ADR-0012](docs/adr/0012-microvm-run-pods-fetch-their-image.md)).
-- **Gaps in full mode:** a blocked plain HTTP connection to an address leaves no denial event ([#34](https://github.com/pmkDev/agent-microbox/issues/34)), and every run still fetches its image: agent-microbox can start a box from an image verified before ([#35](https://github.com/pmkDev/agent-microbox/issues/35)), which AMP does not use yet ([#63](https://github.com/pmkDev/agent-microbox-platform/issues/63)).
+- **Accepted deviations:** the live demo deploys with a scoped Cloudflare token that lives up to 90 days ([ADR-0010](docs/adr/0010-live-demo-deploy-credential.md)); in full mode the job of `./setup` that downloads box images and toolchains may open HTTPS to any public address ([ADR-0022](docs/adr/0022-image-store.md)).
+- **Gaps in full mode:** a blocked plain HTTP connection to an address leaves no denial event ([#34](https://github.com/pmkDev/agent-microbox/issues/34)).
 
 ## How this was built
 

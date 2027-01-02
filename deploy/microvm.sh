@@ -7,6 +7,8 @@
 #   supplementalGroups (the device plugin passes the node in with the host's owner and
 #   mode).
 # - amp_microvm_apparmor_problem: why this host cannot start a run pod, or nothing.
+# - amp_microvm_image_store, amp_microvm_fill_image_store: the image store's directory, and
+#   the job that fills it (ADR-0022).
 # - amp_microvm_forwarder_tls: the forwarder's TLS certificate for
 #   host.microsandbox.internal (Secret amp-runs/amp-forwarder-tls, type kubernetes.io/tls)
 #   and the CA microbox verifies it with (ConfigMap amp-runs/amp-forwarder-ca, key ca.pem,
@@ -23,6 +25,11 @@ AMP_HANDOVER_DIR=/var/lib/amp-handover
 AMP_HANDOVER_OWNER=65532:10001
 # The set-group-id bit gives everything in it the run pods' group.
 AMP_HANDOVER_MODE=2750
+# The image store (deploy/charts/amp-microvm/templates/image-store.yaml): the runner's UID fills
+# it, and microbox refuses a directory that others can write.
+AMP_IMAGE_STORE_DIR=/var/lib/amp-image-store
+AMP_IMAGE_STORE_OWNER=10001:10001
+AMP_IMAGE_STORE_MODE=755
 AMP_FORWARDER_NAME=host.microsandbox.internal
 AMP_FORWARDER_TLS_SECRET=amp-forwarder-tls
 AMP_FORWARDER_CA_CONFIGMAP=amp-forwarder-ca
@@ -65,6 +72,55 @@ amp_microvm_handover_remove() {
   if [ -e "$AMP_HANDOVER_DIR" ]; then
     amp_sudo rm -rf "$AMP_HANDOVER_DIR"
     amp_did "$AMP_HANDOVER_DIR removed"
+  else
+    amp_already "not there"
+  fi
+}
+
+amp_microvm_image_store() {
+  if [ "$(stat -c %u:%g:%a "$AMP_IMAGE_STORE_DIR" 2>/dev/null)" = "$AMP_IMAGE_STORE_OWNER:$AMP_IMAGE_STORE_MODE" ]; then
+    amp_already "the image store $AMP_IMAGE_STORE_DIR"
+    return
+  fi
+  amp_sudo install -d -o "${AMP_IMAGE_STORE_OWNER%:*}" -g "${AMP_IMAGE_STORE_OWNER#*:}" \
+    -m "$AMP_IMAGE_STORE_MODE" "$AMP_IMAGE_STORE_DIR"
+  amp_did "the image store $AMP_IMAGE_STORE_DIR, for the run pods to start their boxes from"
+}
+
+# amp_microvm_fill_image_store <log>: one job from the chart's CronJob, which downloads the box
+# images and toolchains that the store lacks, and deletes what no run can use any more.
+amp_microvm_fill_image_store() {
+  local log=$1 job=amp-image-store-setup failed=""
+  amp_kubectl delete job --namespace amp-runs "$job" --ignore-not-found >/dev/null
+  amp_kubectl create job --namespace amp-runs --from=cronjob/amp-image-store "$job" >/dev/null
+  # Either condition ends the job; kubectl wait watches one at a time.
+  # Longer than the job's own deadline, which ends it first.
+  for _ in $(seq 200); do
+    case "$(amp_kubectl get job --namespace amp-runs "$job" \
+      --output jsonpath='{.status.conditions[?(@.status=="True")].type}')" in
+    *Complete*) failed=no && break ;;
+    *Failed*) failed=yes && break ;;
+    esac
+    sleep 10
+  done
+  amp_kubectl logs --namespace amp-runs "job/$job" >"$log" 2>&1 || true
+  if [ "$failed" != no ]; then
+    amp_die "the image store was not filled" "Look: $log" \
+      "and: KUBECONFIG=$AMP_KUBECONFIG k3s kubectl describe job --namespace amp-runs $job"
+  fi
+  # A second ./setup fetches and deletes nothing; a log that cannot be read does not say so.
+  if grep -q ': present (' "$log" && ! grep -Eq ': new \(|^deleted ' "$log"; then
+    amp_already "every box image and toolchain that a run can name, checked"
+  else
+    amp_did "the image store holds every box image and toolchain that a run can name"
+  fi
+}
+
+# For ./teardown, after the cluster.
+amp_microvm_image_store_remove() {
+  if [ -e "$AMP_IMAGE_STORE_DIR" ]; then
+    amp_sudo rm -rf "$AMP_IMAGE_STORE_DIR"
+    amp_did "$AMP_IMAGE_STORE_DIR removed"
   else
     amp_already "not there"
   fi
