@@ -38,7 +38,7 @@ say "reserved as huge pages: $(field HugePages_Total) x 2 MiB; node $(node --ver
       END { printf "%d %s %d %d\n", t, p,
         (v["MemTotal:"] - v["MemAvailable:"] - v["HugePages_Total:"] * 2048) / 1024,
         (v["SwapTotal:"] - v["SwapFree:"]) / 1024 }' /proc/meminfo >>"$samples"
-    sleep 1
+    sleep 0.5
   done
 ) &
 sampler=$!
@@ -81,7 +81,7 @@ one_run() { # <mode>
   phase "$mode-run"
   timeout 600 docker run --rm --network host "localhost/amp/cli:$tag" --url "http://127.0.0.1:$port" \
     run --agent claude-code --workspace "$workspace" --base "$base" \
-    --task "Add a file hello.txt that says hello." --timeout 500 >/tmp/run.log 2>&1
+    --task 'claude -p "Add a file hello.txt that says hello." </dev/null' --timeout 500 >/tmp/run.log 2>&1
   status=$?
   phase between
   say "run ($mode): exit $status"
@@ -89,7 +89,8 @@ one_run() { # <mode>
   kill "$forward" 2>/dev/null
 }
 
-for combo in $combos; do
+run_combo() {
+  local combo=$1 name mode monitoring flag status started
   mode=${combo%:*} monitoring=${combo#*:}
   name="$mode-monitoring-$monitoring"
   say "===== $name ====="
@@ -119,5 +120,14 @@ for combo in $combos; do
   failures
   timeout 600 ./teardown --non-interactive >/tmp/teardown.log 2>&1
   say "teardown $name: exit $?"
-done
+}
+for combo in $combos; do run_combo "$combo"; done
+if [ "$reserve_gb" != 0 ]; then
+  # Less than a 16 GB PC gives WSL2, to see what fails first.
+  reserve_gb=11
+  sudo swapoff -a && sudo swapon /swap-amp
+  sudo sysctl -w vm.nr_hugepages=$((reserve_gb * 512))
+  say "now reserved as huge pages: $(field HugePages_Total) x 2 MiB, MemAvailable $(field MemAvailable) kB"
+  for combo in lite:on full:on; do run_combo "$combo"; done
+fi
 say "done"
