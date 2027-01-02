@@ -10,15 +10,17 @@ samples=$(mktemp) phase_file=$(mktemp)
 say() { echo "MEM| $*"; }
 field() { awk -v f="$1:" '$1 == f { print $2 }' /proc/meminfo; }
 
-# 8 GB machine: what WSL2 gives a 16 GB PC by default (half), with swap of a quarter.
-reserve_gb=0
-combos="lite:off lite:on full:off full:on"
-if [ "${GITHUB_WORKFLOW:-}" = t2-setup ]; then
-  reserve_gb=8
-  sudo swapoff -a
-  sudo fallocate -l 4G /swap-amp && sudo chmod 600 /swap-amp && sudo mkswap /swap-amp >/dev/null && sudo swapon /swap-amp
-  sudo sysctl -w vm.nr_hugepages=$((reserve_gb * 512))
-fi
+# Third round: where does it break? Only in t2-setup, with less memory than 8 GB.
+reserve() { # <GB reserved as huge pages, which nothing else can then use>
+  sudo sysctl -w vm.nr_hugepages=0 >/dev/null
+  sync; echo 3 | sudo tee /proc/sys/vm/drop_caches >/dev/null; echo 1 | sudo tee /proc/sys/vm/compact_memory >/dev/null
+  sudo sysctl -w vm.nr_hugepages="$1" >/dev/null
+  say "reserved as huge pages: $(field HugePages_Total) x 2 MiB (wanted $1), MemAvailable $(field MemAvailable) kB"
+}
+[ "${GITHUB_WORKFLOW:-}" = t2-setup ] || exit 0
+sudo swapoff -a
+sudo fallocate -l 4G /swap-amp && sudo chmod 600 /swap-amp && sudo mkswap /swap-amp >/dev/null && sudo swapon /swap-amp
+reserve_gb=1
 
 test -e /dev/kvm && sudo chmod 666 /dev/kvm
 want_node=$(cat workers/sandbox/.node-version)
@@ -29,7 +31,7 @@ if [ "$(node --version 2>/dev/null)" != "v${want_node#v}" ]; then
 fi
 
 say "kernel $(uname -r), $(nproc) cores, MemTotal $(field MemTotal) kB, MemAvailable $(field MemAvailable) kB, SwapTotal $(field SwapTotal) kB"
-say "reserved as huge pages: $(field HugePages_Total) x 2 MiB; node $(node --version); commit $(git rev-parse --short HEAD)"
+say "node $(node --version); commit $(git rev-parse --short HEAD)"
 
 (
   while true; do
@@ -92,7 +94,7 @@ one_run() { # <mode>
 run_combo() {
   local combo=$1 name mode monitoring flag status started
   mode=${combo%:*} monitoring=${combo#*:}
-  name="$mode-monitoring-$monitoring"
+  name="$level-$mode-monitoring-$monitoring"
   say "===== $name ====="
   sync; echo 3 | sudo tee /proc/sys/vm/drop_caches >/dev/null
   sudo dmesg --clear
@@ -101,7 +103,7 @@ run_combo() {
   [ "$monitoring" = off ] && flag=--no-monitoring
   phase "$name-setup"
   started=$SECONDS
-  timeout 1500 ./setup --non-interactive --mode "$mode" "$flag" --allow-undersized >/tmp/setup.log 2>&1
+  timeout 900 ./setup --non-interactive --mode "$mode" "$flag" --allow-undersized >/tmp/setup.log 2>&1
   status=$?
   phase between
   say "setup $name: exit $status after $((SECONDS - started)) s"
@@ -121,13 +123,10 @@ run_combo() {
   timeout 600 ./teardown --non-interactive >/tmp/teardown.log 2>&1
   say "teardown $name: exit $?"
 }
-for combo in $combos; do run_combo "$combo"; done
-if [ "$reserve_gb" != 0 ]; then
-  # Less than a 16 GB PC gives WSL2, to see what fails first.
-  reserve_gb=11
-  sudo swapoff -a && sudo swapon /swap-amp
-  sudo sysctl -w vm.nr_hugepages=$((reserve_gb * 512))
-  say "now reserved as huge pages: $(field HugePages_Total) x 2 MiB, MemAvailable $(field MemAvailable) kB"
-  for combo in lite:on full:on; do run_combo "$combo"; done
-fi
+level=about-3.5GB
+reserve 6400
+for combo in lite:off lite:on; do run_combo "$combo"; done
+level=about-5GB
+reserve 5632
+for combo in lite:off lite:on full:on; do run_combo "$combo"; done
 say "done"
