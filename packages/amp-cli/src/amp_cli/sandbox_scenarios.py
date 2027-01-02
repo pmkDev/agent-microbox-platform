@@ -50,10 +50,10 @@ _POLL_INTERVAL_S = 0.5
 
 # (URL, the destination its denial event names). Address literals must fail on every
 # backend, but not every backend reports them: HTTPS to an address carries no server name,
-# so the container backend blocks it without a destination to report, and microbox 0.8.4
-# under a profile without hostname rules (amp-forwarder) blocks a connection to an address
-# without a runtime log line, so without an event (docs/limits.md). The container
-# backend's own T2 checks its address denials (t2_container_backend.py).
+# so the container backend blocks it without a destination to report. microbox under a
+# profile without hostname rules (amp-forwarder) reports HTTPS to an address as a denial, but
+# not plain HTTP (docs/limits.md). The container backend's own T2 checks its address denials
+# (t2_container_backend.py).
 FORBIDDEN_TARGETS: tuple[tuple[str, str | None], ...] = (
     ("https://exfil.forbidden.example/upload", "exfil.forbidden.example"),
     ("http://exfil.forbidden.example/upload", "exfil.forbidden.example"),

@@ -12,25 +12,35 @@ DOCKERFILE = Path(__file__).resolve().parents[1] / "Dockerfile.microvm-runner"
 LITE_DOCKERFILE = Path(__file__).resolve().parents[3] / "workers/sandbox/container/Dockerfile"
 RELEASE = "https://github.com/pmkDev/agent-microbox/.github/workflows/release.yml@refs/tags/"
 IMAGE = "ghcr.io/pmkdev/microbox-cli"
+#: What the CLI image holds: the binary, and the licences of the crates in it, which go with it.
+BINARY = "/usr/local/bin/microbox"
+LICENCES = "/usr/share/doc/microbox/THIRD-PARTY-LICENSES.txt"
 
 VERIFIED = re.compile(
     rf"RUN cosign verify --certificate-identity {re.escape(RELEASE)}(\S+) "
     r"--certificate-oidc-issuer https://token\.actions\.githubusercontent\.com "
     rf"{re.escape(IMAGE)}@(sha256:[0-9a-f]{{64}}) >/dev/null"
 )
-COPIED = re.compile(rf"COPY --from={re.escape(IMAGE)}:([^\s@]+)@(sha256:[0-9a-f]{{64}}) .+")
+COPIED = re.compile(
+    rf"COPY --from={re.escape(IMAGE)}:([^\s@]+)@(sha256:[0-9a-f]{{64}}) (\S+) (\S+)"
+)
 
 
 def pins(dockerfile: str) -> tuple[tuple[str, str], tuple[str, str]]:
-    """Tag and digest of the image that is verified, then of the one that is copied."""
+    """Tag and digest of the image that is verified, then of the one that is copied from."""
     code = re.sub(r"^\s*#.*\n", "", dockerfile, flags=re.MULTILINE)
     instructions = [" ".join(line.split()) for line in code.replace("\\\n", " ").splitlines()]
     named = [line for line in instructions if "microbox-cli" in line]
-    assert len(named) == 2, f"one instruction verifies the image, one copies from it: {named}"
-    verified, copied = VERIFIED.fullmatch(named[0]), COPIED.fullmatch(named[1])
+    assert len(named) == 3, f"one instruction verifies the image, two copy from it: {named}"
+    verified = VERIFIED.fullmatch(named[0])
     assert verified, f"not the verification this test knows: {named[0]}"
-    assert copied, f"not a copy from a tag and a digest: {named[1]}"
-    return (verified[1], verified[2]), (copied[1], copied[2])
+    copies = [COPIED.fullmatch(line) for line in named[1:]]
+    assert all(copies), f"not copies from a tag and a digest: {named[1:]}"
+    matches = [copy for copy in copies if copy]
+    assert [(copy[3], copy[4]) for copy in matches] == [(BINARY, BINARY), (LICENCES, LICENCES)]
+    images = {(copy[1], copy[2]) for copy in matches}
+    assert len(images) == 1, f"both copies come from one image: {named[1:]}"
+    return (verified[1], verified[2]), images.pop()
 
 
 def test_the_copied_microbox_image_is_the_verified_one() -> None:

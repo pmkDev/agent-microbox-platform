@@ -227,7 +227,7 @@ AMP_LITE_COSIGN_PAUSE_S=0
 def test_the_toolchains_signatures_are_checked_once(tmp_path: Path) -> None:
     dockerfile = (REPOSITORY / "workers/sandbox/container/Dockerfile").read_text()
     built = re.findall(r"^FROM (ghcr\.io/\S+) AS toolchain-", dockerfile, re.MULTILINE)
-    assert len(built) == 3
+    assert len(built) == 4
     assert all(re.search(r"@sha256:[0-9a-f]{64}$", image) for image in built)
 
     first = bash(tmp_path, _COSIGN + "amp_lite_toolchains", REFUSED="none")
@@ -250,7 +250,7 @@ def test_another_cosign_checks_the_signatures_again(tmp_path: Path) -> None:
         )
         assert done.returncode == 0, done.stderr
 
-    assert len((tmp_path / "secrets" / "verified").read_text().splitlines()) == 6
+    assert len((tmp_path / "secrets" / "verified").read_text().splitlines()) == 8
 
 
 def test_a_toolchain_whose_signature_is_refused_stops_setup_every_time(tmp_path: Path) -> None:
@@ -260,6 +260,13 @@ def test_a_toolchain_whose_signature_is_refused_stops_setup_every_time(tmp_path:
         assert done.returncode != 0
         assert "the signature of ghcr.io/pmkdev/microbox-toolchain-python@" in done.stderr
     assert not (tmp_path / "lite" / "toolchains-verified").exists()
+
+
+def test_every_built_in_toolchain_version_is_closed() -> None:
+    """amp-sandbox-prepare opens a version's directory by itself: a language can have two."""
+    dockerfile = (REPOSITORY / "workers/sandbox/container/Dockerfile").read_text()
+
+    assert "chmod 0700 /opt/microbox/toolchains/*/*" in dockerfile
 
 
 def test_setup_checks_the_toolchains_before_the_image_is_built() -> None:

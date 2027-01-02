@@ -70,8 +70,8 @@ FROM docker.io/library/python:3.13.18-slim-trixie@sha256:8ecf205d1da0963036b8080
 # the installer would with `--version`, but checked against this SHA-256 instead of the
 # release's own checksums file. INV-03: microbox refuses any other runtime version.
 # renovate: datasource=github-releases depName=superradcompany/microsandbox
-ARG MSB_VERSION=v0.8.4
-ARG MSB_SHA256=1061fdaff3012ce365ba9bbaf2efeb065d2f0eb9666e4e91253412f9b18533c0
+ARG MSB_VERSION=v0.8.7
+ARG MSB_SHA256=7a7b6914f58bc0806585b128ce99b26088b2572a42be87531ef4424281b42572
 RUN python3 -c 'import hashlib, os, sys, urllib.request; \
     url, path, digest = sys.argv[1:4]; data = urllib.request.urlopen(url, timeout=600).read(); \
     found = hashlib.sha256(data).hexdigest(); \
@@ -87,18 +87,15 @@ RUN python3 -c 'import hashlib, os, sys, urllib.request; \
     && ln -s "$library" "/opt/microsandbox/lib/libkrunfw.so.$abi" \
     && ln -s "libkrunfw.so.$abi" /opt/microsandbox/lib/libkrunfw.so \
     && rm -f /tmp/microsandbox.tar.gz /tmp/msb /tmp/libkrunfw.so.*
-# The microbox CLI image of agent-microbox v0.3.0, by digest, is signed keyless by its
+# The microbox CLI image of agent-microbox v0.4.0, by digest, is signed keyless by its
 # release workflow at that tag: checked here before its binary is copied below.
 # Renovate updates only the COPY line: raise the tag and the digest here with it
 # (tests/test_microbox_pin.py fails until both agree).
-# 2026-12-28: v0.3.0 (2026-12-28) is younger than 3 days, allowed by the maintainer for this
-# version only: it is AMP's own release, and the first that repeats a broken image download
-# (ticket #198). AGENTS.md, Pins.
 COPY --from=cosign /usr/local/bin/cosign /usr/local/bin/cosign
 RUN cosign verify \
-      --certificate-identity https://github.com/pmkDev/agent-microbox/.github/workflows/release.yml@refs/tags/v0.3.0 \
+      --certificate-identity https://github.com/pmkDev/agent-microbox/.github/workflows/release.yml@refs/tags/v0.4.0 \
       --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-      ghcr.io/pmkdev/microbox-cli@sha256:ff7bb0846b3b33b7c4854f671f933259d1076ad62a8efc28542885a15f47b576 \
+      ghcr.io/pmkdev/microbox-cli@sha256:eb2019a3ad4a6813e1f248768ce7dc978e1e72e17426e1cd3efd7ea66081e371 \
       >/dev/null
 
 FROM docker.io/library/python:3.13.18-slim-trixie@sha256:8ecf205d1da0963036b80808e1d91b2a92c6eb305ecf9e663b5b4934e33d0f1f
@@ -107,10 +104,11 @@ FROM docker.io/library/python:3.13.18-slim-trixie@sha256:8ecf205d1da0963036b8080
 RUN apt-get update \
     && apt-get install -y --no-install-recommends git \
     && rm -rf /var/lib/apt/lists/*
-# agent-microbox v0.3.0's microbox binary (linux x86_64, glibc >= 2.39, libgcc_s): the
+# agent-microbox v0.4.0's microbox binary (linux x86_64, glibc >= 2.39, libgcc_s): the
 # release that holds the amp-forwarder profile and the toolchain bundles. Verified in the
-# downloads stage.
-COPY --from=ghcr.io/pmkdev/microbox-cli:v0.3.0@sha256:ff7bb0846b3b33b7c4854f671f933259d1076ad62a8efc28542885a15f47b576 /usr/local/bin/microbox /usr/local/bin/microbox
+# downloads stage. The licences of the crates in the binary go with it into the image.
+COPY --from=ghcr.io/pmkdev/microbox-cli:v0.4.0@sha256:eb2019a3ad4a6813e1f248768ce7dc978e1e72e17426e1cd3efd7ea66081e371 /usr/local/bin/microbox /usr/local/bin/microbox
+COPY --from=ghcr.io/pmkdev/microbox-cli:v0.4.0@sha256:eb2019a3ad4a6813e1f248768ce7dc978e1e72e17426e1cd3efd7ea66081e371 /usr/share/doc/microbox/THIRD-PARTY-LICENSES.txt /usr/share/doc/microbox/THIRD-PARTY-LICENSES.txt
 COPY --from=downloads /opt/microsandbox /opt/microsandbox
 COPY --from=cosign /usr/local/bin/cosign /usr/local/bin/cosign
 COPY --from=build /opt/amp/venv /opt/amp/venv
@@ -124,7 +122,7 @@ ENV PATH=/opt/amp/venv/bin:$PATH \
 RUN mkdir -p /var/run/amp/input /var/run/amp/workspace /var/run/amp/forwarder \
     && install -d -o 10001 -g 10001 -m 0700 /amp /amp/w \
     && microbox --help >/dev/null \
-    && /opt/microsandbox/bin/msb --version | grep -qx 'msb 0.8.4' \
+    && /opt/microsandbox/bin/msb --version | grep -qx 'msb 0.8.7' \
     && cosign version >/dev/null \
     && amp-microvm-runner --help >/dev/null
 # Numeric, so Kubernetes can verify runAsNonRoot. Not the guest agent UID.
